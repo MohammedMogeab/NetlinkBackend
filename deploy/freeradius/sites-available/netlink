@@ -1,0 +1,104 @@
+# NetLink — the only virtual server
+#
+# Short on purpose. Everything that decides anything is in netlink-aaa.
+#
+# Note there is exactly one virtual server here, and no backup files live in
+# sites-enabled. A backup left in that directory gets read as a second server
+# and FreeRADIUS refuses to start with:
+#
+#     Duplicate virtual server "default"
+#
+# This whole class of problem disappears once config is generated from the
+# database rather than edited by hand.
+
+server netlink {
+
+listen {
+	type = auth
+	#  Inside the WireGuard tunnel only. Never on a public address.
+	ipaddr = 10.77.0.1
+	port   = 1812
+}
+
+listen {
+	type   = acct
+	ipaddr = 10.77.0.1
+	port   = 1813
+}
+
+authorize {
+	#  Reject anything that is not shaped like one of our codes before it
+	#  costs us anything. Most of a code-guessing attack dies here.
+	if (!&User-Name || &User-Name !~ /^NL/i) {
+		reject
+	}
+
+	#  Ask netlink-aaa. It answers accept or reject, with the limits.
+	netlink
+
+	#  A 401 from netlink-aaa becomes reject here.
+	if (rejected) {
+		reject
+	}
+}
+
+authenticate {
+	#  PAP only.
+	#
+	#  Not CHAP. CHAP needs the server to know the real code, so the code
+	#  would have to be stored in a readable form — and a copy of the
+	#  database would be a pile of working vouchers.
+	#
+	#  With PAP we store only a keyed hash. The matching router setting is
+	#  login-by=http-pap, which netlink-provision writes on every router.
+	#
+	#  PAP is safe here because the packet travels inside WireGuard and is
+	#  protected again by the RADIUS shared secret.
+	Auth-Type PAP {
+		pap
+	}
+}
+
+preacct {
+	preprocess
+	acct_unique
+}
+
+accounting {
+	#  netlink-aaa works out the delta, removes it from the balance and
+	#  records the usage. Nothing is written to a database from here.
+	netlink
+
+	#  If netlink-aaa is down, do NOT answer the router. It will send the
+	#  packet again later, and every path on our side is safe to repeat.
+	#  Answering would tell the router the usage was recorded when it was
+	#  not, and that usage is money.
+	if (fail) {
+		do_not_respond
+	}
+}
+
+session {
+	#  Deliberately empty.
+	#
+	#  Simultaneous-Use used to live here. It is advisory, it depends on the
+	#  accounting table being clean, and a router that loses power without
+	#  sending Accounting-Stop leaves a stale session that locks a paying
+	#  customer out of their own code, with no timeout.
+	#
+	#  The lease in card_leases replaces it. It is a real lock with an
+	#  expiry, so a card left behind by a dead router frees itself.
+}
+
+post-auth {
+	Post-Auth-Type REJECT {
+		#  Slow a rejection down slightly. It makes guessing codes
+		#  expensive without a real customer noticing.
+		#
+		#  The hard limits are in netlink-aaa: per code, per router, and
+		#  a global alarm.
+		response_delay = 1
+	}
+}
+
+}

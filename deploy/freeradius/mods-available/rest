@@ -1,0 +1,80 @@
+# netlink-aaa — the rest module
+#
+# This replaces rlm_sql completely. FreeRADIUS never talks to the database
+# again. It reads the packet, checks the router's shared secret, and asks
+# netlink-aaa what to do.
+#
+# All the business rules live in Go, where they can be read and tested.
+#
+# rlm_rest turns the HTTP status into a FreeRADIUS result:
+#
+#   200  ->  ok      apply the attributes we sent back  (Access-Accept)
+#   401  ->  reject                                     (Access-Reject)
+#   204  ->  noop    nothing to add
+#   5xx  ->  fail    a problem on our side, not a bad code
+
+rest netlink {
+	#  127.0.0.1 on purpose. netlink-aaa listens on localhost only and is
+	#  never reachable from the network.
+	connect_uri = "http://127.0.0.1:8090"
+
+	#  Our server is in Germany, about 150 ms from Yemen. This timeout is
+	#  for the localhost hop only, so it stays short.
+	connect_timeout = 2.0
+
+	authorize {
+		uri         = "${..connect_uri}/radius/authorize"
+		method      = 'post'
+		body        = 'json'
+		data        = '{ \
+			"User-Name":          "%{User-Name}", \
+			"User-Password":      "%{User-Password}", \
+			"NAS-Identifier":     "%{%{NAS-Identifier}:-}", \
+			"NAS-IP-Address":     "%{%{NAS-IP-Address}:-}", \
+			"Calling-Station-Id": "%{%{Calling-Station-Id}:-}", \
+			"Called-Station-Id":  "%{%{Called-Station-Id}:-}" \
+		}'
+		tls = ${..tls}
+	}
+
+	accounting {
+		uri         = "${..connect_uri}/radius/accounting"
+		method      = 'post'
+		body        = 'json'
+
+		#  Both halves of every counter pair.
+		#
+		#  Acct-Input-Octets is 32 bit and wraps every 4 GiB. The number of
+		#  wraps arrives in Acct-Input-Gigawords. Sending only the first
+		#  undercounts every session above 4 GiB, which is exactly the 5 GB
+		#  and 10 GB packages we most want to sell.
+		data = '{ \
+			"Acct-Status-Type":       "%{Acct-Status-Type}", \
+			"User-Name":              "%{User-Name}", \
+			"Acct-Session-Id":        "%{Acct-Session-Id}", \
+			"NAS-Identifier":         "%{%{NAS-Identifier}:-}", \
+			"Framed-IP-Address":      "%{%{Framed-IP-Address}:-}", \
+			"NAS-Port-Id":            "%{%{NAS-Port-Id}:-}", \
+			"Acct-Input-Octets":      "%{%{Acct-Input-Octets}:-0}", \
+			"Acct-Input-Gigawords":   "%{%{Acct-Input-Gigawords}:-0}", \
+			"Acct-Output-Octets":     "%{%{Acct-Output-Octets}:-0}", \
+			"Acct-Output-Gigawords":  "%{%{Acct-Output-Gigawords}:-0}", \
+			"Acct-Session-Time":      "%{%{Acct-Session-Time}:-0}", \
+			"Acct-Terminate-Cause":   "%{%{Acct-Terminate-Cause}:-}" \
+		}'
+		tls = ${..tls}
+	}
+
+	pool {
+		start     = 4
+		min       = 4
+		max       = 32
+		spare     = 8
+		uses      = 0
+		lifetime  = 0
+		idle_timeout = 60
+	}
+
+	tls {
+	}
+}
