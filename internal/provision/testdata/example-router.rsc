@@ -1,0 +1,133 @@
+# ── NetLink configuration ──────────────────────────────────────
+# Router:   R7
+# Revision: 12
+#
+# Generated. Do not edit on the router — changes here are detected
+# and reported as drift, and the next apply will overwrite them.
+#
+# Nothing of yours is REMOVED. Only rules tagged "NetLink" are deleted
+# and rewritten, so your own firewall rules, addresses and queues
+# are left exactly as they are.
+#
+# Two of your settings are CHANGED, because joining NetLink is what
+# they are for: the hotspot profile is pointed at our RADIUS, and
+# the system identity is set so sessions are credited to you.
+
+# ── Identity ───────────────────────────────────────────────────
+# This becomes NAS-Identifier on every RADIUS packet, which is how
+# a session is credited to the right operator. If it is wrong, the
+# money goes to the wrong person.
+/system identity set name="R7"
+
+# ── WireGuard ──────────────────────────────────────────────────
+# The interface is NOT recreated here. It was made during enrolment
+# and holds this router's private key, which has never left the
+# device and must not be lost — losing it means enrolling again.
+
+/interface wireguard
+:if ([:len [find name="wg-netlink"]] = 0) do={
+    add name="wg-netlink" listen-port=13231 comment="NetLink"
+}
+
+# The peer is our server. allowed-address is a single address, so
+# this router can reach the AAA server and nothing else through the
+# tunnel — not other routers, not anything behind them.
+/interface wireguard peers
+remove [find comment="NetLink"]
+add interface="wg-netlink" \
+    public-key="SERVER_PUBLIC_KEY=" \
+    preshared-key="***" \
+    endpoint-address=aaa.netlink.cc \
+    endpoint-port=51820 \
+    allowed-address=10.77.0.1/32 \
+    persistent-keepalive=25s \
+    comment="NetLink"
+
+# This router's own address inside the tunnel. A /32: one address,
+# so a router can never claim a range and speak for another.
+/ip address
+remove [find comment="NetLink" and interface="wg-netlink"]
+add address=10.77.0.9/32 interface="wg-netlink" comment="NetLink"
+
+# ── Firewall ───────────────────────────────────────────────────
+# Routers sit in shops we do not control, and physical access to one
+# is realistic. If another router is compromised, it must not be
+# able to reach this one.
+/ip firewall filter
+remove [find comment="NetLink"]
+add chain=input in-interface="wg-netlink" src-address=10.77.0.1 action=accept \
+    comment="NetLink"
+add chain=input in-interface="wg-netlink" action=drop comment="NetLink"
+
+# ── RADIUS ─────────────────────────────────────────────────────
+# A list. Today it may hold one server. RADIUS fails over between
+# servers by itself, which is why a load balancer must never be put
+# in front of it, and why adding a second server later is a config
+# change rather than a redesign.
+#
+# timeout=3s is mandatory. The server is about 150 ms away and the
+# MikroTik default is 300 ms. At that margin ordinary packet loss
+# makes the router give up and ask again, and the customer sees the
+# login page fail even though the server answered correctly.
+/radius
+remove [find comment="NetLink"]
+add service=hotspot address=10.77.0.1 secret="***" \
+    src-address=10.77.0.9 timeout=3s \
+    domain="nl" \
+    comment="NetLink"
+
+# Lets us end a live session: data finished, card disabled, code
+# rotated, operator suspended. Without this, nothing we decide can
+# reach a customer who is already connected.
+/radius incoming set accept=yes port=3799
+
+# ── Hotspot ────────────────────────────────────────────────────
+# login-by=http-pap ONLY. Not CHAP, not cookie.
+#
+# CHAP needs the server to know the real code, so the code would
+# have to be stored in a readable form and a copy of the database
+# would be a pile of working vouchers. With PAP we store a keyed
+# hash instead.
+#
+# PAP is safe here: the packet travels inside WireGuard and is
+# protected again by the RADIUS shared secret.
+/ip hotspot profile
+set [find name="hsprof1"] \
+    use-radius=yes \
+    radius-accounting=yes \
+    radius-interim-update=1m \
+    nas-port-type=wireless-802.11 \
+    login-by=http-pap \
+    split-user-domain=yes
+
+# So the speed we send in Mikrotik-Rate-Limit is actually applied.
+/ip hotspot user profile
+:if ([:len [find name="default"]] > 0) do={
+    set [find name="default"] add-mac-cookie=no
+}
+
+# ── Walled garden ──────────────────────────────────────────────
+# What a customer may reach BEFORE he has paid.
+#
+# He opens the app precisely because he has no internet. If this
+# list is wrong, customers at this site cannot buy anything — and
+# the failure is silent. It looks like a bad market rather than a
+# broken router.
+#
+# Generated from our own route table and the payment providers that
+# are switched on, then tested from outside every day.
+/ip hotspot walled-garden
+remove [find comment="NetLink"]
+add dst-host="api.netlink.cc" action=allow comment="NetLink"
+add dst-host="cdn.netlink.cc" action=allow comment="NetLink"
+add dst-host="jaib.com.ye" action=allow comment="NetLink"
+add dst-host="jawali.com.ye" action=allow comment="NetLink"
+
+# The same list by address. A host rule depends on the hotspot
+# seeing the name, which does not hold for every kind of traffic.
+/ip hotspot walled-garden ip
+remove [find comment="NetLink"]
+add dst-address=203.0.113.10/32 action=accept comment="NetLink"
+
+
+:log info "NetLink: configuration revision 12 applied"
