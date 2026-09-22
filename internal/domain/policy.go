@@ -1,0 +1,134 @@
+package domain
+
+import "time"
+
+// Evaluate answers one question: may this card connect right now?
+//
+// This is the decision engine from the architecture report §45, written as a
+// pure function so every rule can be tested. Same input, same answer, always.
+// No database, no clock of its own, no network.
+//
+// The order of the checks matters. Cheapest and most certain first, so that a
+// disabled card is never told "no data left".
+func Evaluate(in Input) Decision {
+	// 1. Does the code exist at all?
+	if !in.CardFound {
+		return reject(ReasonUnknownCode)
+	}
+
+	c := in.Card
+
+	// 2. Card states that are a flat no.
+	switch c.Status {
+	case CardDisabled:
+		return reject(ReasonCardDisabled)
+	case CardReplaced:
+		// The customer topped up. The balance moved to a new code.
+		// This one must not work any more.
+		return reject(ReasonCardReplaced)
+	case CardExpired:
+		return reject(ReasonCardExpired)
+	}
+
+	// 3. Was the package withdrawn after this card was sold?
+	if !c.PackageActive {
+		return reject(ReasonPackageStopped)
+	}
+
+	// 4. Validity — wall-clock life, counted from first login.
+	//
+	// A card that has never been used has not started its clock, so it
+	// cannot have run out. This is why an unused voucher loses no days.
+	if c.ExpiresAt != nil && !in.Now.Before(*c.ExpiresAt) {
+		return expire(ReasonValidityOver, ExpiredByValidity)
+	}
+
+	// 5. Data.
+	dataLeft, dataLimited := in.Balance.DataRemaining()
+	if dataLimited && dataLeft <= 0 {
+		return expire(ReasonNoData, ExpiredByData)
+	}
+
+	// 6. Cumulative connected time. Not the same as validity.
+	timeLeft, timeLimited := in.Balance.TimeRemaining()
+	if timeLimited && timeLeft <= 0 {
+		return expire(ReasonNoTime, ExpiredByTime)
+	}
+
+	// 7. Is another router already using this card?
+	//
+	// An expired lease does not count. That is what releases a card left
+	// behind by a router that lost power.
+	if in.Lease.HeldByAnother(in.RouterID, in.Now) {
+		return reject(ReasonInUseElsewhere)
+	}
+
+	// Allowed. Now work out what to tell the router.
+	d := Decision{
+		Allow:       true,
+		Activate:    c.Status == CardUnused,
+		UploadBps:   in.Balance.UploadBps,
+		DownloadBps: in.Balance.DownloadBps,
+	}
+
+	// Mikrotik-Total-Limit. Left nil for an unlimited package, so the
+	// attribute is not sent at all — sending zero would cut the customer
+	// off immediately.
+	if dataLimited {
+		v := dataLeft
+		d.DataLimit = &v
+	}
+
+	d.SessionTimeout = sessionTimeout(in, timeLeft, timeLimited)
+	return d
+}
+
+// sessionTimeout is the smallest of everything that could end the session.
+//
+// The router must come back to us before any limit is passed, so that we get
+// the chance to say no. MaxSession is the backstop for unlimited packages.
+func sessionTimeout(in Input, timeLeft int64, timeLimited bool) time.Duration {
+	best := in.MaxSession
+	if best <= 0 {
+		best = 24 * time.Hour
+	}
+
+	if timeLimited {
+		if d := time.Duration(timeLeft) * time.Second; d < best {
+			best = d
+		}
+	}
+
+	// Validity, for a card that has already been activated.
+	if in.Card.ExpiresAt != nil {
+		if d := in.Card.ExpiresAt.Sub(in.Now); d > 0 && d < best {
+			best = d
+		}
+	}
+
+	// An unused card is about to be activated, so its validity starts now.
+	if in.Card.Status == CardUnused && in.Balance.ValiditySeconds > 0 {
+		if d := time.Duration(in.Balance.ValiditySeconds) * time.Second; d < best {
+			best = d
+		}
+	}
+
+	if best < time.Second {
+		best = time.Second
+	}
+	return best
+}
+
+func reject(r RejectReason) Decision {
+	return Decision{Allow: false, Reason: r}
+}
+
+// expire rejects and also tells the caller to move the card to expired.
+func expire(r RejectReason, why ExpireReason) Decision {
+	return Decision{
+		Allow:        false,
+		Reason:       r,
+		Expire:       true,
+		ExpireReason: why,
+	}
+}
