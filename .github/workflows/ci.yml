@@ -85,6 +85,26 @@ jobs:
           go test -coverprofile=coverage.out ./...
           go tool cover -func=coverage.out | tail -1
 
+      # The golden router config must match what the builder produces now.
+      #
+      # The test alone is not enough. It writes the file and compares against
+      # it, so a file written by a stale build passes against itself. This
+      # regenerates from a clean build and fails if the repository copy
+      # differs — which is how a silently wrong config gets caught.
+      #
+      # It matters because that file is what someone reviews instead of
+      # reading Go, and a missing payment host in it is invisible.
+      - name: The golden router config must be current
+        run: |
+          go test ./internal/provision/ -run TestGoldenConfig -update
+          if ! git diff --exit-code -- internal/provision/testdata/; then
+            echo ""
+            echo "The golden config in the repository is out of date."
+            echo "Run: go test ./internal/provision/ -update"
+            echo "Then read the diff before committing it."
+            exit 1
+          fi
+
       # If the store tests quietly skipped, the most important tests in the
       # repo ran zero assertions and CI still went green. Fail instead.
       - name: The store tests must not have skipped
