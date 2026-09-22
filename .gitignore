@@ -1,0 +1,79 @@
+# ──────────────────────────────────────────────────────────────
+# SECRETS — never commit these
+# ──────────────────────────────────────────────────────────────
+
+# The old operator scripts. Secript-Server-FR-clients.txt contains a
+# live RADIUS shared secret in plain text (line 52).
+# Rotate that secret, then delete these files. See WEEK-1-URGENT.md Task 1.
+Secript-Server-*.txt
+
+# Anything that looks like a secret
+*.key
+*.pem
+*.p12
+*.pfx
+.env
+.env.*
+!.env.example
+secrets/
+*.secret
+*credentials*
+*_rsa
+*_ed25519
+
+# WireGuard
+wg*.conf
+*.wgkey
+
+# FreeRADIUS
+clients.conf
+radiusd.conf
+
+# SOPS — encrypted files ARE committed, decrypted ones are not
+*.dec.yaml
+*.dec.yml
+*.dec.json
+
+# ──────────────────────────────────────────────────────────────
+# Go
+# ──────────────────────────────────────────────────────────────
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+vendor/
+coverage.*
+
+# ──────────────────────────────────────────────────────────────
+# Node / websites
+# ──────────────────────────────────────────────────────────────
+node_modules/
+.next/
+out/
+build/
+*.tsbuildinfo
+.npm/
+
+# ──────────────────────────────────────────────────────────────
+# Tools and editors
+# ──────────────────────────────────────────────────────────────
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ──────────────────────────────────────────────────────────────
+# Local and temporary
+# ──────────────────────────────────────────────────────────────
+*.log
+tmp/
+.cache/
+docker-compose.override.yml
+*.local.yaml
+*.local.yml
+*.bak
+*.backup
+*~
