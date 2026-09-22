@@ -1,0 +1,712 @@
+package store_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/MohammedMogeab/NetlinkBackend/internal/aaa"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/domain"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
+)
+
+// These tests need a real PostgreSQL. They are the only place some things can
+// be proven at all — you cannot fake a race on the lease upsert with a
+// pretend database, and the lease is what stops one code working on two
+// phones at the same time.
+//
+// Locally:
+//
+//	make db-up
+//	TEST_DATABASE_URL='postgres://postgres:devonly@localhost:5432/netlink?sslmode=disable' go test ./internal/store/
+//
+// In CI a service container provides it. Without it, these skip.
+
+var (
+	migrateOnce sync.Once
+	migrateErr  error
+)
+
+func testDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set; skipping store tests")
+	}
+
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	migrateOnce.Do(func() { migrateErr = migrate(ctx, pool) })
+	if migrateErr != nil {
+		t.Fatalf("migrate: %v", migrateErr)
+	}
+
+	truncate(t, pool)
+	return pool
+}
+
+func migrate(ctx context.Context, pool *pgxpool.Pool) error {
+	files, err := filepath.Glob(filepath.Join("..", "..", "migrations", "*.sql"))
+	if err != nil {
+		return err
+	}
+	sort.Strings(files)
+
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		if _, err := pool.Exec(ctx, string(b)); err != nil {
+			// Re-running migrations on an already-migrated database is
+			// normal here; only report something that is not that.
+			if !alreadyApplied(err) {
+				return fmt.Errorf("%s: %w", filepath.Base(f), err)
+			}
+		}
+	}
+	return nil
+}
+
+func alreadyApplied(err error) bool {
+	s := err.Error()
+	for _, ok := range []string{"already exists", "duplicate key"} {
+		if contains(s, ok) {
+			return true
+		}
+	}
+	return false
+}
+
+func contains(s, sub string) bool {
+	return len(s) >= len(sub) && (func() bool {
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				return true
+			}
+		}
+		return false
+	})()
+}
+
+func truncate(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	const q = `
+		TRUNCATE usage_events, card_leases, sessions, card_balances,
+		         card_entitlements, cards, packages, routers, sites,
+		         operators, users
+		CASCADE`
+	if _, err := pool.Exec(context.Background(), q); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+}
+
+// ─── Seed helpers ────────────────────────────────────────────────────────
+
+type fixture struct {
+	pool     *pgxpool.Pool
+	pg       *store.Postgres
+	operator uuid.UUID
+	site     uuid.UUID
+	routerA  uuid.UUID
+	routerB  uuid.UUID
+	pkg      uuid.UUID
+	card     uuid.UUID
+	lookup   []byte
+}
+
+func seed(t *testing.T) *fixture {
+	t.Helper()
+	pool := testDB(t)
+	ctx := context.Background()
+
+	f := &fixture{
+		pool:     pool,
+		pg:       store.New(pool),
+		operator: id(),
+		site:     id(),
+		routerA:  id(),
+		routerB:  id(),
+		pkg:      id(),
+		card:     id(),
+		lookup:   []byte("lookup-value-16b"),
+	}
+
+	exec(t, pool, `INSERT INTO operators (id, legal_name, revenue_share_bps, status)
+	               VALUES ($1, 'Test Operator', 1500, 'active')`, f.operator)
+
+	exec(t, pool, `INSERT INTO sites (id, operator_id, name, city)
+	               VALUES ($1, $2, 'Test Site', 'Taiz')`, f.site, f.operator)
+
+	for _, r := range []struct {
+		id  uuid.UUID
+		nas string
+	}{{f.routerA, "R1"}, {f.routerB, "R2"}} {
+		exec(t, pool, `INSERT INTO routers
+		               (id, site_id, operator_id, name, nas_identifier, status)
+		               VALUES ($1, $2, $3, $4, $4, 'live')`,
+			r.id, f.site, f.operator, r.nas)
+	}
+
+	exec(t, pool, `INSERT INTO packages
+	               (id, name, price_minor, currency, data_limit_bytes,
+	                validity_seconds, upload_bps, download_bps)
+	               VALUES ($1, '{"en":"5 GB"}', 150000, 'YER', $2,
+	                       604800, 2000000, 4000000)`,
+		f.pkg, int64(5)<<30)
+
+	exec(t, pool, `INSERT INTO cards
+	               (id, code_mac, code_lookup, realm, status, package_id)
+	               VALUES ($1, $2, $3, 'nl', 'active', $4)`,
+		f.card, []byte("mac"), f.lookup, f.pkg)
+
+	exec(t, pool, `INSERT INTO card_balances
+	               (card_id, data_entitled, data_used, expires_at,
+	                upload_bps, download_bps)
+	               VALUES ($1, $2, 0, now() + interval '7 days', 2000000, 4000000)`,
+		f.card, int64(5)<<30)
+
+	exec(t, pool, `UPDATE cards SET activated_at = now(),
+	               expires_at = now() + interval '7 days' WHERE id = $1`, f.card)
+
+	_ = ctx
+	return f
+}
+
+func id() uuid.UUID {
+	v, err := uuid.NewV7()
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func exec(t *testing.T, pool *pgxpool.Pool, q string, args ...any) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), q, args...); err != nil {
+		t.Fatalf("seed: %v\n%s", err, q)
+	}
+}
+
+// ─── Routers ─────────────────────────────────────────────────────────────
+
+func TestRouterByNAS(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+
+	r, err := f.pg.RouterByNAS(ctx, "R1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ID != f.routerA {
+		t.Errorf("id = %s, want %s", r.ID, f.routerA)
+	}
+	if !r.Live {
+		t.Error("Live = false, want true")
+	}
+
+	if _, err := f.pg.RouterByNAS(ctx, "NOPE"); err != aaa.ErrRouterNotFound {
+		t.Errorf("err = %v, want ErrRouterNotFound", err)
+	}
+}
+
+// A router that has not passed its checks, including the walled garden test,
+// must not serve customers.
+func TestRouterNotLive(t *testing.T) {
+	f := seed(t)
+	exec(t, f.pool, `UPDATE routers SET status = 'enrolling' WHERE id = $1`, f.routerA)
+
+	r, err := f.pg.RouterByNAS(context.Background(), "R1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Live {
+		t.Error("a router that is not live reported Live = true")
+	}
+}
+
+// ─── The login query ─────────────────────────────────────────────────────
+
+func TestCardByLookup(t *testing.T) {
+	f := seed(t)
+
+	rec, err := f.pg.CardByLookup(context.Background(), f.lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if rec.CardID != f.card {
+		t.Errorf("card id = %s, want %s", rec.CardID, f.card)
+	}
+	if rec.Card.Status != domain.CardActive {
+		t.Errorf("status = %s, want active", rec.Card.Status)
+	}
+	if rec.Balance.DataEntitled == nil {
+		t.Fatal("DataEntitled is nil; this card has a limit")
+	}
+	if want := int64(5) << 30; *rec.Balance.DataEntitled != want {
+		t.Errorf("DataEntitled = %d, want %d", *rec.Balance.DataEntitled, want)
+	}
+	if rec.Lease.Held {
+		t.Error("a fresh card should not hold a lease")
+	}
+}
+
+// NULL means unlimited. This is the shape that fixes the monthly package.
+func TestCardByLookupUnlimited(t *testing.T) {
+	f := seed(t)
+	exec(t, f.pool, `UPDATE card_balances SET data_entitled = NULL WHERE card_id = $1`, f.card)
+
+	rec, err := f.pg.CardByLookup(context.Background(), f.lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Balance.DataEntitled != nil {
+		t.Errorf("DataEntitled = %d, want nil for unlimited", *rec.Balance.DataEntitled)
+	}
+}
+
+func TestCardByLookupNotFound(t *testing.T) {
+	f := seed(t)
+	_, err := f.pg.CardByLookup(context.Background(), []byte("no-such-lookup"))
+	if err != aaa.ErrCardNotFound {
+		t.Errorf("err = %v, want ErrCardNotFound", err)
+	}
+}
+
+// ─── The lease. This is the important one. ───────────────────────────────
+
+func allowance() aaa.Allowance {
+	b := int64(250) << 20
+	return aaa.Allowance{Bytes: &b, TTL: 10 * time.Minute}
+}
+
+func TestLeaseIsGrantedOnce(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	first, err := f.pg.AcquireLease(ctx, f.card, f.routerA, f.operator, allowance(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Granted {
+		t.Fatal("the first request did not get the lease")
+	}
+
+	second, err := f.pg.AcquireLease(ctx, f.card, f.routerB, f.operator, allowance(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Granted {
+		t.Fatal("a second router got the same card; one code would work on two phones")
+	}
+	if second.HeldBy != f.routerA {
+		t.Errorf("HeldBy = %s, want %s", second.HeldBy, f.routerA)
+	}
+}
+
+// The whole point of the lease. Fifty routers ask for the same card at the
+// same moment; exactly one may win.
+//
+// This cannot be tested against a fake store. It is the reason this file
+// exists.
+func TestOnlyOneRouterWinsARace(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	const routers = 50
+
+	// Each goroutine is a different router.
+	ids := make([]uuid.UUID, routers)
+	for i := range ids {
+		ids[i] = id()
+		exec(t, f.pool, `INSERT INTO routers
+		                 (id, site_id, operator_id, name, nas_identifier, status)
+		                 VALUES ($1, $2, $3, $4, $4, 'live')`,
+			ids[i], f.site, f.operator, fmt.Sprintf("RACE%d", i))
+	}
+
+	var (
+		start   = make(chan struct{})
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		granted []uuid.UUID
+		errs    []error
+	)
+
+	for i := 0; i < routers; i++ {
+		wg.Add(1)
+		go func(rid uuid.UUID) {
+			defer wg.Done()
+			<-start // all fire together
+
+			res, err := f.pg.AcquireLease(ctx, f.card, rid, f.operator, allowance(), now)
+
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs = append(errs, err)
+				return
+			}
+			if res.Granted {
+				granted = append(granted, rid)
+			}
+		}(ids[i])
+	}
+
+	close(start)
+	wg.Wait()
+
+	for _, err := range errs {
+		t.Errorf("AcquireLease: %v", err)
+	}
+	if len(granted) != 1 {
+		t.Fatalf("%d routers were granted the same card at once, want exactly 1. "+
+			"Two would mean one code working on two phones.", len(granted))
+	}
+}
+
+// The fix for a customer locked out of a card they paid for.
+//
+// A router loses power. It never sends Accounting-Stop, so the lease is
+// still there. Today, with Simultaneous-Use, that lock has no timeout and
+// the customer cannot connect anywhere. Here the lease has expired, so the
+// card is free.
+func TestExpiredLeaseIsFree(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+
+	// Router A took the card, then lost power.
+	past := time.Now().Add(-time.Hour)
+	res, err := f.pg.AcquireLease(ctx, f.card, f.routerA, f.operator,
+		aaa.Allowance{TTL: time.Minute}, past)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Granted {
+		t.Fatal("setup: router A did not get the lease")
+	}
+
+	// An hour later the customer tries somewhere else.
+	res, err = f.pg.AcquireLease(ctx, f.card, f.routerB, f.operator,
+		allowance(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Granted {
+		t.Fatal("a customer was refused because of a lease left behind by a " +
+			"router that lost power. They paid for this card.")
+	}
+}
+
+func TestSameRouterCanRenew(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	first, err := f.pg.AcquireLease(ctx, f.card, f.routerA, f.operator, allowance(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The same customer reconnecting at the same hotspot must not be
+	// refused by their own earlier session.
+	second, err := f.pg.AcquireLease(ctx, f.card, f.routerA, f.operator,
+		allowance(), now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Granted {
+		t.Fatal("the same router could not renew its own lease")
+	}
+	if second.FencingToken <= first.FencingToken {
+		t.Errorf("fencing token did not move: %d then %d",
+			first.FencingToken, second.FencingToken)
+	}
+}
+
+// A late release from an older holder must not free a lease that has since
+// been granted to somebody else.
+func TestReleaseNeedsTheRightFencingToken(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	res, _ := f.pg.AcquireLease(ctx, f.card, f.routerA, f.operator, allowance(), now)
+
+	if err := f.pg.ReleaseLease(ctx, f.card, res.FencingToken+99); err != nil {
+		t.Fatal(err)
+	}
+
+	// Still held.
+	check, err := f.pg.AcquireLease(ctx, f.card, f.routerB, f.operator, allowance(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check.Granted {
+		t.Error("a release with the wrong token freed the lease")
+	}
+
+	// The right token works.
+	if err := f.pg.ReleaseLease(ctx, f.card, res.FencingToken); err != nil {
+		t.Fatal(err)
+	}
+	check, err = f.pg.AcquireLease(ctx, f.card, f.routerB, f.operator, allowance(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !check.Granted {
+		t.Error("the correct token did not free the lease")
+	}
+}
+
+// ─── Activation ──────────────────────────────────────────────────────────
+
+// Validity starts at the first successful login, not at purchase. Two logins
+// arriving together must not push the expiry date forward twice.
+func TestActivateOnlyMovesAnUnusedCard(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+
+	exec(t, f.pool, `UPDATE cards SET status='unused', activated_at=NULL,
+	                 expires_at=NULL WHERE id=$1`, f.card)
+
+	at := time.Now().Truncate(time.Second)
+	if err := f.pg.ActivateCard(ctx, f.card, at, 7*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	var status string
+	var expires time.Time
+	row := f.pool.QueryRow(ctx, `SELECT status, expires_at FROM cards WHERE id=$1`, f.card)
+	if err := row.Scan(&status, &expires); err != nil {
+		t.Fatal(err)
+	}
+	if status != "active" {
+		t.Errorf("status = %s, want active", status)
+	}
+
+	// A second activation must change nothing.
+	if err := f.pg.ActivateCard(ctx, f.card, at.Add(48*time.Hour), 7*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	var after time.Time
+	if err := f.pool.QueryRow(ctx,
+		`SELECT expires_at FROM cards WHERE id=$1`, f.card).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if !after.Equal(expires) {
+		t.Errorf("a second activation moved the expiry from %v to %v. "+
+			"The customer would get free days on every login.", expires, after)
+	}
+}
+
+// ─── Accounting ──────────────────────────────────────────────────────────
+
+// Routers repeat Accounting-Start. A repeat must not open a second session.
+func TestOpenSessionIsIdempotent(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+
+	open := aaa.SessionOpen{
+		CardID:        f.card,
+		RouterID:      f.routerA,
+		OperatorID:    f.operator,
+		AcctSessionID: "8a2f0001",
+		FramedIP:      "10.5.50.37",
+		At:            time.Now(),
+	}
+
+	first, err := f.pg.OpenSession(ctx, open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.pg.OpenSession(ctx, open)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if first != second {
+		t.Fatalf("a repeated Accounting-Start opened a second session: %s then %s",
+			first, second)
+	}
+
+	var n int
+	if err := f.pool.QueryRow(ctx,
+		`SELECT count(*) FROM sessions WHERE card_id=$1`, f.card).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("%d session rows, want 1", n)
+	}
+}
+
+func TestApplyUsageMovesTheBalance(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	sid, err := f.pg.OpenSession(ctx, aaa.SessionOpen{
+		CardID: f.card, RouterID: f.routerA, OperatorID: f.operator,
+		AcctSessionID: "8a2f0002", At: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A 5 GiB session — the case that is counted wrong today.
+	raw := domain.SessionCounters{
+		InputOctets:    1 << 30,
+		InputGigawords: 1, // one full 4 GiB wrap
+		SessionSeconds: 600,
+	}
+	delta := domain.Delta{InputBytes: raw.InputBytes(), Seconds: 600}
+
+	if err := f.pg.ApplyUsage(ctx, aaa.Usage{
+		SessionID: sid, RouterID: f.routerA, OperatorID: f.operator,
+		Delta: delta, Raw: raw, At: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var used, timeUsed int64
+	if err := f.pool.QueryRow(ctx,
+		`SELECT data_used, time_used FROM card_balances WHERE card_id=$1`,
+		f.card).Scan(&used, &timeUsed); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := int64(5) << 30; used != want {
+		t.Errorf("data_used = %d, want %d. Reading only the octets field "+
+			"would give %d and the customer gets 4 GiB free.",
+			used, want, int64(raw.InputOctets))
+	}
+	if timeUsed != 600 {
+		t.Errorf("time_used = %d, want 600", timeUsed)
+	}
+
+	// And the usage row, which is what operator revenue share is built on.
+	var events int
+	if err := f.pool.QueryRow(ctx,
+		`SELECT count(*) FROM usage_events WHERE session_id=$1`, sid).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if events != 1 {
+		t.Errorf("%d usage rows, want 1", events)
+	}
+}
+
+func TestCloseSessionFreesTheCard(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	if _, err := f.pg.AcquireLease(ctx, f.card, f.routerA, f.operator, allowance(), now); err != nil {
+		t.Fatal(err)
+	}
+	sid, err := f.pg.OpenSession(ctx, aaa.SessionOpen{
+		CardID: f.card, RouterID: f.routerA, OperatorID: f.operator,
+		AcctSessionID: "8a2f0003", At: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.pg.CloseSession(ctx, sid, "User-Request", now); err != nil {
+		t.Fatal(err)
+	}
+
+	// The customer can connect somewhere else straight away, without
+	// waiting for the lease to time out.
+	res, err := f.pg.AcquireLease(ctx, f.card, f.routerB, f.operator, allowance(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Granted {
+		t.Error("the card was not freed when the session ended")
+	}
+}
+
+// A repeated Accounting-Stop must not fail or double-count.
+func TestCloseSessionTwiceIsSafe(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	sid, _ := f.pg.OpenSession(ctx, aaa.SessionOpen{
+		CardID: f.card, RouterID: f.routerA, OperatorID: f.operator,
+		AcctSessionID: "8a2f0004", At: now,
+	})
+
+	if err := f.pg.CloseSession(ctx, sid, "User-Request", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pg.CloseSession(ctx, sid, "User-Request", now.Add(time.Minute)); err != nil {
+		t.Fatalf("a repeated Accounting-Stop failed: %v", err)
+	}
+}
+
+// ─── Stale sessions ──────────────────────────────────────────────────────
+
+// A router that loses power never sends Accounting-Stop. Without this the
+// session stays open forever and the card stays locked.
+func TestReapStaleSessions(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	old := now.Add(-10 * time.Minute)
+
+	if _, err := f.pg.AcquireLease(ctx, f.card, f.routerA, f.operator,
+		aaa.Allowance{TTL: time.Hour}, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pg.OpenSession(ctx, aaa.SessionOpen{
+		CardID: f.card, RouterID: f.routerA, OperatorID: f.operator,
+		AcctSessionID: "8a2f0005", At: old,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.pg.ReapStaleSessions(ctx, now, 3*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	var ended *time.Time
+	var cause *string
+	if err := f.pool.QueryRow(ctx,
+		`SELECT ended_at, terminate_cause FROM sessions WHERE acct_session_id='8a2f0005'`).
+		Scan(&ended, &cause); err != nil {
+		t.Fatal(err)
+	}
+	if ended == nil {
+		t.Error("a session that stopped reporting was not closed")
+	}
+
+	// And the card is usable again. The lease had an hour left on it, so
+	// only the reaper can have freed it.
+	res, err := f.pg.AcquireLease(ctx, f.card, f.routerB, f.operator, allowance(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Granted {
+		t.Error("the card is still locked after its session was reaped")
+	}
+}

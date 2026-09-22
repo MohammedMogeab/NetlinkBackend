@@ -77,6 +77,25 @@ type Balance struct {
 
 	UploadBps   int64
 	DownloadBps int64
+
+	// SessionTimeoutSeconds is how long before the customer has to type the
+	// code again. It comes from the package, so every package decides its
+	// own. 0 means use the server default.
+	//
+	// It is a safety net for one situation: the tunnel breaks and the router
+	// keeps serving while we can neither see nor reach it. So the right
+	// value depends on what the router can enforce alone. With a data limit
+	// the router holds Mikrotik-Total-Limit and enforces it itself, so a
+	// long timeout costs nothing. On an unlimited package it is the only
+	// control left, so it should be short.
+	SessionTimeoutSeconds int64
+
+	// IdleTimeoutSeconds closes a session that stops passing traffic.
+	// 0 means no idle timeout.
+	//
+	// This matters most on time-based packages. Without it, a customer who
+	// walks away leaves the session open and his hours drain for nothing.
+	IdleTimeoutSeconds int64
 }
 
 // DataRemaining returns bytes left, and whether there is a limit at all.
@@ -149,8 +168,12 @@ type Input struct {
 	RouterID uuid.UUID
 	Now      time.Time
 
-	// MaxSession caps Session-Timeout so a router always comes back to us
-	// within a known time, even on an unlimited package.
+	// MaxSession is the fallback when the package does not set its own
+	// session timeout, and the ceiling no package may exceed.
+	//
+	// The package's own value is what normally decides this. MaxSession only
+	// stops a badly configured package from letting a router stay away for a
+	// week.
 	MaxSession time.Duration
 }
 
@@ -186,8 +209,13 @@ type Decision struct {
 	Expire       bool
 	ExpireReason ExpireReason
 
-	// SessionTimeout is the smallest of: time left, validity left, MaxSession.
+	// SessionTimeout is the smallest of: time left, validity left, and the
+	// package's own session timeout.
 	SessionTimeout time.Duration
+
+	// IdleTimeout closes the session if it stops passing traffic.
+	// Zero means do not send the attribute.
+	IdleTimeout time.Duration
 
 	// DataLimit is what to send in Mikrotik-Total-Limit.
 	// nil means UNLIMITED — do not send the attribute at all.

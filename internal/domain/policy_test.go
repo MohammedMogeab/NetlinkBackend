@@ -354,6 +354,101 @@ func TestSessionTimeoutIsTheSmallestLimit(t *testing.T) {
 		}
 	})
 
+	// Every package decides its own. The right value depends on what the
+	// router can enforce by itself.
+	t.Run("the package's own setting is used", func(t *testing.T) {
+		in := base()
+		in.Balance.SessionTimeoutSeconds = 12 * 3600 // a 12-hour package
+		in.Card.ExpiresAt = ptr(now.Add(30 * 24 * time.Hour))
+		in.MaxSession = 24 * time.Hour
+
+		if got := Evaluate(in).SessionTimeout; got != 12*time.Hour {
+			t.Errorf("SessionTimeout = %v, want 12h from the package", got)
+		}
+	})
+
+	t.Run("two packages get different timeouts", func(t *testing.T) {
+		// A limited package: the router holds Mikrotik-Total-Limit and
+		// enforces it itself, so a long timeout costs nothing.
+		limited := base()
+		limited.Balance.SessionTimeoutSeconds = 12 * 3600
+		limited.Card.ExpiresAt = ptr(now.Add(30 * 24 * time.Hour))
+
+		// An unlimited package: the router has nothing to enforce, so this
+		// is the only control left.
+		unlimited := base()
+		unlimited.Balance.DataEntitled = nil
+		unlimited.Balance.SessionTimeoutSeconds = 2 * 3600
+		unlimited.Card.ExpiresAt = ptr(now.Add(30 * 24 * time.Hour))
+
+		if got := Evaluate(limited).SessionTimeout; got != 12*time.Hour {
+			t.Errorf("limited package: %v, want 12h", got)
+		}
+		if got := Evaluate(unlimited).SessionTimeout; got != 2*time.Hour {
+			t.Errorf("unlimited package: %v, want 2h", got)
+		}
+	})
+
+	t.Run("no package setting falls back to the server default", func(t *testing.T) {
+		in := base()
+		in.Balance.SessionTimeoutSeconds = 0 // not set
+		in.Card.ExpiresAt = ptr(now.Add(30 * 24 * time.Hour))
+		in.MaxSession = 6 * time.Hour
+
+		if got := Evaluate(in).SessionTimeout; got != 6*time.Hour {
+			t.Errorf("SessionTimeout = %v, want the 6h default", got)
+		}
+	})
+
+	// A package configured with a week-long timeout would let a router stay
+	// away for a week. The server ceiling stops that.
+	t.Run("a package cannot exceed the server ceiling", func(t *testing.T) {
+		in := base()
+		in.Balance.SessionTimeoutSeconds = 7 * 24 * 3600 // a week
+		in.Card.ExpiresAt = ptr(now.Add(365 * 24 * time.Hour))
+		in.MaxSession = 24 * time.Hour
+
+		if got := Evaluate(in).SessionTimeout; got != 24*time.Hour {
+			t.Errorf("SessionTimeout = %v, want the 24h ceiling", got)
+		}
+	})
+
+	// A real limit still wins over the package setting. The router must come
+	// back before the customer passes anything.
+	t.Run("a real limit beats the package setting", func(t *testing.T) {
+		in := base()
+		in.Balance.SessionTimeoutSeconds = 12 * 3600
+		in.Balance.TimeEntitled = ptr(int64(3600))
+		in.Balance.TimeUsed = 3300 // 5 minutes left
+
+		if got := Evaluate(in).SessionTimeout; got != 300*time.Second {
+			t.Errorf("SessionTimeout = %v, want 5m — the time left, "+
+				"not the package's 12 hours", got)
+		}
+	})
+}
+
+func TestIdleTimeout(t *testing.T) {
+	// Without this, a customer who walks away from the cafe leaves the
+	// session open and his hours drain for nothing.
+	t.Run("sent when the package asks for one", func(t *testing.T) {
+		in := base()
+		in.Balance.IdleTimeoutSeconds = 900
+
+		if got := Evaluate(in).IdleTimeout; got != 15*time.Minute {
+			t.Errorf("IdleTimeout = %v, want 15m", got)
+		}
+	})
+
+	t.Run("not sent when the package does not set one", func(t *testing.T) {
+		in := base()
+		in.Balance.IdleTimeoutSeconds = 0
+
+		if got := Evaluate(in).IdleTimeout; got != 0 {
+			t.Errorf("IdleTimeout = %v, want 0 so the attribute is omitted", got)
+		}
+	})
+
 	t.Run("never zero or negative", func(t *testing.T) {
 		in := base()
 		in.Balance.TimeEntitled = ptr(int64(1))

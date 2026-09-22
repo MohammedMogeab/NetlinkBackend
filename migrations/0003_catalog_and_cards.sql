@@ -28,6 +28,32 @@ CREATE TABLE packages (
     upload_bps         bigint      NOT NULL,
     download_bps       bigint      NOT NULL,
 
+    -- Session rules. Every package decides its own.
+    --
+    -- session_timeout_seconds is how long before the customer has to type
+    -- the code again. His balance is not touched by it.
+    --
+    -- It is a safety net for one situation only: the tunnel breaks and the
+    -- router keeps serving while we can neither see nor reach it. So the
+    -- right value depends on what the router can enforce on its own:
+    --
+    --   limited data  -> the router holds Mikrotik-Total-Limit and enforces
+    --                    it itself, so exposure is near zero. 12 hours.
+    --   unlimited     -> the router has nothing to enforce. This is the only
+    --                    control we have left. 1 to 2 hours.
+    --
+    -- NULL means use the server default.
+    session_timeout_seconds bigint,
+
+    -- Closes a session that stops passing traffic.
+    --
+    -- This matters most on time-based packages. Without it, a customer who
+    -- walks away from the cafe leaves the session open and his 10 hours
+    -- keep draining for nothing.
+    --
+    -- NULL means no idle timeout.
+    idle_timeout_seconds    bigint,
+
     is_active          boolean     NOT NULL DEFAULT true,
     badge              text,
     icon_type          text,
@@ -45,7 +71,11 @@ CREATE TABLE packages (
     CONSTRAINT packages_price_not_negative
         CHECK (price_minor >= 0),
     CONSTRAINT packages_region_valid
-        CHECK (region IS NULL OR region IN ('sanaa','aden'))
+        CHECK (region IS NULL OR region IN ('sanaa','aden')),
+    CONSTRAINT packages_session_timeout_positive
+        CHECK (session_timeout_seconds IS NULL OR session_timeout_seconds > 0),
+    CONSTRAINT packages_idle_timeout_positive
+        CHECK (idle_timeout_seconds IS NULL OR idle_timeout_seconds > 0)
 );
 
 CREATE INDEX packages_active_idx ON packages (sort_order) WHERE is_active;
@@ -173,8 +203,14 @@ CREATE TABLE card_balances (
     time_used     bigint      NOT NULL DEFAULT 0,
 
     expires_at    timestamptz,
-    upload_bps    bigint      NOT NULL,
-    download_bps  bigint      NOT NULL,
+
+    -- Copied from the package when the card is issued, and replaced on a
+    -- top-up by the new package's values. Kept here so the login query
+    -- reads one row and never has to join back to packages.
+    upload_bps              bigint NOT NULL,
+    download_bps            bigint NOT NULL,
+    session_timeout_seconds bigint,
+    idle_timeout_seconds    bigint,
 
     version       bigint      NOT NULL DEFAULT 0,
     updated_at    timestamptz NOT NULL DEFAULT now(),

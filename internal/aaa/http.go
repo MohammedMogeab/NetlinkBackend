@@ -104,6 +104,13 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 		"reply:Mikrotik-Rate-Limit":   str(resp.RateLimit),
 	}
 
+	// Idle-Timeout closes a session that stops passing traffic. Only sent
+	// when the package asks for one — mainly the time-based packages, where
+	// a customer who walks away would otherwise drain his hours for nothing.
+	if resp.IdleTimeout > 0 {
+		out["reply:Idle-Timeout"] = num(int64(resp.IdleTimeout / time.Second))
+	}
+
 	// Mikrotik-Total-Limit is a 32-bit attribute, so a quota above 4 GiB
 	// does not fit in it. Both halves are sent, or neither.
 	//

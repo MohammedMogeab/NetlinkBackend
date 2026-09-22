@@ -80,17 +80,34 @@ func Evaluate(in Input) Decision {
 	}
 
 	d.SessionTimeout = sessionTimeout(in, timeLeft, timeLimited)
+	d.IdleTimeout = time.Duration(in.Balance.IdleTimeoutSeconds) * time.Second
 	return d
 }
 
 // sessionTimeout is the smallest of everything that could end the session.
 //
 // The router must come back to us before any limit is passed, so that we get
-// the chance to say no. MaxSession is the backstop for unlimited packages.
+// the chance to say no.
+//
+// The starting point is the package's own setting, because the right value
+// depends on what the router can enforce by itself. A package with a data
+// limit gives the router Mikrotik-Total-Limit to enforce, so a long timeout
+// costs nothing. An unlimited package gives it nothing, so this is the only
+// control left and should be short.
 func sessionTimeout(in Input, timeLeft int64, timeLimited bool) time.Duration {
-	best := in.MaxSession
+	best := time.Duration(in.Balance.SessionTimeoutSeconds) * time.Second
+
+	// No setting on the package: fall back to the server default.
+	if best <= 0 {
+		best = in.MaxSession
+	}
 	if best <= 0 {
 		best = 24 * time.Hour
+	}
+
+	// A badly configured package must not let a router stay away for a week.
+	if in.MaxSession > 0 && best > in.MaxSession {
+		best = in.MaxSession
 	}
 
 	if timeLimited {
