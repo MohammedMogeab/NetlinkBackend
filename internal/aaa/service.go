@@ -84,6 +84,7 @@ type AuthResponse struct {
 	Reason domain.RejectReason
 
 	SessionTimeout  time.Duration
+	IdleTimeout     time.Duration // zero means do not send the attribute
 	InterimInterval time.Duration
 	RateLimit       string // "2M/4M" for Mikrotik-Rate-Limit
 
@@ -222,6 +223,7 @@ func (s *Service) Authorize(ctx context.Context, req AuthRequest) (AuthResponse,
 	resp := AuthResponse{
 		Accept:          true,
 		SessionTimeout:  decision.SessionTimeout,
+		IdleTimeout:     decision.IdleTimeout,
 		InterimInterval: s.cfg.InterimInterval,
 		RateLimit:       rateLimit(decision.UploadBps, decision.DownloadBps),
 		CardID:          rec.CardID,

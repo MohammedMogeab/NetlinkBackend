@@ -65,6 +65,12 @@ func (p *Postgres) CardByLookup(ctx context.Context, lookup []byte) (aaa.CardRec
 			b.time_used,
 			b.upload_bps,
 			b.download_bps,
+
+			-- 0 means "not set on the package": the rules then fall back to
+			-- the server default.
+			COALESCE(b.session_timeout_seconds, 0),
+			COALESCE(b.idle_timeout_seconds, 0),
+
 			COALESCE(
 				EXTRACT(EPOCH FROM (c.expires_at - c.activated_at))::bigint,
 				pk.validity_seconds,
@@ -100,6 +106,8 @@ func (p *Postgres) CardByLookup(ctx context.Context, lookup []byte) (aaa.CardRec
 		&rec.Balance.TimeUsed,
 		&rec.Balance.UploadBps,
 		&rec.Balance.DownloadBps,
+		&rec.Balance.SessionTimeoutSeconds,
+		&rec.Balance.IdleTimeoutSeconds,
 		&rec.Balance.ValiditySeconds,
 
 		&leaseRtr,
@@ -177,10 +185,22 @@ func (p *Postgres) AcquireLease(ctx context.Context, cardID, routerID, operatorI
 	).Scan(&res.Granted, &res.FencingToken, &res.ExpiresAt, &holder)
 
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Neither branch produced a row, which should not happen. Refuse
-		// rather than guess — letting a card through here would allow two
-		// sessions at once.
-		return aaa.LeaseResult{}, fmt.Errorf("acquire lease: no row returned")
+		// Neither branch produced a row. This happens in a tight race, and
+		// it is worth understanding why rather than treating it as a fault.
+		//
+		// Two requests arrive together. One inserts. The other hits the
+		// conflict, finds the fresh row held by somebody else, and so
+		// updates nothing — leaving `attempt` empty. The second branch then
+		// reads card_leases, but the whole statement runs on one snapshot,
+		// taken before the winner committed, so it sees no row either.
+		//
+		// The only way to get here is that somebody else has the card. It
+		// can never mean the lease was free, because a free lease would
+		// have been taken by the insert or the update.
+		//
+		// So: refuse. The holder is unknown, which only costs us a log
+		// field. Refusing when unsure is always safe; granting is not.
+		return aaa.LeaseResult{Granted: false}, nil
 	}
 	if err != nil {
 		return aaa.LeaseResult{}, fmt.Errorf("acquire lease: %w", err)
@@ -222,21 +242,35 @@ func (p *Postgres) ReapExpiredLeases(ctx context.Context, now time.Time) (int64,
 func (p *Postgres) ActivateCard(ctx context.Context, cardID uuid.UUID,
 	at time.Time, validity time.Duration) error {
 
+	// The validity goes in as seconds through make_interval, not as a Go
+	// duration. A time.Duration reaches PostgreSQL as a plain number of
+	// nanoseconds, which is not an interval, and $2 has to be cast because
+	// it is used both on its own and in the addition.
+	secs := validity.Seconds()
+
 	const q = `
 		UPDATE cards
 		SET status       = 'active',
-		    activated_at = $2,
-		    expires_at   = $2 + $3::interval
+		    activated_at = $2::timestamptz,
+		    expires_at   = $2::timestamptz + make_interval(secs => $3)
 		WHERE id = $1 AND status = 'unused'`
 
-	if _, err := p.db.Exec(ctx, q, cardID, at, validity); err != nil {
+	if _, err := p.db.Exec(ctx, q, cardID, at, secs); err != nil {
 		return fmt.Errorf("activate card: %w", err)
 	}
 
-	const b = `UPDATE card_balances SET expires_at = $2 + $3::interval, updated_at = now()
-	           WHERE card_id = $1`
-	_, err := p.db.Exec(ctx, b, cardID, at, validity)
-	return err
+	// Keep the balance snapshot in step, but only for a card we just moved.
+	const b = `
+		UPDATE card_balances b
+		SET expires_at = $2::timestamptz + make_interval(secs => $3),
+		    updated_at = now()
+		FROM cards c
+		WHERE b.card_id = $1 AND c.id = b.card_id AND c.activated_at = $2::timestamptz`
+
+	if _, err := p.db.Exec(ctx, b, cardID, at, secs); err != nil {
+		return fmt.Errorf("activate card balance: %w", err)
+	}
+	return nil
 }
 
 // ExpireCard records which of the three limits ended the card.
