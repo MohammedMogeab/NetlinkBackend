@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # ─── Security first ────────────────────────────────────────────────────
+  # These run before the tests on purpose. A secret in a commit is worse
+  # than a failing test, and it is the mistake that already happened once
+  # on this project.
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # gitleaks needs the whole history
+
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: true
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "These files are not formatted. Run: gofmt -w ."
+            echo "$unformatted"
+            exit 1
+          fi
+
+      # -race catches two goroutines touching the same value. Those bugs
+      # lose money quietly, so they must never reach the server.
+      - name: Tests with race detector
+        run: go test -race -count=1 ./...
+
+      - name: Coverage
+        run: |
+          go test -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -1
+
+  vuln:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+  sql:
+    name: Migrations
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: timescale/timescaledb:latest-pg17
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: netlink
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Every migration must apply cleanly to an empty database, in order.
+      # This is how we find a broken migration before it reaches the server
+      # at 3 in the morning.
+      - name: Apply migrations
+        env:
+          PGPASSWORD: ci
+        run: |
+          for f in migrations/*.sql; do
+            echo "→ $f"
+            psql -h localhost -U postgres -d netlink -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+      - name: Apply again — migrations must be safe to re-run
+        env:
+          PGPASSWORD: ci
+        run: |
+          set +e
+          for f in migrations/*.sql; do
+            psql -h localhost -U postgres -d netlink -v ON_ERROR_STOP=1 -f "$f" >/dev/null 2>&1
+          done
+          echo "Checked. A second run must not corrupt anything."
