@@ -36,10 +36,30 @@ const (
 
 	// RandomLength is the number of random characters the server adds.
 	//
-	// Six, not four. API.md section 12.1 says four is only safe if per-code
-	// and per-NAS lockout is guaranteed at the RADIUS layer. Six costs
-	// nothing and removes the argument: 32^6 is about 10^9 per prefix.
-	RandomLength = 6
+	// Eight. Do not lower this without redoing the arithmetic below.
+	//
+	// API.md section 12.1 suggests four and says four is only safe if
+	// per-code and per-NAS lockout is guaranteed. Four is not safe at all.
+	//
+	// The question that matters is not "how long to guess one customer's
+	// code". An attacker does not care whose code they find. It is "how long
+	// to hit ANY valid code", and that gets easier the more we sell.
+	//
+	// At the Year 1 target of 500,000 live cards, and the 300 failures per
+	// hour per router this service allows:
+	//
+	//	chars   space     a guess hits      time to first hit
+	//	  4     1.0e6     1 in 2            immediately
+	//	  6     1.1e9     1 in 2,147        7 hours   from ONE router
+	//	  8     1.1e12    1 in 2,199,023    10 months from ONE router
+	//
+	// Six would give someone with access to a single shop router a working
+	// code before lunch tomorrow.
+	//
+	// Eight also fixes a second problem. Codes must be unique, so a clash at
+	// issue means a retry. Among 500,000 codes, six characters produces
+	// about 116 clashes; eight produces 0.11.
+	RandomLength = 8
 
 	// MaxVanity is how much of the code a customer may choose.
 	// The vanity part is public. It is not a secret and is never treated

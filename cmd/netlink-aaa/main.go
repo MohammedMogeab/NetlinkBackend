@@ -1,0 +1,218 @@
+// Command netlink-aaa is the brain FreeRADIUS asks.
+//
+// FreeRADIUS speaks the RADIUS protocol. This program decides. They talk over
+// HTTP on localhost, so this listens on 127.0.0.1 only and is never reachable
+// from the network.
+package main
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/MohammedMogeab/NetlinkBackend/internal/aaa"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "netlink-aaa:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: logLevel(),
+	}))
+	slog.SetDefault(log)
+
+	// Every address comes from the environment, never from the code. This is
+	// what turns "move the database to its own server" into a one-line change
+	// instead of a two-week job.
+	dsn := env("DATABASE_URL", "")
+	if dsn == "" {
+		return errors.New("DATABASE_URL is not set")
+	}
+
+	// The key that makes a stolen database dump useless. It is never written
+	// to the database, and it never appears in a log line.
+	keyHex := os.Getenv("CODE_KEY")
+	if keyHex == "" {
+		return errors.New("CODE_KEY is not set (64 hex characters)")
+	}
+	key, err := hex.DecodeString(keyHex)
+	if err != nil {
+		return fmt.Errorf("CODE_KEY must be hex: %w", err)
+	}
+	hasher, err := code.NewHasher(key)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(),
+		os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// ─── Database ────────────────────────────────────────────────────────
+
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return fmt.Errorf("bad DATABASE_URL: %w", err)
+	}
+	cfg.MaxConns = int32(envInt("DB_MAX_CONNS", 20))
+	cfg.MinConns = int32(envInt("DB_MIN_CONNS", 4))
+	cfg.MaxConnLifetime = time.Hour
+	cfg.MaxConnIdleTime = 15 * time.Minute
+
+	db, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	defer db.Close()
+
+	if err := db.Ping(ctx); err != nil {
+		return fmt.Errorf("database unreachable: %w", err)
+	}
+	log.Info("database connected", "max_conns", cfg.MaxConns)
+
+	pg := store.New(db)
+
+	// ─── Service ─────────────────────────────────────────────────────────
+
+	limiter := aaa.NewLimiter(aaa.DefaultLimits(), func(n int) {
+		// The realistic attack is many different codes tried from one place.
+		// Per-code limits never see it, so this alarm matters.
+		log.Error("code guessing detected across the system",
+			"failures_this_hour", n)
+	})
+
+	svc := aaa.New(pg, hasher, limiter, aaa.Config{
+		LeaseTTL:        envDuration("LEASE_TTL", 10*time.Minute),
+		AllowanceBytes:  int64(envInt("LEASE_ALLOWANCE_MB", 250)) << 20,
+		MaxSession:      envDuration("MAX_SESSION", 4*time.Hour),
+		InterimInterval: envDuration("INTERIM_INTERVAL", time.Minute),
+	}, log)
+
+	// ─── Background work ─────────────────────────────────────────────────
+
+	go housekeeping(ctx, pg, limiter, log)
+
+	// ─── HTTP ────────────────────────────────────────────────────────────
+
+	// 127.0.0.1 on purpose. Only FreeRADIUS on this machine may reach it.
+	addr := env("LISTEN", "127.0.0.1:8090")
+
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           aaa.NewHandler(svc, log).Routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	errc := make(chan error, 1)
+	go func() {
+		log.Info("listening", "addr", addr)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- err
+		}
+	}()
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+		log.Info("shutting down")
+	}
+
+	// Finish the requests already in flight. RADIUS retries anyway, so a
+	// restart of a second or two is invisible to a customer — but there is
+	// no reason to drop work we have already started.
+	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdown)
+}
+
+// housekeeping is the work that has to happen whether or not a packet arrives.
+func housekeeping(ctx context.Context, pg *store.Postgres, limiter *aaa.Limiter,
+	log *slog.Logger) {
+
+	interim := envDuration("INTERIM_INTERVAL", time.Minute)
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-tick.C:
+			// A router that loses power never sends Accounting-Stop. Without
+			// this the session stays open forever and its usage is never
+			// finalised.
+			if n, err := pg.ReapStaleSessions(ctx, now, 3*interim); err != nil {
+				log.Error("reaping stale sessions", "err", err)
+			} else if n > 0 {
+				log.Info("closed sessions that stopped reporting", "count", n)
+			}
+
+			if _, err := pg.ReapExpiredLeases(ctx, now); err != nil {
+				log.Error("reaping expired leases", "err", err)
+			}
+
+			// Without this, every code ever tried stays in memory, and a
+			// spray attack becomes a way to exhaust the server.
+			limiter.Sweep(now)
+		}
+	}
+}
+
+// ─── Environment ─────────────────────────────────────────────────────────
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func envInt(key string, def int) int {
+	v, err := strconv.Atoi(os.Getenv(key))
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+func envDuration(key string, def time.Duration) time.Duration {
+	d, err := time.ParseDuration(os.Getenv(key))
+	if err != nil {
+		return def
+	}
+	return d
+}
+
+func logLevel() slog.Level {
+	switch os.Getenv("LOG_LEVEL") {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}

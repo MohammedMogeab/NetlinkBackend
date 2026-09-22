@@ -74,8 +74,54 @@ func TestAlphabetHasNoConfusableCharacters(t *testing.T) {
 	}
 }
 
-// The code is the whole credential. If the random tail ever repeated, two
+// The size of the random tail is a security decision, not a style one.
+// This test exists so it cannot be quietly lowered.
+//
+// An attacker does not care whose code they find. What matters is how long
+// it takes to hit ANY valid code, and that gets easier the more cards we
+// sell. At the Year 1 target of 500,000 cards, and the 300 failures per hour
+// per router the limiter allows:
+//
+//	chars   a guess hits      time to first hit from one router
+//	  4     1 in 2            immediately
+//	  6     1 in 2,147        7 hours
+//	  8     1 in 2,199,023    10 months
+//
+// This test was originally written against six characters and caught the
+// problem by failing on a collision.
+func TestRandomTailIsLongEnough(t *testing.T) {
+	const (
+		cards            = 500_000 // Year 1 target
+		guessesPerHour   = 300     // Limiter.PerRouter
+		wantMonthsToHit  = 6.0     // from a single router
+		wantMaxCollision = 1.0     // expected clashes among `cards` codes
+	)
+
+	space := 1.0
+	for i := 0; i < RandomLength; i++ {
+		space *= float64(len(Alphabet))
+	}
+
+	hoursToHit := space / cards / guessesPerHour
+	if months := hoursToHit / 24 / 30; months < wantMonthsToHit {
+		t.Errorf("%d random characters gives %.1f months to guess a valid "+
+			"code from one router; want at least %.0f. Raise RandomLength.",
+			RandomLength, months, wantMonthsToHit)
+	}
+
+	// Birthday problem: about n^2 / 2N clashes among n codes.
+	if c := float64(cards) * float64(cards) / (2 * space); c > wantMaxCollision {
+		t.Errorf("%d random characters gives about %.0f clashes among %d "+
+			"codes; want under %.0f", RandomLength, c, cards, wantMaxCollision)
+	}
+}
+
+// The code is the whole credential. If the random tail repeated, two
 // customers would share internet.
+//
+// 20,000 draws from a space of 32^8 gives roughly a 0.02% chance of a
+// collision, so this is stable in CI. At six characters it was about 19% —
+// which is how the problem above was found.
 func TestGeneratedCodesDoNotRepeat(t *testing.T) {
 	const n = 20000
 	seen := make(map[string]bool, n)
@@ -89,6 +135,21 @@ func TestGeneratedCodesDoNotRepeat(t *testing.T) {
 			t.Fatalf("%q was generated twice in %d tries", c, n)
 		}
 		seen[c] = true
+	}
+}
+
+// A clash is rare but never impossible, so issuing a card must retry rather
+// than fail. The unique index on cards.code_lookup is what catches it.
+func TestCollisionsAreRareEnoughToRetry(t *testing.T) {
+	a, _ := Generate("AHMED")
+	b, _ := Generate("AHMED")
+	if a == b {
+		t.Fatal("two codes with the same vanity part came out identical")
+	}
+	// Same vanity, different tail. The vanity part survives a top-up; only
+	// the tail changes.
+	if a[:7] != b[:7] {
+		t.Errorf("the vanity part differs between %q and %q", a, b)
 	}
 }
 
@@ -167,7 +228,16 @@ func TestRealmDoesNotChangeTheCode(t *testing.T) {
 }
 
 func TestValidate(t *testing.T) {
-	good := []string{"NLK7M2PQ", "NLAHMEDK7M2PQ", "NL234567"}
+	// Built from the constants so these do not go stale the next time
+	// RandomLength changes. They did once already.
+	tail := strings.Repeat("K", RandomLength)
+	short := strings.Repeat("K", RandomLength-1)
+
+	good := []string{
+		Prefix + tail,
+		Prefix + "AHMED" + tail,
+		Prefix + strings.Repeat("2", RandomLength),
+	}
 	for _, c := range good {
 		if err := Validate(c); err != nil {
 			t.Errorf("Validate(%q) = %v, want nil", c, err)
@@ -178,11 +248,11 @@ func TestValidate(t *testing.T) {
 		c    string
 		want error
 	}{
-		{"XXK7M2PQ", ErrBadPrefix},
-		{"NL123", ErrTooShort},
-		{"NLK7M2PQ0", ErrBadChar}, // 0 is not in the alphabet
-		{"NLK7M2PQI", ErrBadChar}, // I is not in the alphabet
-		{"NLK7M2P!", ErrBadChar},
+		{"XX" + tail, ErrBadPrefix},
+		{Prefix + short, ErrTooShort},
+		{Prefix + short + "0", ErrBadChar}, // 0 is not in the alphabet
+		{Prefix + short + "I", ErrBadChar}, // I is not in the alphabet
+		{Prefix + short + "!", ErrBadChar},
 	}
 	for _, tc := range bad {
 		if err := Validate(tc.c); err != tc.want {

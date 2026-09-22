@@ -80,6 +80,15 @@ CREATE TABLE cards (
     activated_at        timestamptz,
     expires_at          timestamptz,
 
+    -- The package this card was first issued from. Kept for reporting, and
+    -- so that is_active can act as an emergency stop.
+    --
+    -- Note what this does NOT mean. Withdrawing a package from sale must not
+    -- stop cards that were already bought — the customer paid. is_active is
+    -- for the case where a package was sold on wrong terms (mispriced, or a
+    -- bug granted unlimited) and every card from it has to stop now.
+    package_id          uuid REFERENCES packages(id),
+
     replaced_by_card_id uuid REFERENCES cards(id),
     replaces_card_id    uuid REFERENCES cards(id),
     issued_by_order_id  uuid,

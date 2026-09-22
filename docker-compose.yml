@@ -1,0 +1,50 @@
+# Local development.
+#
+# This is NOT the production file. On the server, PostgreSQL is installed on
+# the machine rather than run in a container: the database is the one thing
+# you must never lose, and a container layer between it and the disk is one
+# more way to lose it.
+
+services:
+  db:
+    image: timescale/timescaledb:latest-pg17
+    environment:
+      POSTGRES_PASSWORD: devonly
+      POSTGRES_DB: netlink
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+      # Migrations run in filename order the first time the volume is empty.
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d netlink"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  aaa:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+      args:
+        CMD: netlink-aaa
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # Every address comes from here, never from the code. Moving the
+      # database to its own server later is this one line.
+      DATABASE_URL: postgres://postgres:devonly@db:5432/netlink?sslmode=disable
+
+      # Development only. In production this comes from SOPS and is never
+      # written to the database or to a log line.
+      CODE_KEY: 0000000000000000000000000000000000000000000000000000000000000000
+
+      LISTEN: 0.0.0.0:8090
+      LOG_LEVEL: debug
+    ports:
+      - "127.0.0.1:8090:8090"
+
+volumes:
+  dbdata:

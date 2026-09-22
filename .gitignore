@@ -44,6 +44,9 @@ radiusd.conf
 *.out
 vendor/
 coverage.*
+cov
+cov.*
+*.prof
 
 # ──────────────────────────────────────────────────────────────
 # Node / websites
