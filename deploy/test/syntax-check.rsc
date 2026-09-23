@@ -76,7 +76,7 @@
 
 :put ""
 :put "=== 14. walled garden by host (IMPORTANT) ==="
-/ip/hotspot/walled-garden/add dst-host="api.netlink.cc" action=allow comment="nltest"
+/ip/hotspot/walled-garden/add dst-host="api.netlinks.dev" action=allow comment="nltest"
 
 :put "=== 15. walled garden by address ==="
 /ip/hotspot/walled-garden/ip/add dst-address=198.51.100.10/32 action=accept comment="nltest"

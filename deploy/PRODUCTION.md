@@ -12,7 +12,7 @@ irreversible if done in the wrong order.
 | A Hetzner server | CCX23 or larger. **Dedicated** CPU — PostgreSQL is on this machine and databases behave badly on shared CPU. |
 | Ubuntu 24.04 LTS | |
 | A Storage Box | BX11, about €4/month. Backups must not live on the disk they protect. |
-| DNS | `api.netlink.cc` pointing at the server |
+| DNS | `api.netlinks.dev` pointing at the server |
 | Tailscale | working on **your** machine first |
 | The six keys | `deploy/secrets/README.md` |
 
@@ -58,10 +58,10 @@ sudo ufw status
 ss -tlnp | grep 5432          # 127.0.0.1 only
 
 # 3. The API answers.
-curl -sS https://api.netlink.cc/v1/meta/health
+curl -sS https://api.netlinks.dev/v1/meta/health
 
 # 4. Plain HTTP is refused, not redirected.
-curl -sS http://api.netlink.cc/v1/meta/health
+curl -sS http://api.netlinks.dev/v1/meta/health
 # expect 403. A redirect means the first request — carrying a token —
 # already crossed the network in the clear.
 

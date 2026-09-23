@@ -20,7 +20,7 @@ func goodConfig() RouterConfig {
 		// actual server public key out of the old enrolment script.
 		ServerPublicKey: "TESTKEYTESTKEYTESTKEYTESTKEYTESTKEYTESTKEY0=",
 		PresharedKey:    "TESTPSKTESTPSKTESTPSKTESTPSKTESTPSKTESTPSK0=",
-		ServerEndpoint:  "aaa.netlink.cc:51820",
+		ServerEndpoint:  "aaa.netlinks.dev:51820",
 		ServerTunnelIP:  netip.MustParseAddr("10.77.0.1"),
 
 		RADIUSServers: []netip.Addr{netip.MustParseAddr("10.77.0.1")},
@@ -30,7 +30,7 @@ func goodConfig() RouterConfig {
 		RADIUSTimeout:   3 * time.Second,
 		InterimInterval: time.Minute,
 
-		Garden: BuildGarden("api.netlink.cc", "cdn.netlink.cc",
+		Garden: BuildGarden("api.netlinks.dev", "cdn.netlinks.dev",
 			[]string{"jawali.com.ye"},
 			[]netip.Prefix{netip.MustParsePrefix("203.0.113.10/32")}),
 
@@ -151,8 +151,8 @@ func TestWalledGardenIsWritten(t *testing.T) {
 	out := render(t, goodConfig())
 
 	mustContain(t, out,
-		`add dst-host="api.netlink.cc" action=allow`,
-		`add dst-host="cdn.netlink.cc" action=allow`,
+		`add dst-host="api.netlinks.dev" action=allow`,
+		`add dst-host="cdn.netlinks.dev" action=allow`,
 		`add dst-host="jawali.com.ye" action=allow`,
 		"add dst-address=203.0.113.10/32 action=accept",
 	)
@@ -161,9 +161,9 @@ func TestWalledGardenIsWritten(t *testing.T) {
 // The same inputs must always produce the same config, or every run looks
 // like a change and the drift check becomes noise people learn to ignore.
 func TestGardenOrderIsStable(t *testing.T) {
-	a := BuildGarden("api.netlink.cc", "cdn.netlink.cc",
+	a := BuildGarden("api.netlinks.dev", "cdn.netlinks.dev",
 		[]string{"z.com", "a.com", "m.com"}, nil)
-	b := BuildGarden("api.netlink.cc", "cdn.netlink.cc",
+	b := BuildGarden("api.netlinks.dev", "cdn.netlinks.dev",
 		[]string{"m.com", "z.com", "a.com"}, nil)
 
 	if strings.Join(a.Hosts, ",") != strings.Join(b.Hosts, ",") {
@@ -172,7 +172,7 @@ func TestGardenOrderIsStable(t *testing.T) {
 }
 
 func TestGardenRemovesDuplicates(t *testing.T) {
-	g := BuildGarden("api.netlink.cc", "", []string{"api.netlink.cc", "a.com", "a.com"}, nil)
+	g := BuildGarden("api.netlinks.dev", "", []string{"api.netlinks.dev", "a.com", "a.com"}, nil)
 
 	seen := map[string]int{}
 	for _, h := range g.Hosts {

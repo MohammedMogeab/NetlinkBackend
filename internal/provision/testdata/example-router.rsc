@@ -37,7 +37,7 @@ remove [find comment="NetLink"]
 add interface="wg-netlink" \
     public-key="SERVER_PUBLIC_KEY=" \
     preshared-key="***" \
-    endpoint-address=aaa.netlink.cc \
+    endpoint-address=aaa.netlinks.dev \
     endpoint-port=51820 \
     allowed-address=10.77.0.1/32 \
     persistent-keepalive=25s \
@@ -118,8 +118,8 @@ set [find name="hsprof1"] \
 # are switched on, then tested from outside every day.
 /ip hotspot walled-garden
 remove [find comment="NetLink"]
-add dst-host="api.netlink.cc" action=allow comment="NetLink"
-add dst-host="cdn.netlink.cc" action=allow comment="NetLink"
+add dst-host="api.netlinks.dev" action=allow comment="NetLink"
+add dst-host="cdn.netlinks.dev" action=allow comment="NetLink"
 add dst-host="jaib.com.ye" action=allow comment="NetLink"
 add dst-host="jawali.com.ye" action=allow comment="NetLink"
 
