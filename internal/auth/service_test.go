@@ -14,22 +14,26 @@ import (
 // ─── A fake store ────────────────────────────────────────────────────────
 
 type fakeStore struct {
-	users    map[uuid.UUID]User
-	byPhone  map[string]uuid.UUID
-	hashes   map[uuid.UUID]string
-	refresh  map[string]*StoredRefresh // keyed by hex of hash
-	families map[uuid.UUID]string      // family -> revoke reason
-	devices  map[string]uuid.UUID
+	users      map[uuid.UUID]User
+	byPhone    map[string]uuid.UUID
+	hashes     map[uuid.UUID]string
+	refresh    map[string]*StoredRefresh // keyed by hex of hash
+	families   map[uuid.UUID]string      // family -> revoke reason
+	devices    map[string]uuid.UUID
+	challenges map[uuid.UUID]*Challenge
+	sends      map[string][]time.Time
 }
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{
-		users:    map[uuid.UUID]User{},
-		byPhone:  map[string]uuid.UUID{},
-		hashes:   map[uuid.UUID]string{},
-		refresh:  map[string]*StoredRefresh{},
-		families: map[uuid.UUID]string{},
-		devices:  map[string]uuid.UUID{},
+		users:      map[uuid.UUID]User{},
+		byPhone:    map[string]uuid.UUID{},
+		hashes:     map[uuid.UUID]string{},
+		refresh:    map[string]*StoredRefresh{},
+		families:   map[uuid.UUID]string{},
+		devices:    map[string]uuid.UUID{},
+		challenges: map[uuid.UUID]*Challenge{},
+		sends:      map[string][]time.Time{},
 	}
 }
 
@@ -63,14 +67,51 @@ func (f *fakeStore) UpdatePasswordHash(_ context.Context, id uuid.UUID, h string
 	return nil
 }
 
-func (f *fakeStore) CreateChallenge(context.Context, Challenge) error { return nil }
-func (f *fakeStore) ChallengeByID(context.Context, uuid.UUID) (Challenge, error) {
-	return Challenge{}, ErrNotFound
+func (f *fakeStore) CreateChallenge(_ context.Context, c Challenge) error {
+	cp := c
+	f.challenges[c.ID] = &cp
+	f.sends[c.Phone] = append(f.sends[c.Phone], time.Now())
+	return nil
 }
-func (f *fakeStore) ConsumeAttempt(context.Context, uuid.UUID) (int, error) { return 0, nil }
-func (f *fakeStore) ConsumeChallenge(context.Context, uuid.UUID) error      { return nil }
-func (f *fakeStore) RecentSends(context.Context, string, time.Time) (int, error) {
-	return 0, nil
+
+func (f *fakeStore) ChallengeByID(_ context.Context, id uuid.UUID) (Challenge, error) {
+	c, ok := f.challenges[id]
+	if !ok {
+		return Challenge{}, ErrNotFound
+	}
+	return *c, nil
+}
+
+func (f *fakeStore) ConsumeAttempt(_ context.Context, id uuid.UUID) (int, error) {
+	c, ok := f.challenges[id]
+	if !ok {
+		return 0, ErrNotFound
+	}
+	c.AttemptsRemaining--
+	if c.AttemptsRemaining < 0 {
+		c.AttemptsRemaining = 0
+	}
+	return c.AttemptsRemaining, nil
+}
+
+func (f *fakeStore) ConsumeChallenge(_ context.Context, id uuid.UUID) error {
+	c, ok := f.challenges[id]
+	if !ok {
+		return ErrNotFound
+	}
+	now := time.Now()
+	c.ConsumedAt = &now
+	return nil
+}
+
+func (f *fakeStore) RecentSends(_ context.Context, phone string, since time.Time) (int, error) {
+	n := 0
+	for _, at := range f.sends[phone] {
+		if at.After(since) {
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (f *fakeStore) UpsertDevice(_ context.Context, d Device) (uuid.UUID, error) {
@@ -140,7 +181,15 @@ func (n *nopSender) SendOTP(_ context.Context, _, code string) error {
 const testPhone = "+967771234567"
 const testPassword = "a-real-password-here"
 
+// newService builds a service with one existing account.
 func newService(t *testing.T) (*Service, *fakeStore, User) {
+	svc, store, user, _ := newServiceWithSender(t)
+	return svc, store, user
+}
+
+// newServiceWithSender also hands back the sender, for the tests that need
+// to read the code that was "sent".
+func newServiceWithSender(t *testing.T) (*Service, *fakeStore, User, *nopSender) {
 	t.Helper()
 
 	store := newFakeStore()
@@ -149,7 +198,8 @@ func newService(t *testing.T) (*Service, *fakeStore, User) {
 		t.Fatal(err)
 	}
 
-	svc, err := NewService(store, issuer, &nopSender{},
+	sender := &nopSender{}
+	svc, err := NewService(store, issuer, sender,
 		[]byte("otp-key-that-is-long-enough-here"), DefaultConfig(),
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
@@ -171,7 +221,7 @@ func newService(t *testing.T) (*Service, *fakeStore, User) {
 		t.Fatal(err)
 	}
 
-	return svc, store, user
+	return svc, store, user, sender
 }
 
 func login(t *testing.T, s *Service) Session {
