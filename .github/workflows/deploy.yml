@@ -48,11 +48,30 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Container image names must be lowercase — it is part of the OCI spec,
+      # not a registry preference. `github.repository` is
+      # MohammedMogeab/NetlinkBackend, so it cannot be used raw.
+      #
+      # This step exists because metadata-action lowercases its `images` input
+      # silently, and the Trivy step below built the same name by hand and did
+      # not. The push succeeded and the scan then died on a name that only
+      # differed in capitals:
+      #
+      #   could not parse reference:
+      #   ghcr.io/MohammedMogeab/NetlinkBackend/netlink-aaa:sha-61601f7
+      #
+      # Now both read one value, and neither builds the name itself.
+      - name: The image name, lowercased
+        id: image
+        env:
+          REPO: ${{ github.repository }}
+        run: echo "name=${{ env.REGISTRY }}/${REPO,,}/${{ matrix.service }}" >> "$GITHUB_OUTPUT"
+
       - name: Tags
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.service }}
+          images: ${{ steps.image.outputs.name }}
           # The commit sha is the tag that matters. `latest` is a
           # convenience; a rollback needs to name an exact build, and
           # "latest" is never an exact build.
@@ -77,7 +96,7 @@ jobs:
       - name: Scan the image we are about to ship
         uses: aquasecurity/trivy-action@master
         with:
-          image-ref: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.service }}:sha-${{ github.sha }}
+          image-ref: ${{ steps.image.outputs.name }}:sha-${{ github.sha }}
           format: table
           exit-code: '1'
           severity: CRITICAL,HIGH
@@ -88,7 +107,21 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
 
-    # Requires a human to approve in GitHub. See the note at the top.
+    # Only when a human asks for it, from the Actions tab.
+    #
+    # The comment at the top of this file says putting an image on the server
+    # is not automatic. It was not enforced: this job had no condition, so
+    # every push to main tried to deploy. Right now there is no production
+    # server and DEPLOY_HOST is empty, so it would fail on every push — and a
+    # workflow that is always red is a workflow nobody reads.
+    #
+    # It cannot check for the secret instead: the `secrets` context is not
+    # available in a job-level `if`.
+    if: github.event_name == 'workflow_dispatch'
+
+    # Still requires approval in GitHub, once the `production` environment has
+    # protection rules. That is a setting in the repository, not in this file,
+    # so it is not a substitute for the condition above.
     environment:
       name: production
       url: https://api.netlinks.dev
