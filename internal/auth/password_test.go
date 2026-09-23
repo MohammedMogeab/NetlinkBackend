@@ -173,8 +173,10 @@ func TestValidatePassword(t *testing.T) {
 // Arabic is the primary language. Counting bytes rather than characters
 // would reject a perfectly good Arabic password as too short.
 func TestPasswordLengthCountsCharactersNotBytes(t *testing.T) {
-	// Eight Arabic characters, but many more bytes.
-	const arabic = "كلمةسرقوية"
+	// 12 characters, but 21 bytes. len() would call this 21 and pass for
+	// the wrong reason; a shorter Arabic password would be rejected for the
+	// wrong reason too.
+	const arabic = "كلمة سر قوية"
 
 	if err := ValidatePassword(arabic); err != nil {
 		t.Errorf("an Arabic password of %d characters was rejected: %v",
@@ -218,5 +220,24 @@ func TestUnknownAccountTakesTheSameTime(t *testing.T) {
 func BenchmarkHashPassword(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_, _ = HashPassword("benchmark-password")
+	}
+}
+
+// The bug the test above is really guarding against: an Arabic password
+// that is long enough to a person but short in bytes, or the reverse.
+func TestArabicPasswordLengthEdges(t *testing.T) {
+	// 7 characters — too short, and must be rejected even though it is
+	// 13 bytes, which a byte count would wave through.
+	const short = "كلمةسرق"
+	if err := ValidatePassword(short); err != ErrPasswordTooShort {
+		t.Errorf("a 7-character Arabic password (%d bytes) gave %v, "+
+			"want ErrPasswordTooShort. Counting bytes would let it pass.",
+			len(short), err)
+	}
+
+	// 8 characters — the minimum, and must be accepted.
+	const exactly = "كلمةسرقو"
+	if err := ValidatePassword(exactly); err != nil {
+		t.Errorf("an 8-character Arabic password was rejected: %v", err)
 	}
 }
