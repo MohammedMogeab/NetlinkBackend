@@ -17,25 +17,85 @@
     pg_version: 17
     pg_data: /var/lib/postgresql/{{ pg_version }}/main
 
-    # Sized for a 16 GB machine that also runs the application.
+    # Sized from the machine, not hardcoded.
+    #
+    # These were 4GB/10GB, written for a 16 GB production server. On the 3.8 GB
+    # staging box PostgreSQL would have refused to start — shared_buffers
+    # larger than RAM is a startup error, not a warning. Deriving them means
+    # the same playbook fits both machines.
     #
     # shared_buffers at a quarter of RAM is the usual starting point.
-    # effective_cache_size is not an allocation — it tells the planner how
-    # much the OS is likely to have cached, and setting it too low makes it
-    # choose sequential scans over index scans.
-    pg_shared_buffers: 4GB
-    pg_effective_cache_size: 10GB
-    pg_maintenance_work_mem: 512MB
-    pg_work_mem: 16MB
+    # effective_cache_size is not an allocation — it tells the planner how much
+    # the OS is likely to have cached, and setting it too low makes it choose
+    # sequential scans over index scans.
+    pg_shared_buffers: "{{ (ansible_memtotal_mb * 0.25) | int }}MB"
+    pg_effective_cache_size: "{{ (ansible_memtotal_mb * 0.60) | int }}MB"
+
+    # Capped as well as scaled. A quarter of RAM for maintenance_work_mem on a
+    # big machine is more than VACUUM can use.
+    pg_maintenance_work_mem: "{{ [512, (ansible_memtotal_mb * 0.06) | int] | min }}MB"
+
+    # work_mem is per sort, not per connection. So the worst case is
+    # shared_buffers + (work_mem × max_connections × sorts per query), and it
+    # has to fit in RAM with room left for the OS and the application.
+    pg_work_mem: "{{ [16, (ansible_memtotal_mb / 256) | int] | min }}MB"
+
+    # max_connections was 100, hardcoded for the 16 GB production server. With
+    # the derived values above that put the staging worst case at 3753 MB of
+    # 3814 MB — 98% of the machine, before nginx, Docker and two Go services.
+    # PostgreSQL does not reserve that up front, so it would not fail on
+    # startup; it would be killed by the OOM killer under load, which is a much
+    # worse way to find out.
+    #
+    # 100 is plenty for production: the application uses a connection pool, so
+    # this is a ceiling, not a target.
+    pg_max_connections: "{{ [100, [25, (ansible_memtotal_mb / 64) | int] | max] | min }}"
+
+    # Backups need somewhere to go. On staging there is no Storage Box yet, so
+    # backup_host is unset and everything pgbackrest is skipped.
+    #
+    # The old version did not have this. It referenced {{ backup_host }} in the
+    # pgbackrest config with no default, and Ansible stops on an undefined
+    # variable — so postgres.yml could not complete on staging at all.
+    # WORKING-TOGETHER.md claimed backups would be "configured with nowhere to
+    # go"; they failed the run instead.
+    backups_enabled: "{{ (backup_host | default('')) | length > 0 }}"
+
+    # Which machine this is. Only 'production' is allowed to demand backups.
+    netlink_env: staging
 
   tasks:
-    - name: Refuse to run without backup credentials
+    - name: Production may not run without backups
       ansible.builtin.fail:
         msg: >-
-          backup_repo_password is not set. This playbook will not install a
-          database it cannot back up. A database without backups is one
-          disk failure from the end of the company.
-      when: backup_repo_password is not defined or backup_repo_password | length == 0
+          netlink_env is production but backup_host is not set. This playbook
+          will not install a production database it cannot back up. A database
+          without backups is one disk failure from the end of the company.
+
+          Order a Hetzner Storage Box and set backup_host, backup_user and
+          backup_repo_password.
+      when:
+        - netlink_env == 'production'
+        - not (backups_enabled | bool)
+
+    - name: Refuse to run without the backup passphrase
+      ansible.builtin.fail:
+        msg: >-
+          backup_host is set but backup_repo_password is not. Backups are
+          encrypted before they leave this machine; without the passphrase
+          pgbackrest would write plaintext customer data to a host we do not
+          control.
+      when:
+        - backups_enabled | bool
+        - backup_repo_password is not defined or backup_repo_password | length == 0
+
+    - name: Say plainly that staging has no backups
+      ansible.builtin.debug:
+        msg: >-
+          backup_host is not set, so pgbackrest is skipped and archive_mode is
+          off. This machine has NO BACKUPS and no point-in-time recovery.
+          Correct for staging. Never run a production server this way.
+      when: not (backups_enabled | bool)
 
     # ─── Install ─────────────────────────────────────────────────────────
 
@@ -50,6 +110,26 @@
         repo: >-
           deb http://apt.postgresql.org/pub/repos/apt
           {{ ansible_distribution_release }}-pgdg main
+        state: present
+
+    # TimescaleDB comes from Timescale, not from PostgreSQL.
+    #
+    # These two tasks were missing. The install below asked for
+    # timescaledb-2-postgresql-17 with only the PGDG repository added, and
+    # PGDG carries zero timescaledb packages — checked, not assumed. So this
+    # playbook could never have worked, on any Ubuntu version. It had simply
+    # never been run.
+    - name: TimescaleDB apt key
+      ansible.builtin.get_url:
+        url: https://packagecloud.io/timescale/timescaledb/gpgkey
+        dest: /etc/apt/trusted.gpg.d/timescaledb.asc
+        mode: "0644"
+
+    - name: TimescaleDB repository
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb https://packagecloud.io/timescale/timescaledb/ubuntu/
+          {{ ansible_distribution_release }} main
         state: present
 
     - name: Install PostgreSQL, TimescaleDB and pgBackRest
@@ -93,12 +173,28 @@
           random_page_cost = 1.1
           effective_io_concurrency = 200
 
-          max_connections = 100
+          max_connections = {{ pg_max_connections }}
 
           # Continuous archiving. This is what makes point-in-time recovery
           # possible: without it a backup is only as good as the last full
           # copy, and everything since is gone.
-          archive_mode = on
+          #
+          # It is off when there is no backup host, and that is not tidiness —
+          # it is the difference between a working server and a dead one.
+          #
+          # archive_mode = on tells PostgreSQL it may not delete a WAL file
+          # until archive_command has succeeded for it. With pgbackrest
+          # unconfigured that command fails every time, so PostgreSQL keeps
+          # every WAL file forever, pg_wal grows without limit, and the disk
+          # fills. Then it stops accepting writes.
+          #
+          # On this staging box that is 35 GB away, not far. The symptom would
+          # look like the application breaking, days after a deploy that
+          # appeared to work.
+          #
+          # archive_command and archive_timeout are ignored when archive_mode
+          # is off, so only the one line needs to change.
+          archive_mode = {{ 'on' if backups_enabled | bool else 'off' }}
           archive_command = 'pgbackrest --stanza=netlink archive-push %p'
           archive_timeout = 300
           wal_level = replica
@@ -117,6 +213,23 @@
           statement_timeout = 600000
           idle_in_transaction_session_timeout = 300000
       notify: restart postgresql
+
+    # Directories before the file that goes in them. This was the other way
+    # round: the config was written to /etc/pgbackrest/ by a task above the one
+    # that creates it. The pgbackrest package does ship that directory, so it
+    # would probably have worked — on luck, not on anything stated here.
+    - name: Backup directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: "0750"
+      loop:
+        - /etc/pgbackrest
+        - /var/log/pgbackrest
+        - /var/lib/pgbackrest
+      when: backups_enabled | bool
 
     - name: pgBackRest
       ansible.builtin.copy:
@@ -149,19 +262,8 @@
 
           [netlink]
           pg1-path={{ pg_data }}
+      when: backups_enabled | bool
       notify: restart postgresql
-
-    - name: Backup directories
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: directory
-        owner: postgres
-        group: postgres
-        mode: "0750"
-      loop:
-        - /etc/pgbackrest
-        - /var/log/pgbackrest
-        - /var/lib/pgbackrest
 
     - name: Start PostgreSQL
       ansible.builtin.service:
@@ -223,6 +325,12 @@
         schema: public
 
     # ─── Backups ─────────────────────────────────────────────────────────
+    #
+    # Everything below needs a backup host, so all of it is skipped when there
+    # is not one. Without the guard, stanza-create would fail against an
+    # unconfigured pgbackrest and the cron jobs would be installed anyway —
+    # sending a failure email every night about a backup that was never
+    # possible. Noise like that is how real alerts get ignored.
 
     - name: Create the backup repository
       become_user: postgres
@@ -233,6 +341,7 @@
       failed_when:
         - stanza.rc != 0
         - "'already exists' not in stanza.stderr"
+      when: backups_enabled | bool
 
     - name: Weekly full backup
       ansible.builtin.cron:
@@ -242,14 +351,22 @@
         hour: "2"
         minute: "0"
         job: pgbackrest --stanza=netlink --type=full backup
+      when: backups_enabled | bool
 
-    - name: Daily incremental
+    # Monday to Saturday, not every day. This was "every day at 02:00" while
+    # the full backup above is "Sunday at 02:00" — so on Sundays both started
+    # in the same minute, one took the pgbackrest lock and the other failed.
+    # A weekly failure email that is really a scheduling mistake is exactly
+    # what teaches people to filter backup alerts.
+    - name: Incremental on the other six days
       ansible.builtin.cron:
         name: pgbackrest incremental
         user: postgres
+        weekday: "1-6"
         hour: "2"
         minute: "0"
         job: pgbackrest --stanza=netlink --type=incr backup
+      when: backups_enabled | bool
 
     # A backup that silently stopped running is worse than no backup,
     # because you believe you have one. This notices within a day.
@@ -271,6 +388,7 @@
             exit 2
           fi
           echo "OK: newest backup is $((age / 3600)) hours old"
+      when: backups_enabled | bool
 
     - name: Check it daily
       ansible.builtin.cron:
@@ -278,6 +396,7 @@
         hour: "9"
         minute: "0"
         job: /usr/local/bin/check-backup || logger -t netlink -p user.crit "BACKUP STALE"
+      when: backups_enabled | bool
 
   handlers:
     - name: restart postgresql

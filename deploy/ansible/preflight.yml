@@ -37,17 +37,33 @@
 
     # ─── Is this the right kind of machine at all? ───────────────────────
 
-    - name: Ubuntu 24.04 is what the playbooks were written for
+    # 24.04 (noble) and 26.04 (resolute). Both were checked on the real
+    # staging machine rather than assumed: PGDG publishes postgresql-17 for
+    # resolute, and Timescale publishes 13 builds of
+    # timescaledb-2-postgresql-17 there. Nothing in these playbooks needs a
+    # package that only exists on 24.04.
+    #
+    # The list is deliberately explicit. "Any Ubuntu" would quietly accept a
+    # release nobody has looked at, and the failure would come halfway
+    # through installing the database.
+    - name: Ubuntu 24.04 or 26.04 is what the playbooks were written for
       ansible.builtin.fail:
         msg: >-
-          This is {{ ansible_distribution }} {{ ansible_distribution_version }}.
-          The playbooks assume Ubuntu 24.04: package names, the PostgreSQL
-          repository and the ufw module all differ elsewhere. Rebuild the
-          server, or pass -e force=true and expect to fix things.
+          This is {{ ansible_distribution }} {{ ansible_distribution_version }}
+          ({{ ansible_distribution_release }}). The playbooks are known to work
+          on Ubuntu 24.04 and 26.04 only — package names, the PostgreSQL and
+          Timescale repositories and the ufw module all differ elsewhere.
+
+          Before adding a release here, check that both apt.postgresql.org and
+          packagecloud.io/timescale actually carry packages for its codename.
+          A repository can answer HTTP 200 for a codename it has never built
+          anything for.
+
+          Rebuild the server, or pass -e force=true and expect to fix things.
       when:
         - not (force | default(false) | bool)
         - ansible_distribution != 'Ubuntu' or
-          ansible_distribution_version is not match('24\\.')
+          ansible_distribution_version not in ['24.04', '26.04']
 
     - name: Warn if memory is tight for a database
       ansible.builtin.debug:
