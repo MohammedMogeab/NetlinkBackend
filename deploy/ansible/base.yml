@@ -24,6 +24,17 @@
     # so it is not reachable from the internet at all.
     public_ports: [80, 443, 51820]
 
+    # Our WireGuard interface, named so it cannot collide.
+    #
+    # It was wg0. That was wrong: wg0 is what everybody's first WireGuard
+    # interface is called, including the one on the existing NetLink server.
+    # A FORWARD DROP rule aimed at "wg0" on a machine that already has a
+    # tunnel would silently cut it, and the symptom would be routers going
+    # quiet with nothing in the logs to explain it.
+    #
+    # The routers' side is already called wg-netlink. Now both ends match.
+    wg_interface: wg-netlink
+
   tasks:
     # ─── Stop before locking ourselves out ───────────────────────────────
 
@@ -169,15 +180,15 @@
         rule: allow
         port: "{{ item }}"
         proto: udp
-        interface: wg0
+        interface: "{{ wg_interface }}"
         direction: in
       loop: ["1812", "1813"]
 
     - name: Routers cannot reach each other
       ansible.builtin.iptables:
         chain: FORWARD
-        in_interface: wg0
-        out_interface: wg0
+        in_interface: "{{ wg_interface }}"
+        out_interface: "{{ wg_interface }}"
         jump: DROP
         comment: "NetLink: no router-to-router traffic"
         state: present

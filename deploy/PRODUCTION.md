@@ -31,6 +31,7 @@ sops -e -i deploy/secrets/production.yaml
 sops -d deploy/secrets/production.yaml > /tmp/s.yaml
 cd deploy/ansible
 
+ansible-playbook -i inventory.ini preflight.yml  -e @/tmp/s.yaml
 ansible-playbook -i inventory.ini base.yml       -e @/tmp/s.yaml
 ansible-playbook -i inventory.ini postgres.yml   -e @/tmp/s.yaml
 ansible-playbook -i inventory.ini app.yml        -e @/tmp/s.yaml

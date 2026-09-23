@@ -1,0 +1,238 @@
+---
+# preflight.yml — look before touching anything.
+#
+# Run this FIRST, before base.yml. It changes nothing. It reports what is
+# already on the machine and stops if any of it would collide with what the
+# other playbooks are about to do.
+#
+#     ansible-playbook -i inventory.ini preflight.yml
+#
+# It exists because the other playbooks were written for an empty server, and
+# "an empty server" is an assumption, not a fact. A staging box somebody has
+# already experimented on is the normal case, not the exception — and the
+# failures that produces are quiet: a firewall that cuts an existing service,
+# a Docker config thrown away, a WireGuard tunnel that stops passing traffic
+# with nothing in the logs to say why.
+#
+# Override with -e force=true once you have read the warnings and decided
+# they do not matter.
+
+- name: Preflight
+  hosts: netlink
+  become: true
+  gather_facts: true
+
+  vars:
+    wg_interface: wg-netlink
+    required_ports: [80, 443, 51820]
+
+  tasks:
+    - name: The machine
+      ansible.builtin.debug:
+        msg:
+          - "host:    {{ inventory_hostname }}"
+          - "os:      {{ ansible_distribution }} {{ ansible_distribution_version }}"
+          - "memory:  {{ ansible_memtotal_mb }} MB"
+          - "cpus:    {{ ansible_processor_vcpus }}"
+
+    # ─── Is this the right kind of machine at all? ───────────────────────
+
+    - name: Ubuntu 24.04 is what the playbooks were written for
+      ansible.builtin.fail:
+        msg: >-
+          This is {{ ansible_distribution }} {{ ansible_distribution_version }}.
+          The playbooks assume Ubuntu 24.04: package names, the PostgreSQL
+          repository and the ufw module all differ elsewhere. Rebuild the
+          server, or pass -e force=true and expect to fix things.
+      when:
+        - not (force | default(false) | bool)
+        - ansible_distribution != 'Ubuntu' or
+          ansible_distribution_version is not match('24\\.')
+
+    - name: Warn if memory is tight for a database
+      ansible.builtin.debug:
+        msg: >-
+          {{ ansible_memtotal_mb }} MB. postgres.yml asks PostgreSQL for 4 GB
+          of shared_buffers, which will not fit. Fine for staging if you
+          lower pg_shared_buffers; not fine for production.
+      when: ansible_memtotal_mb < 8000
+
+    # ─── What is already running? ────────────────────────────────────────
+
+    - name: Is PostgreSQL already here?
+      ansible.builtin.command: psql --version
+      register: existing_pg
+      changed_when: false
+      failed_when: false
+
+    - name: Are there databases on it?
+      become_user: postgres
+      ansible.builtin.command: psql -tAc "SELECT datname FROM pg_database WHERE datistemplate = false"
+      register: existing_dbs
+      changed_when: false
+      failed_when: false
+      when: existing_pg.rc == 0
+
+    - name: Stop if a different PostgreSQL holds data
+      ansible.builtin.fail:
+        msg: >-
+          {{ existing_pg.stdout }} is installed and holds databases:
+          {{ existing_dbs.stdout_lines | default([]) | join(', ') }}.
+
+          postgres.yml installs PostgreSQL 17 and writes its own config. On a
+          machine with a different major version and real data, that is how
+          you end up with two clusters, one of which nobody is backing up.
+
+          Use a clean server, or pass -e force=true if you know this data is
+          disposable.
+      when:
+        - not (force | default(false) | bool)
+        - existing_pg.rc == 0
+        - existing_dbs.stdout_lines | default([]) | reject('equalto', 'postgres') | list | length > 0
+        - "'17' not in existing_pg.stdout"
+
+    # ─── WireGuard: the one that fails silently ──────────────────────────
+
+    - name: Existing WireGuard interfaces
+      ansible.builtin.command: wg show interfaces
+      register: existing_wg
+      changed_when: false
+      failed_when: false
+
+    - name: Report them
+      ansible.builtin.debug:
+        msg: >-
+          WireGuard interfaces already up: {{ existing_wg.stdout | default('none') }}.
+          Ours is {{ wg_interface }}, which is deliberately not wg0 — a
+          firewall rule aimed at somebody else's tunnel stops it passing
+          traffic and says nothing in the logs.
+      when: existing_wg.rc == 0
+
+    - name: Stop if something already owns our interface name
+      ansible.builtin.fail:
+        msg: >-
+          An interface called {{ wg_interface }} already exists. base.yml
+          will write firewall rules for it and app.yml will treat it as ours.
+          If it belongs to something else, those rules will break it.
+      when:
+        - not (force | default(false) | bool)
+        - existing_wg.rc == 0
+        - wg_interface in (existing_wg.stdout | default(''))
+
+    # ─── Ports: the firewall is about to close everything else ───────────
+
+    - name: What is listening
+      ansible.builtin.command: ss -tulnp
+      register: listening
+      changed_when: false
+
+    - name: Anything on a port we are about to take
+      ansible.builtin.set_fact:
+        port_clashes: >-
+          {{ required_ports | select('in',
+               listening.stdout | regex_findall(':(\\d+)\\s') | map('int') | list
+             ) | list }}
+
+    - name: Report clashes
+      ansible.builtin.debug:
+        msg: >-
+          Already in use: {{ port_clashes | join(', ') }}. nginx and WireGuard
+          need these. Whatever holds them now will have to stop.
+      when: port_clashes | length > 0
+
+    # ufw enable with a default-deny policy cuts everything not explicitly
+    # allowed. On a machine already serving something on, say, 8080, that
+    # service disappears the moment the playbook runs — and it will look
+    # like the playbook broke the network rather than the firewall.
+    - name: Services that the firewall would cut off
+      ansible.builtin.set_fact:
+        other_ports: >-
+          {{ listening.stdout
+             | regex_findall('0\\.0\\.0\\.0:(\\d+)|\\[::\\]:(\\d+)')
+             | map('join') | select('!=', '') | map('int') | unique
+             | difference(required_ports + [22]) | list }}
+
+    - name: Warn about them
+      ansible.builtin.debug:
+        msg: >-
+          These are listening on all interfaces and are NOT in the allow
+          list: {{ other_ports | join(', ') }}.
+
+          base.yml sets the firewall to deny-by-default and enables it, so
+          they will stop being reachable. If one of them matters, add it to
+          public_ports before running base.yml.
+      when: other_ports | length > 0
+
+    # ─── Docker ──────────────────────────────────────────────────────────
+
+    - name: Existing Docker configuration
+      ansible.builtin.slurp:
+        src: /etc/docker/daemon.json
+      register: docker_cfg
+      failed_when: false
+
+    - name: Report it
+      ansible.builtin.debug:
+        msg: >-
+          /etc/docker/daemon.json exists. app.yml merges into it rather than
+          replacing it, but read it first — a private registry or a storage
+          driver set deliberately is exactly the kind of thing nobody
+          remembers to mention.
+      when: docker_cfg.content is defined
+
+    - name: Containers already running
+      ansible.builtin.command: docker ps --format '{{ "{{" }}.Names{{ "}}" }}'
+      register: running
+      changed_when: false
+      failed_when: false
+
+    - name: Report them
+      ansible.builtin.debug:
+        msg: "Containers already running: {{ running.stdout_lines | join(', ') }}"
+      when:
+        - running.rc == 0
+        - running.stdout_lines | length > 0
+
+    # ─── nginx ───────────────────────────────────────────────────────────
+
+    - name: Existing nginx sites
+      ansible.builtin.find:
+        paths: /etc/nginx/sites-enabled
+        file_type: any
+      register: sites
+      failed_when: false
+
+    - name: Report them
+      ansible.builtin.debug:
+        msg: >-
+          nginx already serves: {{ sites.files | map(attribute='path') | map('basename') | join(', ') }}.
+          app.yml adds its own site and removes the default one only if it is
+          still the stock Ubuntu page.
+      when: sites.files | default([]) | length > 0
+
+    # ─── Tailscale ───────────────────────────────────────────────────────
+
+    - name: Is Tailscale already connected?
+      ansible.builtin.command: tailscale status
+      register: ts
+      changed_when: false
+      failed_when: false
+
+    - name: Report it
+      ansible.builtin.debug:
+        msg: >-
+          Tailscale is already up on this machine. base.yml runs `tailscale
+          up` again with the key you supply, which re-authenticates it. If
+          this machine is on somebody else's tailnet, that moves it.
+      when: ts.rc == 0
+
+    # ─── Verdict ─────────────────────────────────────────────────────────
+
+    - name: Result
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'CLEAN — a fresh machine, nothing to collide with.'
+             if (existing_pg.rc != 0 and existing_wg.rc != 0
+                 and docker_cfg.content is not defined
+                 and port_clashes | length == 0)
+             else 'NOT EMPTY — read the warnings above before running base.yml.' }}

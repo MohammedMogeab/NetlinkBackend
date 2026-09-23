@@ -36,13 +36,15 @@ directly. Simpler and faster outside a container.
 ## Order
 
 ```bash
+ansible-playbook -i inventory.ini preflight.yml  # look before touching
 ansible-playbook -i inventory.ini base.yml       # users, ssh, firewall
 ansible-playbook -i inventory.ini postgres.yml   # database + backups
 ansible-playbook -i inventory.ini app.yml        # docker + the services
 ansible-playbook -i inventory.ini monitoring.yml # metrics and alerts
 ```
 
-`base.yml` first, always. It closes SSH to the internet, and running the
+`preflight.yml` first — it changes nothing and stops if the machine is not
+empty. Then `base.yml`, always before the rest. It closes SSH to the internet, and running the
 others on an open server means a window where the database exists and the
 door is unlocked.
 

@@ -57,16 +57,34 @@
         state: present
         update_cache: true
 
-    - name: Cap the logs
+    # Merged, not overwritten.
+    #
+    # The first version wrote this file wholesale, which would have thrown
+    # away any existing Docker configuration on the machine — a private
+    # registry, a storage driver, an insecure-registry entry. Those are
+    # exactly the settings somebody set deliberately and would not think to
+    # mention.
+    - name: Read any existing Docker configuration
+      ansible.builtin.slurp:
+        src: /etc/docker/daemon.json
+      register: docker_cfg_raw
+      failed_when: false
+
+    - name: Cap the logs, keeping whatever else is configured
       ansible.builtin.copy:
         dest: /etc/docker/daemon.json
         mode: "0644"
-        content: |
-          {
-            "log-driver": "json-file",
-            "log-opts": { "max-size": "50m", "max-file": "5" },
-            "live-restore": true
-          }
+        content: "{{ existing | combine(ours) | to_nice_json }}"
+      vars:
+        existing: >-
+          {{ (docker_cfg_raw.content | default('') | b64decode | from_json)
+             if (docker_cfg_raw.content is defined) else {} }}
+        ours:
+          log-driver: json-file
+          log-opts:
+            max-size: 50m
+            max-file: "5"
+          live-restore: true
       notify: restart docker
 
     # ─── Layout ──────────────────────────────────────────────────────────
@@ -228,13 +246,39 @@
         state: link
       notify: reload nginx
 
-    # The default site answers on the same port and will shadow ours
-    # depending on which loads first.
-    - name: Remove the default site
+    # The stock Ubuntu default site answers on the same port and shadows
+    # ours depending on load order, so it has to go. But only if it really
+    # is the stock one: on a server that was already serving something, that
+    # symlink may be somebody's live site.
+    - name: Is the default site the stock Ubuntu one?
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-available/default
+      register: default_site
+
+    - name: Check whether it was modified
+      ansible.builtin.command:
+        cmd: grep -qF "Welcome to nginx" /var/www/html/index.nginx-debian.html
+      register: stock_page
+      changed_when: false
+      failed_when: false
+      when: default_site.stat.exists
+
+    - name: Remove the stock default site
       ansible.builtin.file:
         path: /etc/nginx/sites-enabled/default
         state: absent
+      when: stock_page.rc | default(1) == 0
       notify: reload nginx
+
+    - name: Warn if the default site looks like somebody's real site
+      ansible.builtin.debug:
+        msg: >-
+          /etc/nginx/sites-enabled/default was left in place because it does
+          not look like the stock Ubuntu page. It may shadow the NetLink
+          site. Check it by hand.
+      when:
+        - default_site.stat.exists
+        - stock_page.rc | default(1) != 0
 
     - name: Check the config before reloading
       ansible.builtin.command: nginx -t
