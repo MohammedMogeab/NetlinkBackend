@@ -1,0 +1,55 @@
+# Managed by Ansible. Edits here are overwritten.
+#
+# PostgreSQL and WireGuard are NOT here — they run on the host. See
+# postgres.yml and base.yml for why.
+
+services:
+  api:
+    image: {{ registry }}/netlink-api:{{ version }}
+    restart: unless-stopped
+    env_file: config/netlink.env
+    environment:
+      LISTEN: 0.0.0.0:4000
+    # Bound to localhost. nginx is the only thing that reaches it, and a
+    # port published on 0.0.0.0 would bypass the firewall — Docker writes
+    # its own iptables rules above ufw's.
+    ports:
+      - "127.0.0.1:4000:4000"
+    healthcheck:
+      test: ["CMD", "/app", "-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options: { max-size: "50m", max-file: "5" }
+
+  aaa:
+    image: {{ registry }}/netlink-aaa:{{ version }}
+    restart: unless-stopped
+    env_file: config/netlink.env
+    environment:
+      LISTEN: 0.0.0.0:8090
+    # FreeRADIUS reaches this over the container network only. It is never
+    # published to the host, so nothing outside Docker can call it.
+    expose:
+      - "8090"
+    logging:
+      driver: json-file
+      options: { max-size: "50m", max-file: "5" }
+
+  freeradius:
+    image: freeradius/freeradius-server:3.2-alpine
+    restart: unless-stopped
+    depends_on:
+      - aaa
+    # host networking, because RADIUS needs to see the router's real source
+    # address. Behind Docker's NAT every packet would appear to come from
+    # the bridge, and the shared secret is chosen per client by source IP.
+    network_mode: host
+    volumes:
+      - ./freeradius:/etc/freeradius:ro
+    logging:
+      driver: json-file
+      options: { max-size: "50m", max-file: "5" }

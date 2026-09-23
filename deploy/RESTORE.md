@@ -1,0 +1,142 @@
+# Restoring the database
+
+**Run this once before you need it.** A backup nobody has restored is not a
+backup, it is a hope. The first time you find out whether it works should not
+be the day the disk died.
+
+Put it in the calendar: **first Monday of every month.**
+
+---
+
+## Is there a backup at all?
+
+```bash
+sudo -u postgres pgbackrest --stanza=netlink info
+```
+
+You are looking for a `full` backup within the last week and `incr` within
+the last day. If `status: error` appears anywhere, stop and fix that first.
+
+```bash
+/usr/local/bin/check-backup
+```
+
+Fails if the newest backup is more than 48 hours old. It runs daily on its
+own; run it by hand when you want to be sure.
+
+---
+
+## Practice restore — safe, on a second machine
+
+This does not touch production. Do this one monthly.
+
+```bash
+# On a spare server or a local VM with the same PostgreSQL version.
+sudo systemctl stop postgresql
+sudo -u postgres rm -rf /var/lib/postgresql/17/main/*
+
+sudo -u postgres pgbackrest --stanza=netlink restore
+sudo systemctl start postgresql
+
+# Does the data look right?
+sudo -u postgres psql -d netlink -c "
+  SELECT (SELECT count(*) FROM users)    AS users,
+         (SELECT count(*) FROM cards)    AS cards,
+         (SELECT count(*) FROM orders)   AS orders,
+         (SELECT max(created_at) FROM users) AS newest_account;"
+```
+
+**The last number is the one that matters.** If the newest account is three
+weeks old, the backup has been broken for three weeks and nobody noticed.
+
+---
+
+## Going back to a moment in time
+
+Somebody ran a bad `UPDATE` at 14:32. You want 14:31.
+
+This is why `archive_mode` is on: without continuous archiving you can only
+go back to the last full backup, and everything after it is gone.
+
+```bash
+sudo systemctl stop postgresql
+
+sudo -u postgres pgbackrest --stanza=netlink \
+  --type=time --target="2026-09-23 14:31:00+03" \
+  --target-action=promote \
+  restore
+
+sudo systemctl start postgresql
+```
+
+The timezone matters. `+03` is Yemen. Getting it wrong puts you three hours
+off, which is long enough to lose the thing you were trying to save.
+
+---
+
+## The disk is gone — a real recovery
+
+```bash
+# 1. New server, same PostgreSQL version. Check it first:
+psql --version
+
+# 2. Build it. This installs PostgreSQL and the backup config, nothing else.
+ansible-playbook -i inventory.ini base.yml postgres.yml
+
+# 3. Stop the empty database it just started.
+sudo systemctl stop postgresql
+sudo -u postgres rm -rf /var/lib/postgresql/17/main/*
+
+# 4. Pull everything back.
+sudo -u postgres pgbackrest --stanza=netlink restore
+
+# 5. Start it, and watch it replay the log.
+sudo systemctl start postgresql
+sudo tail -f /var/log/postgresql/postgresql-17-main.log
+
+# 6. Only when the database is up.
+ansible-playbook -i inventory.ini app.yml
+```
+
+**Order matters at step 6.** Starting the application against a database that
+is still replaying will fail in ways that look like an application bug.
+
+---
+
+## What you cannot restore
+
+Be clear about this before you need to be.
+
+| | Where it is | If you lose it |
+|---|---|---|
+| Customer data | in the backup | recoverable |
+| `TOKEN_KEY` | secrets store, **not** the backup | everyone is signed out |
+| `CODE_VAULT_KEY` | secrets store, **not** the backup | **no customer can read their code again** |
+| `OTP_KEY` | secrets store | codes in flight stop working |
+| RADIUS secrets | secrets store | every router has to be re-enrolled |
+| WireGuard private keys | on the routers | those routers re-enrol |
+
+The second row is the dangerous one. `CODE_VAULT_KEY` is deliberately not in
+the database, which is what makes a stolen dump useless — and it is also
+what makes losing that key unrecoverable. Every customer would have to
+rotate their code.
+
+**Keep it somewhere other than this server, and check you still have it.**
+
+---
+
+## After any real restore
+
+```bash
+# Does the ledger still agree with the balances?
+sudo -u postgres psql -d netlink -f /opt/netlink/scripts/reconcile.sql
+
+# Any session stuck open from before the failure?
+sudo -u postgres psql -d netlink -c "
+  SELECT count(*) FROM sessions WHERE ended_at IS NULL;"
+```
+
+Sessions open at the moment of failure are closed by the reaper within a few
+minutes. Customers may have to reconnect once. Nobody loses balance — usage
+is only charged when accounting arrives, so a session lost mid-flight is
+charged for what was reported, not for what it might have used.

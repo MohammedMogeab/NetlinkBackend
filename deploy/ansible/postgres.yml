@@ -1,0 +1,286 @@
+---
+# postgres.yml — the database, and the backups that make it survivable.
+#
+# The database is installed on the machine, not in a container. It is the one
+# thing you cannot lose, and a container layer between it and the disk is one
+# more way to lose it — as well as making tuning, backups and recovery
+# harder for no gain.
+#
+# The backup half of this file matters more than the tuning half. A database
+# without a tested restore is a database you are going to lose.
+
+- name: PostgreSQL and backups
+  hosts: netlink
+  become: true
+
+  vars:
+    pg_version: 17
+    pg_data: /var/lib/postgresql/{{ pg_version }}/main
+
+    # Sized for a 16 GB machine that also runs the application.
+    #
+    # shared_buffers at a quarter of RAM is the usual starting point.
+    # effective_cache_size is not an allocation — it tells the planner how
+    # much the OS is likely to have cached, and setting it too low makes it
+    # choose sequential scans over index scans.
+    pg_shared_buffers: 4GB
+    pg_effective_cache_size: 10GB
+    pg_maintenance_work_mem: 512MB
+    pg_work_mem: 16MB
+
+  tasks:
+    - name: Refuse to run without backup credentials
+      ansible.builtin.fail:
+        msg: >-
+          backup_repo_password is not set. This playbook will not install a
+          database it cannot back up. A database without backups is one
+          disk failure from the end of the company.
+      when: backup_repo_password is not defined or backup_repo_password | length == 0
+
+    # ─── Install ─────────────────────────────────────────────────────────
+
+    - name: PostgreSQL apt key
+      ansible.builtin.get_url:
+        url: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+        dest: /etc/apt/trusted.gpg.d/postgresql.asc
+        mode: "0644"
+
+    - name: PostgreSQL repository
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb http://apt.postgresql.org/pub/repos/apt
+          {{ ansible_distribution_release }}-pgdg main
+        state: present
+
+    - name: Install PostgreSQL, TimescaleDB and pgBackRest
+      ansible.builtin.apt:
+        name:
+          - postgresql-{{ pg_version }}
+          - postgresql-client-{{ pg_version }}
+          - timescaledb-2-postgresql-{{ pg_version }}
+          - pgbackrest
+          - python3-psycopg2      # Ansible needs it to talk to PostgreSQL
+        state: present
+        update_cache: true
+
+    # ─── Configuration ───────────────────────────────────────────────────
+
+    - name: Tuning and archiving
+      ansible.builtin.copy:
+        dest: /etc/postgresql/{{ pg_version }}/main/conf.d/netlink.conf
+        owner: postgres
+        group: postgres
+        mode: "0640"
+        content: |
+          # Managed by Ansible. Edits here are overwritten.
+
+          shared_preload_libraries = 'timescaledb'
+
+          # Localhost only. The application is on this machine, and a
+          # database listening on a public address is a database somebody
+          # will eventually find.
+          listen_addresses = '127.0.0.1'
+          port = 5432
+
+          shared_buffers = {{ pg_shared_buffers }}
+          effective_cache_size = {{ pg_effective_cache_size }}
+          maintenance_work_mem = {{ pg_maintenance_work_mem }}
+          work_mem = {{ pg_work_mem }}
+
+          # NVMe, so a random read costs about the same as a sequential one.
+          # Leaving this at the spinning-disk default of 4.0 makes the
+          # planner avoid indexes it should be using.
+          random_page_cost = 1.1
+          effective_io_concurrency = 200
+
+          max_connections = 100
+
+          # Continuous archiving. This is what makes point-in-time recovery
+          # possible: without it a backup is only as good as the last full
+          # copy, and everything since is gone.
+          archive_mode = on
+          archive_command = 'pgbackrest --stanza=netlink archive-push %p'
+          archive_timeout = 300
+          wal_level = replica
+          max_wal_senders = 3
+
+          # Log anything slow enough to be worth reading. 500ms is chosen so
+          # the log stays readable; lower it while chasing something.
+          log_min_duration_statement = 500
+          log_checkpoints = on
+          log_connections = off
+          log_lock_waits = on
+          log_temp_files = 0
+          log_line_prefix = '%m [%p] %q%u@%d '
+
+          # A query that has been running for ten minutes is a mistake.
+          statement_timeout = 600000
+          idle_in_transaction_session_timeout = 300000
+      notify: restart postgresql
+
+    - name: pgBackRest
+      ansible.builtin.copy:
+        dest: /etc/pgbackrest/pgbackrest.conf
+        owner: postgres
+        group: postgres
+        mode: "0600"
+        content: |
+          # Managed by Ansible. Edits here are overwritten.
+          [global]
+          repo1-type=sftp
+          repo1-sftp-host={{ backup_host }}
+          repo1-sftp-host-user={{ backup_user }}
+          repo1-path=/backup/netlink
+          repo1-retention-full=4
+          repo1-retention-diff=14
+
+          # Encrypted before it leaves the machine, so the backup host never
+          # holds readable customer data. Keep this passphrase somewhere
+          # other than the server it protects.
+          repo1-cipher-type=aes-256-cbc
+          repo1-cipher-pass={{ backup_repo_password }}
+
+          compress-type=zst
+          compress-level=3
+          process-max=4
+          start-fast=y
+          log-level-console=info
+          log-level-file=detail
+
+          [netlink]
+          pg1-path={{ pg_data }}
+      notify: restart postgresql
+
+    - name: Backup directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: "0750"
+      loop:
+        - /etc/pgbackrest
+        - /var/log/pgbackrest
+        - /var/lib/pgbackrest
+
+    - name: Start PostgreSQL
+      ansible.builtin.service:
+        name: postgresql
+        state: started
+        enabled: true
+
+    # ─── Database and roles ──────────────────────────────────────────────
+
+    - name: The database
+      become_user: postgres
+      community.postgresql.postgresql_db:
+        name: netlink
+        encoding: UTF8
+        lc_collate: en_US.UTF-8
+        lc_ctype: en_US.UTF-8
+        template: template0
+
+    - name: TimescaleDB
+      become_user: postgres
+      community.postgresql.postgresql_ext:
+        name: timescaledb
+        db: netlink
+
+    - name: The application role
+      become_user: postgres
+      community.postgresql.postgresql_user:
+        name: netlink
+        password: "{{ db_password }}"
+        db: netlink
+        role_attr_flags: NOSUPERUSER,NOCREATEDB,NOCREATEROLE
+
+    # The application reads and writes rows. It does not create or drop
+    # tables — migrations do that, as a different role. An application role
+    # that can DROP TABLE turns one SQL injection into the end of the
+    # company rather than a bad day.
+    - name: What the application may do
+      become_user: postgres
+      community.postgresql.postgresql_privs:
+        db: netlink
+        role: netlink
+        type: "{{ item.type }}"
+        objs: "{{ item.objs }}"
+        privs: "{{ item.privs }}"
+        schema: public
+      loop:
+        - { type: schema, objs: public, privs: "USAGE" }
+        - { type: table, objs: ALL_IN_SCHEMA, privs: "SELECT,INSERT,UPDATE,DELETE" }
+        - { type: sequence, objs: ALL_IN_SCHEMA, privs: "USAGE,SELECT" }
+
+    - name: Same rights on tables created later
+      become_user: postgres
+      community.postgresql.postgresql_privs:
+        db: netlink
+        role: netlink
+        type: default_privs
+        objs: TABLES
+        privs: "SELECT,INSERT,UPDATE,DELETE"
+        schema: public
+
+    # ─── Backups ─────────────────────────────────────────────────────────
+
+    - name: Create the backup repository
+      become_user: postgres
+      ansible.builtin.command:
+        cmd: pgbackrest --stanza=netlink stanza-create
+      register: stanza
+      changed_when: "'already exists' not in stanza.stderr"
+      failed_when:
+        - stanza.rc != 0
+        - "'already exists' not in stanza.stderr"
+
+    - name: Weekly full backup
+      ansible.builtin.cron:
+        name: pgbackrest full
+        user: postgres
+        weekday: "0"
+        hour: "2"
+        minute: "0"
+        job: pgbackrest --stanza=netlink --type=full backup
+
+    - name: Daily incremental
+      ansible.builtin.cron:
+        name: pgbackrest incremental
+        user: postgres
+        hour: "2"
+        minute: "0"
+        job: pgbackrest --stanza=netlink --type=incr backup
+
+    # A backup that silently stopped running is worse than no backup,
+    # because you believe you have one. This notices within a day.
+    - name: Alert if no backup succeeded in 48 hours
+      ansible.builtin.copy:
+        dest: /usr/local/bin/check-backup
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          # Fails loudly if the newest backup is older than 48 hours.
+          set -euo pipefail
+
+          latest=$(sudo -u postgres pgbackrest --stanza=netlink --output=json info \
+                   | python3 -c "import sys,json; b=json.load(sys.stdin)[0]['backup']; print(b[-1]['timestamp']['stop'] if b else 0)")
+
+          age=$(( $(date +%s) - latest ))
+          if [ "$age" -gt 172800 ]; then
+            echo "CRITICAL: newest backup is $((age / 3600)) hours old"
+            exit 2
+          fi
+          echo "OK: newest backup is $((age / 3600)) hours old"
+
+    - name: Check it daily
+      ansible.builtin.cron:
+        name: backup freshness
+        hour: "9"
+        minute: "0"
+        job: /usr/local/bin/check-backup || logger -t netlink -p user.crit "BACKUP STALE"
+
+  handlers:
+    - name: restart postgresql
+      ansible.builtin.service:
+        name: postgresql
+        state: restarted

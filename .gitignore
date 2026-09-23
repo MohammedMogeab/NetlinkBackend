@@ -80,3 +80,11 @@ docker-compose.override.yml
 *.bak
 *.backup
 *~
+
+# ──────────────────────────────────────────────────────────────
+# Deployment — real values never, encrypted values yes
+# ──────────────────────────────────────────────────────────────
+deploy/ansible/inventory.ini
+deploy/secrets/production.yaml
+deploy/secrets/*.dec.yaml
+!deploy/secrets/*.example.yaml

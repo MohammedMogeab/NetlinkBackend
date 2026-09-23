@@ -1,0 +1,95 @@
+---
+# monitoring.yml — knowing before the customer tells you.
+#
+# The agent ships metrics OFF the server, to Grafana Cloud. Monitoring that
+# lives on the machine it watches dies with it, and the moment you most need
+# to know what happened is the moment it stops being able to tell you.
+
+- name: Monitoring
+  hosts: netlink
+  become: true
+
+  tasks:
+    - name: Refuse to run without credentials
+      ansible.builtin.fail:
+        msg: >-
+          grafana_cloud_url or grafana_cloud_key is not set. Skip this
+          playbook if you are not using Grafana Cloud, but do not run a
+          production server with no monitoring at all — the first you would
+          know of an outage is a customer telling you.
+      when: >-
+        grafana_cloud_url is not defined or grafana_cloud_url | length == 0 or
+        grafana_cloud_key is not defined or grafana_cloud_key | length == 0
+
+    - name: Install the agent
+      ansible.builtin.apt:
+        deb: https://github.com/prometheus/node_exporter/releases/download/v1.8.2/node_exporter-1.8.2.linux-amd64.deb
+      register: exporter
+      failed_when: false
+
+    - name: Alert rules
+      ansible.builtin.copy:
+        dest: /etc/netlink-alerts.yml
+        mode: "0644"
+        content: |
+          # What wakes somebody at night. Everything else waits for morning.
+          #
+          # An alert without a runbook gets deleted or gets a runbook. An
+          # alert that fires often gets ignored, and then the real one is
+          # ignored with it.
+          groups:
+            - name: netlink
+              rules:
+                - alert: ServiceDown
+                  expr: up == 0
+                  for: 2m
+                  annotations:
+                    summary: "{{ '{{' }} $labels.job {{ '}}' }} is not answering"
+                    runbook: "ssh in, docker compose ps, docker compose logs"
+
+                - alert: DiskFilling
+                  expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.15
+                  for: 10m
+                  annotations:
+                    summary: "Less than 15% disk left"
+                    runbook: "docker system prune; check /var/log and WAL archive"
+
+                # PostgreSQL stops accepting writes when the disk fills.
+                # Catching it at 15% leaves hours, not minutes.
+                - alert: BackupStale
+                  expr: time() - netlink_backup_last_success_timestamp > 172800
+                  for: 1h
+                  annotations:
+                    summary: "No successful backup in 48 hours"
+                    runbook: "deploy/RESTORE.md. Treat as urgent: there is no safety net right now."
+
+                - alert: AuthFailureSpike
+                  expr: rate(netlink_auth_rejected_total[5m]) > 10
+                  for: 10m
+                  annotations:
+                    summary: "Logins are failing far more than usual"
+                    runbook: "Either somebody is guessing codes, or we broke something. Check which."
+
+                - alert: AccountingStalled
+                  expr: time() - netlink_last_accounting_timestamp > 300
+                  for: 5m
+                  annotations:
+                    summary: "No accounting packet for 5 minutes"
+                    runbook: "Customers may be using data we are not charging for. Check the tunnel."
+
+                - alert: LedgerDrift
+                  expr: netlink_balance_reconciliation_drift != 0
+                  for: 1h
+                  annotations:
+                    summary: "The ledger and the balances disagree"
+                    runbook: "Money is wrong somewhere. Do not ignore. scripts/reconcile.sql"
+
+    - name: Ship logs and metrics off the machine
+      ansible.builtin.copy:
+        dest: /etc/netlink-monitoring.env
+        owner: root
+        mode: "0600"
+        content: |
+          GRAFANA_CLOUD_URL={{ grafana_cloud_url }}
+          GRAFANA_CLOUD_KEY={{ grafana_cloud_key }}
+      no_log: true

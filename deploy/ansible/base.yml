@@ -1,0 +1,227 @@
+---
+# base.yml — the server itself, before anything is installed on it.
+#
+# Run this first. It closes SSH to the internet, and running the other
+# playbooks on an open server leaves a window where the database exists and
+# the front door is unlocked.
+#
+# READ THE TAILSCALE SECTION BEFORE RUNNING. This playbook removes your
+# ability to reach the server over the public internet. If Tailscale is not
+# working, you are locked out and the only way back is the Hetzner console.
+
+- name: Base server
+  hosts: netlink
+  become: true
+
+  vars:
+    # Ports open to the internet. Everything else is closed.
+    #
+    #   80    only to redirect to 443
+    #   443   the app and the dashboards
+    #   51820 WireGuard, for the routers
+    #
+    # Not 22. Not 5432. Not 1812/1813 — RADIUS listens on the tunnel only,
+    # so it is not reachable from the internet at all.
+    public_ports: [80, 443, 51820]
+
+  tasks:
+    # ─── Stop before locking ourselves out ───────────────────────────────
+
+    - name: Refuse to run without a Tailscale key
+      ansible.builtin.fail:
+        msg: >-
+          tailscale_auth_key is not set. This playbook closes port 22 to the
+          internet, so without Tailscale working first you will be locked
+          out and will have to use the Hetzner console to get back in.
+      when: tailscale_auth_key is not defined or tailscale_auth_key | length == 0
+
+    # ─── Packages ────────────────────────────────────────────────────────
+
+    - name: Update the package list
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install what the server needs
+      ansible.builtin.apt:
+        name:
+          - ufw
+          - fail2ban
+          - unattended-upgrades
+          - curl
+          - ca-certificates
+          - chrony          # correct time: token expiry and TOTP depend on it
+          - wireguard
+          - wireguard-tools
+        state: present
+
+    # Security updates install themselves, overnight, without a human.
+    # The alternative is that they are applied when somebody remembers,
+    # which in practice means when something has already gone wrong.
+    - name: Apply security updates automatically
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        mode: "0644"
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+          APT::Periodic::AutocleanInterval "7";
+
+    # ─── Tailscale ───────────────────────────────────────────────────────
+    #
+    # SSH moves onto a private network. Port 22 is then closed to the
+    # internet, where robots try passwords against it every day.
+
+    - name: Install Tailscale
+      ansible.builtin.shell: |
+        set -o pipefail
+        curl -fsSL https://tailscale.com/install.sh | sh
+      args:
+        creates: /usr/bin/tailscale
+        executable: /bin/bash
+
+    - name: Join the private network
+      ansible.builtin.command:
+        cmd: tailscale up --authkey={{ tailscale_auth_key }} --ssh
+      changed_when: false
+
+    - name: Confirm Tailscale is actually up
+      ansible.builtin.command: tailscale status --json
+      register: ts_status
+      changed_when: false
+      failed_when: ts_status.rc != 0
+
+    # ─── Accounts ────────────────────────────────────────────────────────
+
+    - name: The service account
+      ansible.builtin.user:
+        name: netlink
+        shell: /usr/sbin/nologin   # it runs services; nobody logs in as it
+        system: true
+        create_home: false
+
+    - name: Operator accounts
+      ansible.builtin.user:
+        name: "{{ item.name }}"
+        groups: sudo
+        shell: /bin/bash
+        append: true
+      loop: "{{ operators | default([]) }}"
+
+    - name: Their keys
+      ansible.posix.authorized_key:
+        user: "{{ item.name }}"
+        key: "{{ item.ssh_key }}"
+        state: present
+      loop: "{{ operators | default([]) }}"
+
+    # ─── SSH ─────────────────────────────────────────────────────────────
+
+    - name: Keys only, no root
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/10-netlink.conf
+        mode: "0644"
+        content: |
+          # Managed by Ansible. Edits here are overwritten.
+          PermitRootLogin no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PubkeyAuthentication yes
+          X11Forwarding no
+          MaxAuthTries 3
+          ClientAliveInterval 300
+          ClientAliveCountMax 2
+      notify: restart sshd
+
+    # ─── Firewall ────────────────────────────────────────────────────────
+
+    - name: Default deny
+      community.general.ufw:
+        direction: incoming
+        policy: deny
+
+    - name: Allow outgoing
+      community.general.ufw:
+        direction: outgoing
+        policy: allow
+
+    - name: SSH on the private network only
+      community.general.ufw:
+        rule: allow
+        port: "22"
+        proto: tcp
+        interface: tailscale0
+        direction: in
+
+    - name: The three public ports
+      community.general.ufw:
+        rule: allow
+        port: "{{ item }}"
+        proto: "{{ 'udp' if item == 51820 else 'tcp' }}"
+      loop: "{{ public_ports }}"
+
+    # Routers reach RADIUS through the tunnel and nothing else. They sit in
+    # shops we do not control, and physical access to one is realistic, so a
+    # compromised router must not be able to reach another or anything else
+    # on this machine.
+    - name: RADIUS on the tunnel only
+      community.general.ufw:
+        rule: allow
+        port: "{{ item }}"
+        proto: udp
+        interface: wg0
+        direction: in
+      loop: ["1812", "1813"]
+
+    - name: Routers cannot reach each other
+      ansible.builtin.iptables:
+        chain: FORWARD
+        in_interface: wg0
+        out_interface: wg0
+        jump: DROP
+        comment: "NetLink: no router-to-router traffic"
+        state: present
+
+    - name: Keep the iptables rule across reboots
+      ansible.builtin.apt:
+        name: iptables-persistent
+        state: present
+
+    - name: Save it
+      ansible.builtin.command: netfilter-persistent save
+      changed_when: false
+
+    - name: Turn the firewall on
+      community.general.ufw:
+        state: enabled
+
+    # ─── Kernel ──────────────────────────────────────────────────────────
+
+    - name: Settings the workload needs
+      ansible.posix.sysctl:
+        name: "{{ item.name }}"
+        value: "{{ item.value }}"
+        sysctl_set: true
+        state: present
+        reload: true
+      loop:
+        # WireGuard: this server routes between the tunnel and itself.
+        - { name: net.ipv4.ip_forward, value: "1" }
+
+        # A backlog of 128 is a 2010 default. Under a burst of reconnects —
+        # which is what a router reboot at a busy site looks like — the
+        # kernel drops connections before the application ever sees them.
+        - { name: net.core.somaxconn, value: "1024" }
+        - { name: net.ipv4.tcp_max_syn_backlog, value: "2048" }
+
+        # Connections from Yemeni mobile networks die without closing.
+        # Detect them in ~11 minutes instead of ~2 hours.
+        - { name: net.ipv4.tcp_keepalive_time, value: "600" }
+        - { name: net.ipv4.tcp_keepalive_intvl, value: "60" }
+        - { name: net.ipv4.tcp_keepalive_probes, value: "5" }
+
+  handlers:
+    - name: restart sshd
+      ansible.builtin.service:
+        name: ssh
+        state: restarted

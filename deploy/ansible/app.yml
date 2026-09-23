@@ -1,0 +1,234 @@
+---
+# app.yml — Docker, the services, and nginx in front of them.
+#
+# The application runs in containers because deployment then becomes "change
+# a version and restart", and rollback becomes "change it back". The
+# database and WireGuard stay on the host, for the reasons in postgres.yml
+# and base.yml.
+
+- name: Application
+  hosts: netlink
+  become: true
+
+  vars:
+    app_dir: /opt/netlink
+    registry: ghcr.io/mohammedmogeab/netlinkbackend
+    version: "{{ app_version | default('latest') }}"
+
+  tasks:
+    - name: Refuse to run without keys
+      ansible.builtin.fail:
+        msg: >-
+          {{ item }} is not set. The services refuse to start without their
+          keys rather than inventing one — a server that invents a token key
+          signs tokens nobody else can verify, and every customer is signed
+          out the next time it restarts. A server that invents a code vault
+          key cannot read any existing card.
+      when: vars[item] is not defined or vars[item] | length == 0
+      loop:
+        - token_key
+        - otp_key
+        - code_vault_key
+        - code_hmac_key
+        - db_password
+
+    # ─── Docker ──────────────────────────────────────────────────────────
+
+    - name: Docker apt key
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/trusted.gpg.d/docker.asc
+        mode: "0644"
+
+    - name: Docker repository
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb https://download.docker.com/linux/ubuntu
+          {{ ansible_distribution_release }} stable
+        state: present
+
+    - name: Install Docker
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-compose-plugin
+        state: present
+        update_cache: true
+
+    - name: Cap the logs
+      ansible.builtin.copy:
+        dest: /etc/docker/daemon.json
+        mode: "0644"
+        content: |
+          {
+            "log-driver": "json-file",
+            "log-opts": { "max-size": "50m", "max-file": "5" },
+            "live-restore": true
+          }
+      notify: restart docker
+
+    # ─── Layout ──────────────────────────────────────────────────────────
+
+    - name: Directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: netlink
+        group: netlink
+        mode: "0750"
+      loop:
+        - "{{ app_dir }}"
+        - "{{ app_dir }}/config"
+        - "{{ app_dir }}/scripts"
+        - "{{ app_dir }}/freeradius"
+
+    # 0600 and owned by root. Every key in the system is in this file, and
+    # it is the reason the services can be trusted at all.
+    - name: The environment file
+      ansible.builtin.copy:
+        dest: "{{ app_dir }}/config/netlink.env"
+        owner: root
+        group: netlink
+        mode: "0640"
+        content: |
+          # Managed by Ansible. Edits here are overwritten.
+          ENV=production
+
+          DATABASE_URL=postgres://netlink:{{ db_password }}@172.17.0.1:5432/netlink?sslmode=disable
+
+          TOKEN_KEY={{ token_key }}
+          OTP_KEY={{ otp_key }}
+          CODE_VAULT_KEY={{ code_vault_key }}
+          CODE_KEY={{ code_hmac_key }}
+
+          SMS_PROVIDER={{ sms_provider | default('') }}
+          REGION={{ region | default('sanaa') }}
+          DEFAULT_REALM={{ default_realm | default('nl') }}
+          MIN_APP_VERSION={{ min_app_version | default('1.0.0') }}
+
+          LOG_LEVEL={{ log_level | default('info') }}
+      no_log: true
+
+    - name: Compose file
+      ansible.builtin.template:
+        src: templates/docker-compose.yml.j2
+        dest: "{{ app_dir }}/docker-compose.yml"
+        owner: netlink
+        group: netlink
+        mode: "0640"
+      notify: restart services
+
+    # ─── Migrations ──────────────────────────────────────────────────────
+    #
+    # Run before the new code starts, and as a role that may change the
+    # schema — which the application role deliberately cannot.
+
+    - name: Copy migrations
+      ansible.builtin.copy:
+        src: ../../migrations/
+        dest: "{{ app_dir }}/migrations/"
+        owner: netlink
+        group: netlink
+        mode: "0640"
+
+    - name: Apply them
+      become_user: postgres
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for f in {{ app_dir }}/migrations/*.sql; do
+          echo "-> $f"
+          psql -d netlink -v ON_ERROR_STOP=1 -f "$f"
+        done
+      args:
+        executable: /bin/bash
+      register: migrate
+      changed_when: "'CREATE' in migrate.stdout or 'ALTER' in migrate.stdout"
+
+    # ─── Start ───────────────────────────────────────────────────────────
+
+    - name: Pull images
+      ansible.builtin.command:
+        cmd: docker compose pull
+        chdir: "{{ app_dir }}"
+      changed_when: true
+
+    - name: Up
+      ansible.builtin.command:
+        cmd: docker compose up -d --remove-orphans
+        chdir: "{{ app_dir }}"
+      changed_when: true
+
+    - name: Wait for the API to answer
+      ansible.builtin.uri:
+        url: http://127.0.0.1:4000/v1/meta/health
+        status_code: 200
+      register: health
+      retries: 30
+      delay: 2
+      until: health.status == 200
+
+    # ─── nginx ───────────────────────────────────────────────────────────
+
+    - name: Install nginx and certbot
+      ansible.builtin.apt:
+        name: [nginx, certbot, python3-certbot-nginx]
+        state: present
+
+    - name: Site configuration
+      ansible.builtin.template:
+        src: templates/nginx.conf.j2
+        dest: /etc/nginx/sites-available/netlink
+        mode: "0644"
+      notify: reload nginx
+
+    - name: Enable it
+      ansible.builtin.file:
+        src: /etc/nginx/sites-available/netlink
+        dest: /etc/nginx/sites-enabled/netlink
+        state: link
+      notify: reload nginx
+
+    # The default site answers on the same port and will shadow ours
+    # depending on which loads first.
+    - name: Remove the default site
+      ansible.builtin.file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: reload nginx
+
+    - name: Check the config before reloading
+      ansible.builtin.command: nginx -t
+      changed_when: false
+
+    - name: Certificates
+      ansible.builtin.command:
+        cmd: >-
+          certbot --nginx -n --agree-tos
+          -m {{ admin_email }}
+          -d {{ api_domain }}
+        creates: /etc/letsencrypt/live/{{ api_domain }}/fullchain.pem
+
+    - name: Renewal
+      ansible.builtin.cron:
+        name: certbot renew
+        hour: "3"
+        minute: "17"          # not on the hour; everybody renews on the hour
+        job: certbot renew --quiet --deploy-hook "systemctl reload nginx"
+
+  handlers:
+    - name: restart docker
+      ansible.builtin.service:
+        name: docker
+        state: restarted
+
+    - name: restart services
+      ansible.builtin.command:
+        cmd: docker compose up -d
+        chdir: "{{ app_dir }}"
+
+    - name: reload nginx
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded

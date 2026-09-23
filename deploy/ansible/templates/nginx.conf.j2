@@ -1,0 +1,84 @@
+# Managed by Ansible. Edits here are overwritten.
+
+# Rate limits, as a coarse first layer only.
+#
+# The real limits are in the application, because they have to know who the
+# caller is: API.md asks for "3 OTP per phone per 10 minutes" and "5 claim
+# attempts per user per hour", and nginx only knows an IP address. In Yemen
+# one IP is often a whole neighbourhood behind carrier NAT, so limiting hard
+# here would cut off real customers.
+limit_req_zone $binary_remote_addr zone=api:10m rate=30r/s;
+limit_req_zone $binary_remote_addr zone=auth:10m rate=2r/s;
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{ api_domain }};
+
+    # Refused, not redirected. API.md section 1.1: plain HTTP must be
+    # refused. A redirect would mean the first request — carrying a token or
+    # a code — had already crossed the network in the clear.
+    location /.well-known/acme-challenge/ { root /var/www/html; }
+    location / { return 403 "HTTPS required"; }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name {{ api_domain }};
+
+    ssl_certificate     /etc/letsencrypt/live/{{ api_domain }}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{ api_domain }}/privkey.pem;
+
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_stapling on;
+    ssl_stapling_verify on;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+
+    # Nothing here serves a page, so a 1 MB body is already generous.
+    client_max_body_size 1m;
+    client_body_timeout 30s;
+
+    server_tokens off;
+
+    access_log /var/log/nginx/netlink.access.log;
+    error_log  /var/log/nginx/netlink.error.log warn;
+
+    location /v1/auth/ {
+        limit_req zone=auth burst=10 nodelay;
+        proxy_pass http://127.0.0.1:4000;
+        include /etc/nginx/proxy_params;
+        proxy_set_header X-Request-Id $request_id;
+    }
+
+    location /v1/ {
+        limit_req zone=api burst=60 nodelay;
+        proxy_pass http://127.0.0.1:4000;
+        include /etc/nginx/proxy_params;
+        proxy_set_header X-Request-Id $request_id;
+
+        # Yemeni mobile data is slow. A 60s read timeout is long for an API
+        # and short for a phone on a bad connection; 30s is the compromise,
+        # matching the server's own WriteTimeout.
+        proxy_read_timeout 30s;
+        proxy_connect_timeout 5s;
+    }
+
+    # No rate limit. A load balancer or uptime check calls this constantly,
+    # and throttling it would make the service look down.
+    location = /v1/meta/health {
+        proxy_pass http://127.0.0.1:4000;
+        include /etc/nginx/proxy_params;
+        access_log off;
+    }
+
+    location / { return 404; }
+}
