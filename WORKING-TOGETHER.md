@@ -10,9 +10,39 @@ that, honestly — including the parts I expect to go wrong.
 | | |
 |---|---|
 | You give me | a staging server, a Tailscale key, one DNS record, five lines of detail |
-| I spend | about a day, in five stages |
+| I spend | about a day, in six stages |
 | You do | read four short reports and answer three or four questions |
 | At the end | `curl https://api-staging.netlinks.dev/v1/meta/health` answers from a real server — **which needs one DNS record from you, see below** |
+
+---
+
+## Stage 0 — Look before touching (~5 min)
+
+```bash
+ansible-playbook -i inventory.ini preflight.yml
+```
+
+Changes nothing. Reports what is already on the machine and stops if any of
+it would collide.
+
+This exists because you asked the right question: what if the server already
+has WireGuard and other things on it? The honest answer was that the other
+playbooks were written for an empty machine, and "empty" is an assumption
+rather than a fact.
+
+**What it catches:**
+
+| | Why it matters |
+|---|---|
+| An existing PostgreSQL with data | installing 17 next to it leaves two clusters, one unbacked-up |
+| An existing WireGuard interface | a firewall rule aimed at the wrong tunnel stops it passing traffic and logs nothing |
+| Services on other ports | the firewall goes deny-by-default; anything not allowed disappears |
+| An existing Docker config | a private registry set deliberately is what nobody remembers to mention |
+| Tailscale already connected | re-authenticating moves the machine to another tailnet |
+
+**You do:** read the output. If it says CLEAN, we go on. If not, the usual
+answer for a €4 staging box is to delete it and make a new one — that is
+cheaper than making the playbooks handle every possible prior state.
 
 ---
 
