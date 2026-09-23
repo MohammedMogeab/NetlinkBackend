@@ -1,0 +1,208 @@
+// Command netlink-api is the HTTP server the mobile app talks to.
+//
+// API.md is the contract and the app is already built against it. This
+// implements it; it does not change it.
+package main
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/MohammedMogeab/NetlinkBackend/internal/api"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "netlink-api:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: logLevel(),
+	}))
+	slog.SetDefault(log)
+
+	// Every address and key comes from the environment, never from the
+	// code. Moving the database to its own server later is one line here
+	// rather than a change to anything that has to be reviewed.
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		return errors.New("DATABASE_URL is not set")
+	}
+
+	tokenKey, err := keyFromEnv("TOKEN_KEY")
+	if err != nil {
+		return err
+	}
+	otpKey, err := keyFromEnv("OTP_KEY")
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(),
+		os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// ─── Database ────────────────────────────────────────────────────────
+
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return fmt.Errorf("bad DATABASE_URL: %w", err)
+	}
+	cfg.MaxConns = int32(envInt("DB_MAX_CONNS", 20))
+	cfg.MinConns = int32(envInt("DB_MIN_CONNS", 4))
+	cfg.MaxConnLifetime = time.Hour
+	cfg.MaxConnIdleTime = 15 * time.Minute
+
+	db, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	defer db.Close()
+
+	if err := db.Ping(ctx); err != nil {
+		return fmt.Errorf("database unreachable: %w", err)
+	}
+	log.Info("database connected", "max_conns", cfg.MaxConns)
+
+	// ─── Services ────────────────────────────────────────────────────────
+
+	issuer, err := auth.NewIssuer(tokenKey)
+	if err != nil {
+		return err
+	}
+
+	sender, err := newSender(log)
+	if err != nil {
+		return err
+	}
+
+	authSvc, err := auth.NewService(store.New(db).Auth(), issuer, sender,
+		otpKey, auth.DefaultConfig(), log)
+	if err != nil {
+		return err
+	}
+
+	// ─── Routes ──────────────────────────────────────────────────────────
+
+	srv := api.NewServer(log, metaConfig())
+	api.NewAuthHandler(authSvc, log).Register(srv.Mux())
+
+	return srv.Listen(ctx, env("LISTEN", ":4000"))
+}
+
+// ─── OTP delivery ────────────────────────────────────────────────────────
+
+// logSender writes the code to the log instead of sending an SMS.
+//
+// For development only, and it refuses to start in production. A code in a
+// log line is a code anyone with log access can use, and log access is far
+// broader than SMS access.
+type logSender struct{ log *slog.Logger }
+
+func (s *logSender) SendOTP(_ context.Context, phone, code string) error {
+	s.log.Warn("OTP not sent; printed instead. Development only.",
+		slog.String("phone", auth.MaskPhone(phone)),
+		slog.String("code", code))
+	return nil
+}
+
+func newSender(log *slog.Logger) (auth.Sender, error) {
+	switch os.Getenv("SMS_PROVIDER") {
+	case "", "log":
+		if env("ENV", "development") == "production" {
+			return nil, errors.New(
+				"SMS_PROVIDER is not set. Refusing to start in production " +
+					"with OTP codes going to the log.")
+		}
+		log.Warn("OTP codes will be printed to the log, not sent by SMS")
+		return &logSender{log: log}, nil
+
+	default:
+		// Real providers land here once one is commercially confirmed.
+		// PRD.md lists this as an open question, so there is nothing to
+		// implement against yet.
+		return nil, fmt.Errorf("unknown SMS_PROVIDER %q",
+			os.Getenv("SMS_PROVIDER"))
+	}
+}
+
+// ─── Configuration ───────────────────────────────────────────────────────
+
+func metaConfig() api.MetaConfig {
+	c := api.DefaultMetaConfig()
+
+	if v := os.Getenv("MIN_APP_VERSION"); v != "" {
+		c.MinSupportedAppVersion = v
+	}
+	if v := os.Getenv("REGION"); v != "" {
+		c.Region = v
+	}
+	if v := os.Getenv("DEFAULT_REALM"); v != "" {
+		c.DefaultRealm = v
+	}
+	return c
+}
+
+// keyFromEnv reads a hex key and checks it is long enough.
+//
+// Refusing to start is deliberate. A server that quietly invents a key
+// would sign tokens nobody else can verify, and every customer would be
+// signed out the next time it restarted.
+func keyFromEnv(name string) ([]byte, error) {
+	v := os.Getenv(name)
+	if v == "" {
+		return nil, fmt.Errorf("%s is not set (64 hex characters)", name)
+	}
+
+	key, err := hex.DecodeString(v)
+	if err != nil {
+		return nil, fmt.Errorf("%s must be hex: %w", name, err)
+	}
+	if len(key) < 32 {
+		return nil, fmt.Errorf("%s is %d bytes, need at least 32", name, len(key))
+	}
+	return key, nil
+}
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func envInt(key string, def int) int {
+	v, err := strconv.Atoi(os.Getenv(key))
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+func logLevel() slog.Level {
+	switch os.Getenv("LOG_LEVEL") {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
