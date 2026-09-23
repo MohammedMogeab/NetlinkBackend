@@ -1,10 +1,42 @@
 # Restoring the database
 
-**Run this once before you need it.** A backup nobody has restored is not a
-backup, it is a hope. The first time you find out whether it works should not
-be the day the disk died.
+## What you actually have to do
 
-Put it in the calendar: **first Monday of every month.**
+Almost nothing. Read this box, then ignore the rest of the file until you
+need it.
+
+### Automatic — you do nothing
+
+| | When |
+|---|---|
+| WAL archive, the 5-minute safety net | every 5 minutes |
+| Incremental backup | nightly, 02:00 |
+| Full backup | Sundays, 02:00 |
+| Freshness check — shouts if backups stopped | daily, 09:00 |
+
+### Monthly — one command, about five minutes
+
+```bash
+sudo /opt/netlink/scripts/practice-restore.sh
+```
+
+On a spare machine. First Monday of the month. Put it in the calendar.
+
+**That is the whole routine.** Everything below this point is for a day when
+something has already gone wrong.
+
+### Why the monthly one is not optional
+
+A backup nobody has restored is not a backup, it is a hope. Plenty of
+companies have had backups running for years, tried to restore after a disk
+failure, and found the backup had been broken for eight months. Nobody
+checked, because nothing said it was broken.
+
+---
+
+# Emergencies
+
+Everything from here down is read when it happens, not practised.
 
 ---
 
@@ -26,9 +58,13 @@ own; run it by hand when you want to be sure.
 
 ---
 
-## Practice restore — monthly
+## The monthly practice restore, in detail
 
-Run this on a **spare server or a local VM**, never on production.
+The routine is the one command at the top of this file. This section is
+what it does and why, for when you want to know — or when you have to do it
+by hand because the script is unavailable.
+
+Run it on a **spare server or a local VM**, never on production.
 
 ### Read this before you type anything
 
