@@ -1,0 +1,240 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type ctxKey int
+
+const (
+	ctxRequestID ctxKey = iota
+	ctxUserID
+	ctxRole
+)
+
+// ─── Request id ──────────────────────────────────────────────────────────
+
+// RequestID carries a client-supplied X-Request-Id through the request, and
+// makes one up when the client did not send one.
+//
+// API.md section 1.3 says to log it and echo it in error bodies. It is what
+// lets a support agent take the id from a customer's screen and find the
+// exact request in the log.
+func RequestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.Header.Get("X-Request-Id")
+
+		// Do not trust the client's value into a log line unbounded.
+		if len(id) > 64 || !printable(id) {
+			id = ""
+		}
+		if id == "" {
+			id = newID()
+		}
+
+		w.Header().Set("X-Request-Id", id)
+		next.ServeHTTP(w, r.WithContext(
+			context.WithValue(r.Context(), ctxRequestID, id)))
+	})
+}
+
+func RequestIDOf(ctx context.Context) string {
+	s, _ := ctx.Value(ctxRequestID).(string)
+	return s
+}
+
+func newID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func printable(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// ─── Logging ─────────────────────────────────────────────────────────────
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+	bytes  int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	n, err := w.ResponseWriter.Write(b)
+	w.bytes += n
+	return n, err
+}
+
+// Logging records one line per request.
+//
+// It deliberately does not log the body, the query string, or the
+// Authorization header. Those carry codes, tokens and phone numbers, and
+// API.md section 12.8 says none of them may ever reach a log.
+func Logging(log *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
+			sw := &statusWriter{ResponseWriter: w}
+
+			next.ServeHTTP(sw, r)
+
+			log.Info("request",
+				slog.String("method", r.Method),
+				slog.String("path", r.URL.Path),
+				slog.Int("status", sw.status),
+				slog.Duration("took", time.Since(start)),
+				slog.String("request_id", RequestIDOf(r.Context())))
+		})
+	}
+}
+
+// ─── Recovery ────────────────────────────────────────────────────────────
+
+// Recover turns a panic into a 500 instead of killing the whole server.
+//
+// One bad request must not take the platform down for everyone.
+func Recover(log *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer func() {
+				if v := recover(); v != nil {
+					log.Error("panic",
+						slog.Any("value", v),
+						slog.String("path", r.URL.Path),
+						slog.String("request_id", RequestIDOf(r.Context())))
+
+					Fail(w, r, Internal, "Something went wrong. Please try again.")
+				}
+			}()
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// ─── Authentication ──────────────────────────────────────────────────────
+
+// Verifier checks an access token. The real one lives in internal/auth.
+type Verifier interface {
+	Verify(token string) (userID uuid.UUID, role string, err error)
+}
+
+// ErrTokenExpired lets the middleware answer TOKEN_EXPIRED rather than
+// UNAUTHORIZED, which is what tells the app to refresh and retry once
+// instead of sending the customer back to the sign-in screen.
+type ErrTokenExpired struct{ Err error }
+
+func (e ErrTokenExpired) Error() string { return "token expired" }
+func (e ErrTokenExpired) Unwrap() error { return e.Err }
+
+// Authenticated rejects anything without a valid access token.
+func Authenticated(v Verifier) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw := bearer(r)
+			if raw == "" {
+				Fail(w, r, Unauthorized, "Please sign in.")
+				return
+			}
+
+			userID, role, err := v.Verify(raw)
+			if err != nil {
+				var expired ErrTokenExpired
+				if asErr(err, &expired) {
+					Fail(w, r, TokenExpired, "Your session expired.")
+					return
+				}
+				Fail(w, r, Unauthorized, "Please sign in.")
+				return
+			}
+
+			ctx := context.WithValue(r.Context(), ctxUserID, userID)
+			ctx = context.WithValue(ctx, ctxRole, role)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// RequireRole refuses a customer token on a supplier route.
+//
+// This is route-level only. It is not a substitute for checking that the
+// object being read belongs to the caller — API.md section 12.5. Returning
+// another customer's card is handing a stranger a working voucher.
+func RequireRole(role string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if RoleOf(r.Context()) != role {
+				Fail(w, r, Forbidden, "This account cannot do that.")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func UserIDOf(ctx context.Context) uuid.UUID {
+	id, _ := ctx.Value(ctxUserID).(uuid.UUID)
+	return id
+}
+
+func RoleOf(ctx context.Context) string {
+	s, _ := ctx.Value(ctxRole).(string)
+	return s
+}
+
+func bearer(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	if len(h) > 7 && strings.EqualFold(h[:7], "bearer ") {
+		return strings.TrimSpace(h[7:])
+	}
+	return ""
+}
+
+// asErr is errors.As without importing errors into every file here.
+func asErr[T error](err error, target *T) bool {
+	for err != nil {
+		if v, ok := err.(T); ok {
+			*target = v
+			return true
+		}
+		u, ok := err.(interface{ Unwrap() error })
+		if !ok {
+			return false
+		}
+		err = u.Unwrap()
+	}
+	return false
+}
+
+// ─── Chain ───────────────────────────────────────────────────────────────
+
+// Chain applies middleware in the order given, so the first listed is the
+// outermost and sees the request first.
+func Chain(h http.Handler, mw ...func(http.Handler) http.Handler) http.Handler {
+	for i := len(mw) - 1; i >= 0; i-- {
+		h = mw[i](h)
+	}
+	return h
+}
