@@ -65,12 +65,23 @@
         - ansible_distribution != 'Ubuntu' or
           ansible_distribution_version not in ['24.04', '26.04']
 
-    - name: Warn if memory is tight for a database
+    # This used to say postgres.yml asks for 4 GB of shared_buffers and would
+    # not fit. That was true and is no longer: postgres.yml now derives
+    # shared_buffers, max_connections and work_mem from this number. A stale
+    # warning is worse than none, because the next person spends their time
+    # checking a setting that is already correct.
+    - name: Note the memory, which the database sizes itself from
       ansible.builtin.debug:
         msg: >-
-          {{ ansible_memtotal_mb }} MB. postgres.yml asks PostgreSQL for 4 GB
-          of shared_buffers, which will not fit. Fine for staging if you
-          lower pg_shared_buffers; not fine for production.
+          {{ ansible_memtotal_mb }} MB. postgres.yml will size itself from
+          this: shared_buffers {{ (ansible_memtotal_mb * 0.25) | int }}MB,
+          max_connections
+          {{ [100, [25, (ansible_memtotal_mb / 64) | int] | max] | min }},
+          work_mem {{ [16, (ansible_memtotal_mb / 256) | int] | min }}MB.
+
+          Fine for staging. Production wants 16 GB — not because these numbers
+          break, but because PostgreSQL, nginx, FreeRADIUS and two Go services
+          on 3.8 GB leaves nothing spare for a traffic spike.
       when: ansible_memtotal_mb < 8000
 
     # ─── What is already running? ────────────────────────────────────────
