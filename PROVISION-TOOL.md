@@ -172,7 +172,7 @@ STEP 4 — Our tool checks
 ### The one line
 
 ```
-/tool/fetch url="https://provision.netlink.cc/e/K7M2PQ" dst-path=nl.rsc; /import nl.rsc
+/tool/fetch url="https://provision.netlinks.dev/e/K7M2PQ" dst-path=nl.rsc; /import nl.rsc
 ```
 
 ### What is inside that file
@@ -188,7 +188,7 @@ STEP 4 — Our tool checks
 
 # 3. Send the public key to NetLink, get the settings back
 /tool/fetch \
-  url="https://provision.netlink.cc/e/K7M2PQ/key" \
+  url="https://provision.netlinks.dev/e/K7M2PQ/key" \
   http-method=post \
   http-data="pub=$pub&ver=$ver&board=$board" \
   dst-path=nl-config.rsc
@@ -197,7 +197,7 @@ STEP 4 — Our tool checks
 /import nl-config.rsc
 
 # 5. Tell NetLink it worked
-/tool/fetch url="https://provision.netlink.cc/e/K7M2PQ/done" http-method=post
+/tool/fetch url="https://provision.netlinks.dev/e/K7M2PQ/done" http-method=post
 ```
 
 **The important part is step 1 and 2.** The router makes its own private key and never sends it. We only ever see the public key.
@@ -377,8 +377,8 @@ If a router does not allow it, **customers there cannot buy anything**. And nobo
 The list comes from `API.md` §11, plus the payment companies that are turned on:
 
 ```
-/ip/hotspot/walled-garden/add dst-host=api.netlink.cc action=allow comment="NetLink API"
-/ip/hotspot/walled-garden/add dst-host=cdn.netlink.cc action=allow comment="NetLink files"
+/ip/hotspot/walled-garden/add dst-host=api.netlinks.dev action=allow comment="NetLink API"
+/ip/hotspot/walled-garden/add dst-host=cdn.netlinks.dev action=allow comment="NetLink files"
 
 # Payment companies — from the database, changes when you enable one
 /ip/hotspot/walled-garden/add dst-host=*.jawali.com.ye action=allow
@@ -598,8 +598,8 @@ Inside the admin dashboard.
   └─────────────────────────────────────────────────┘
 
   ┌─ Walled garden test — today 06:00 ──────────────┐
-  │ ✓ api.netlink.cc/v1/meta/health                 │
-  │ ✓ api.netlink.cc/v1/packages                    │
+  │ ✓ api.netlinks.dev/v1/meta/health                 │
+  │ ✓ api.netlinks.dev/v1/packages                    │
   │ ✕ jawali.com.ye          ← BLOCKED              │
   │                                                  │
   │ Customers on this router cannot pay with Jawali │

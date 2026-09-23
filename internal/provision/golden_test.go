@@ -32,7 +32,7 @@ func sampleConfig() provision.RouterConfig {
 		ListenPort:      13231,
 		ServerPublicKey: "SERVER_PUBLIC_KEY=",
 		PresharedKey:    "PRESHARED_KEY=",
-		ServerEndpoint:  "aaa.netlink.cc:51820",
+		ServerEndpoint:  "aaa.netlinks.dev:51820",
 		ServerTunnelIP:  netip.MustParseAddr("10.77.0.1"),
 
 		RADIUSServers: []netip.Addr{netip.MustParseAddr("10.77.0.1")},
@@ -42,7 +42,7 @@ func sampleConfig() provision.RouterConfig {
 		RADIUSTimeout:   3 * time.Second,
 		InterimInterval: time.Minute,
 
-		Garden: provision.BuildGarden("api.netlink.cc", "cdn.netlink.cc",
+		Garden: provision.BuildGarden("api.netlinks.dev", "cdn.netlinks.dev",
 			[]string{"jawali.com.ye", "jaib.com.ye"},
 			[]netip.Prefix{netip.MustParsePrefix("203.0.113.10/32")}),
 
