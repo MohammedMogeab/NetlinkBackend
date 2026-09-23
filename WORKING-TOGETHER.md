@@ -9,10 +9,10 @@ that, honestly — including the parts I expect to go wrong.
 
 | | |
 |---|---|
-| You give me | a staging server, a Tailscale key, four lines of detail |
+| You give me | a staging server, a Tailscale key, one DNS record, five lines of detail |
 | I spend | about a day, in five stages |
 | You do | read four short reports and answer three or four questions |
-| At the end | `curl https://api-staging.netlinks.dev/v1/meta/health` answers from a real server |
+| At the end | `curl https://api-staging.netlinks.dev/v1/meta/health` answers from a real server — **which needs one DNS record from you, see below** |
 
 ---
 
@@ -73,11 +73,32 @@ Docker, the two Go services, FreeRADIUS, nginx, a TLS certificate.
   never watched Docker call it.
 - FreeRADIUS starting with the `rlm_rest` config. It has never been loaded
   by a real FreeRADIUS.
-- certbot, if DNS is not pointing at the server yet.
+- certbot. It needs the DNS record below to exist and to have spread before
+  this stage runs.
 
-**You do:** point a DNS name at the staging IP if you want real TLS. Or we
-skip TLS on staging and test it on production — your call, and skipping is
-reasonable for a throwaway machine.
+**You do:** create one DNS record, before this stage.
+
+```
+api-staging.netlinks.dev.   A   <staging server IP>
+```
+
+Wherever you registered `netlinks.dev`. Thirty seconds, no cost. I cannot do
+it — I have no access to your domain.
+
+### Why it is not optional, though I first wrote that it was
+
+An earlier draft of this file said DNS was optional on staging and we could
+skip TLS. That was wrong, for a reason I had built in myself: the nginx
+config **refuses plain HTTP** rather than redirecting it, so that a token
+never crosses the network in the clear.
+
+Without DNS and a certificate, nginx therefore serves nothing at all. We
+would be testing the Go service directly on port 4000 over Tailscale, and
+**nginx, TLS and certbot would stay completely untested until production** —
+where certbot is exactly the kind of thing that fails on the first attempt.
+
+The whole point of staging is to meet those failures on a €4 machine. One DNS
+record is what buys that.
 
 ---
 
@@ -117,7 +138,6 @@ instead of the same discovery again on the machine that matters.
 
 Three or four things, no more. Probably:
 
-- "certbot needs DNS. Point a name at staging, or skip TLS here?"
 - "Ubuntu 24.04 ships PostgreSQL 16; I wrote 17. Add the PGDG repository, or
   use 16?"
 - "FreeRADIUS 3.2 or 4.x? 3.2 is what your current server runs."
