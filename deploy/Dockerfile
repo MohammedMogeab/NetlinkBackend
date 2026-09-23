@@ -2,7 +2,15 @@
 #
 #   docker build --build-arg CMD=netlink-aaa .
 
-ARG GO_VERSION=1.25
+# Must match the `toolchain` line in go.mod. The `versions` job in
+# .github/workflows/ci.yml fails if they drift.
+#
+# Pinned to the patch, not `1.26`. The golang images set GOTOOLCHAIN=local, so
+# this image's Go is the one that builds — it will not quietly download the
+# version go.mod asks for. An older image here is therefore a hard failure,
+# which is what we want, and a floating tag would make the build
+# unreproducible for no gain.
+ARG GO_VERSION=1.26.8
 
 FROM golang:${GO_VERSION}-alpine AS build
 ARG CMD

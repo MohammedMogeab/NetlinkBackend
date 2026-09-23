@@ -18,7 +18,11 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  GO_VERSION: '1.25'
+
+# There is deliberately no GO_VERSION here. This file had one, set to 1.25,
+# and nothing in it ever read the value — the image build takes its Go version
+# from the ARG in deploy/Dockerfile. A version declared in a file that does not
+# use it is worse than none: it looks authoritative and is ignored.
 
 jobs:
   # Nothing is built until the tests, the secret scan and the vulnerability
@@ -87,7 +91,7 @@ jobs:
     # Requires a human to approve in GitHub. See the note at the top.
     environment:
       name: production
-      url: https://api.netlink.cc
+      url: https://api.netlinks.dev
 
     steps:
       - uses: actions/checkout@v4

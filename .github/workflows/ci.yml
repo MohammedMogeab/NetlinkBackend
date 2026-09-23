@@ -8,10 +8,62 @@ on:
 permissions:
   contents: read
 
+# Must match the `toolchain` line in go.mod and the ARG in deploy/Dockerfile.
+# The `versions` job below fails if they drift apart.
+#
+# 1.26.8, not 1.26: the patch level is the point. Everything before 1.26.6 has
+# known holes in crypto/tls, net/http and net/url, and govulncheck fails the
+# build on them.
 env:
-  GO_VERSION: '1.25'
+  GO_VERSION: '1.26.8'
 
 jobs:
+  # ─── The three places that name a Go version must agree ────────────────
+  #
+  # This job exists because they did not. go.mod moved to 1.26 on its own,
+  # when `go get` bumped it as a side effect of updating a dependency. CI and
+  # the Dockerfile stayed on 1.25. Nothing noticed until three jobs failed at
+  # once with three different-looking errors:
+  #
+  #   compile: version "go1.26.0" does not match go tool version "go1.25.14"
+  #   go: go.mod requires go >= 1.26.0 (running go 1.25.14; GOTOOLCHAIN=local)
+  #   19 stdlib vulnerabilities, all "Fixed in: go1.26.6"
+  #
+  # A Dockerfile cannot read go.mod, so the number genuinely has to be written
+  # more than once. This makes that safe: it is 10 seconds and it turns a
+  # confusing three-job failure into one line saying which file is stale.
+  versions:
+    name: Go version is consistent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: go.mod, ci.yml and the Dockerfile must name the same toolchain
+        run: |
+          set -euo pipefail
+
+          mod=$(sed -n 's/^toolchain go//p' go.mod)
+          dockerfile=$(sed -n 's/^ARG GO_VERSION=//p' deploy/Dockerfile)
+          workflow="${{ env.GO_VERSION }}"
+
+          printf '%-22s %s\n' \
+            'go.mod toolchain:'   "${mod:-(missing)}" \
+            'deploy/Dockerfile:'  "${dockerfile:-(missing)}" \
+            'ci.yml GO_VERSION:'  "$workflow"
+
+          if [ -z "$mod" ]; then
+            echo
+            echo "go.mod has no 'toolchain' line. Without it, 'go 1.26.0' means"
+            echo "'1.26 or newer', and a vulnerable 1.26.0 satisfies it."
+            exit 1
+          fi
+
+          if [ "$mod" != "$dockerfile" ] || [ "$mod" != "$workflow" ]; then
+            echo
+            echo "These must match. While they do not, the image ships a"
+            echo "different Go than the one the tests ran against."
+            exit 1
+          fi
   # ─── Security first ────────────────────────────────────────────────────
   # Before the tests on purpose. A secret in a commit is worse than a
   # failing test, and it is the mistake that already happened once here.
