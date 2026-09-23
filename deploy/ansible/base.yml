@@ -46,6 +46,32 @@
           out and will have to use the Hetzner console to get back in.
       when: tailscale_auth_key is not defined or tailscale_auth_key | length == 0
 
+    # The second way to lock yourself out, and the quieter one.
+    #
+    # Further down this playbook sets PermitRootLogin no. Operator accounts
+    # come from the `operators` list, which was written as
+    # `operators | default([])` — so if it is not defined, the playbook
+    # cheerfully creates nobody, refuses root, and leaves the machine with no
+    # account that can log in at all.
+    #
+    # The inventory connects as root today. Without this guard, the first run
+    # against a fresh server would succeed and the second would be impossible.
+    - name: Refuse to run without at least one operator account
+      ansible.builtin.fail:
+        msg: >-
+          `operators` is empty. This playbook sets PermitRootLogin no, so
+          unless at least one operator account exists with an ssh key, there
+          will be no way to log in afterwards — including for Ansible.
+
+          Set it in the inventory, for example:
+
+            [netlink:vars]
+            operators=[{"name": "mohammed", "ssh_key": "ssh-ed25519 AAAA..."}]
+
+          Or pass it with -e. The key must be one you hold the private half
+          of on the machine running Ansible.
+      when: operators | default([]) | length == 0
+
     # ─── Packages ────────────────────────────────────────────────────────
 
     - name: Update the package list
@@ -91,16 +117,46 @@
         creates: /usr/bin/tailscale
         executable: /bin/bash
 
+    # Deliberately WITHOUT --ssh.
+    #
+    # --ssh hands port 22 on the tailnet to Tailscale's own SSH server, which
+    # then answers instead of sshd. Whether it lets anyone in depends on the
+    # tailnet ACL policy, and a new tailnet's default policy uses `check` mode
+    # — every session must be approved in a browser. That is a good default
+    # for humans and impossible for Ansible, which would hang and then fail
+    # against a machine whose port 22 this playbook has just closed to
+    # everything else.
+    #
+    # Without it, tailnet connections reach normal sshd and are authorised by
+    # the operator keys set below. Predictable, and it needs no ACL editing.
+    #
+    # Turning it on later is a one-line change plus an ACL rule with
+    # "action": "accept" for the automation user. Not before the deployment
+    # works.
     - name: Join the private network
       ansible.builtin.command:
-        cmd: tailscale up --authkey={{ tailscale_auth_key }} --ssh
+        cmd: tailscale up --authkey={{ tailscale_auth_key }} --hostname={{ inventory_hostname }}
       changed_when: false
+      no_log: true            # the auth key is on this command line
 
     - name: Confirm Tailscale is actually up
       ansible.builtin.command: tailscale status --json
       register: ts_status
       changed_when: false
       failed_when: ts_status.rc != 0
+
+    - name: The server's Tailscale address
+      ansible.builtin.command: tailscale ip -4
+      register: ts_ip
+      changed_when: false
+      failed_when: ts_ip.stdout | length == 0
+
+    - name: Say it, because the inventory has to change to this
+      ansible.builtin.debug:
+        msg: >-
+          This server is {{ ts_ip.stdout_lines[0] }} on the tailnet. After this
+          playbook finishes, the public address stops working — set
+          ansible_host={{ ts_ip.stdout_lines[0] }} in inventory.ini.
 
     # ─── Accounts ────────────────────────────────────────────────────────
 
@@ -126,6 +182,41 @@
         state: present
       loop: "{{ operators | default([]) }}"
 
+    # Sudo without a password, for the accounts above only.
+    #
+    # This is needed, not a convenience. Ubuntu's `sudo` group asks for a
+    # password, and:
+    #
+    #   - postgres.yml, app.yml and monitoring.yml all use `become: true`.
+    #     Ansible would need ansible_become_password, which is not set
+    #     anywhere, so every playbook after this one would fail.
+    #   - deploy.yml already runs `sudo docker compose pull` over SSH from
+    #     GitHub Actions. A password prompt there hangs the deploy.
+    #
+    # The honest trade: anyone holding an operator private key can become root
+    # without a second factor. That is close to what exists today, where the
+    # inventory logs in as root directly — and the key is the only credential
+    # either way, since PasswordAuthentication is off below.
+    #
+    # What makes it acceptable is that reaching port 22 at all requires being
+    # on the tailnet. The internet cannot try.
+    - name: Sudo without a password for operators
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/50-netlink-operators
+        mode: "0440"
+        owner: root
+        group: root
+        # validate runs visudo -cf on the new file before putting it in place.
+        # A malformed sudoers file locks out sudo for everybody, and the way
+        # back is single-user mode on the Hetzner console.
+        validate: /usr/sbin/visudo -cf %s
+        content: |
+          # Managed by Ansible. Edits here are overwritten.
+          {% for op in operators | default([]) %}
+          {{ op.name }} ALL=(ALL) NOPASSWD:ALL
+          {% endfor %}
+      when: operators | default([]) | length > 0
+
     # ─── SSH ─────────────────────────────────────────────────────────────
 
     - name: Keys only, no root
@@ -144,17 +235,64 @@
           ClientAliveCountMax 2
       notify: restart sshd
 
+    # ─── Prove the way in works, before closing the other one ────────────
+    #
+    # Everything below this point is tagged `firewall`, so the lockout step can
+    # be run on its own — or skipped:
+    #
+    #   ansible-playbook base.yml --skip-tags firewall   # set up, door open
+    #   ansible-playbook base.yml --tags firewall        # close the door
+    #
+    # The two tasks here are the real protection. Rather than trusting that
+    # Tailscale works, they use it — from the machine running Ansible, to the
+    # account and address that everything afterwards depends on. If it fails,
+    # the play stops with port 22 still open to the internet, which is a
+    # recoverable mistake. The alternative is the Hetzner console.
+
+    # Handlers normally run at the very end of the play, so without this the
+    # test below would check the OLD sshd config — the one that still permits
+    # root. Restarting now means the test exercises the final state.
+    - name: Apply the new sshd config now, not at the end
+      ansible.builtin.meta: flush_handlers
+      tags: firewall
+
+    - name: Prove this machine can reach the server over Tailscale
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        cmd: >-
+          ssh -o BatchMode=yes
+              -o ConnectTimeout=10
+              -o StrictHostKeyChecking=accept-new
+              -i {{ ansible_ssh_private_key_file | default('~/.ssh/id_ed25519') }}
+              {{ (operators | first).name }}@{{ ts_ip.stdout_lines[0] }}
+              sudo -n true
+      register: tailnet_proof
+      changed_when: false
+      failed_when: tailnet_proof.rc != 0
+      tags: firewall
+
+    - name: What that proved
+      ansible.builtin.debug:
+        msg: >-
+          Reached {{ (operators | first).name }}@{{ ts_ip.stdout_lines[0] }}
+          over the tailnet and ran sudo without a password. Safe to close
+          port 22.
+      tags: firewall
+
     # ─── Firewall ────────────────────────────────────────────────────────
 
     - name: Default deny
       community.general.ufw:
         direction: incoming
         policy: deny
+      tags: firewall
 
     - name: Allow outgoing
       community.general.ufw:
         direction: outgoing
         policy: allow
+      tags: firewall
 
     - name: SSH on the private network only
       community.general.ufw:
@@ -163,6 +301,7 @@
         proto: tcp
         interface: tailscale0
         direction: in
+      tags: firewall
 
     - name: The three public ports
       community.general.ufw:
@@ -170,6 +309,7 @@
         port: "{{ item }}"
         proto: "{{ 'udp' if item == 51820 else 'tcp' }}"
       loop: "{{ public_ports }}"
+      tags: firewall
 
     # Routers reach RADIUS through the tunnel and nothing else. They sit in
     # shops we do not control, and physical access to one is realistic, so a
@@ -183,6 +323,7 @@
         interface: "{{ wg_interface }}"
         direction: in
       loop: ["1812", "1813"]
+      tags: firewall
 
     - name: Routers cannot reach each other
       ansible.builtin.iptables:
@@ -192,19 +333,23 @@
         jump: DROP
         comment: "NetLink: no router-to-router traffic"
         state: present
+      tags: firewall
 
     - name: Keep the iptables rule across reboots
       ansible.builtin.apt:
         name: iptables-persistent
         state: present
+      tags: firewall
 
     - name: Save it
       ansible.builtin.command: netfilter-persistent save
       changed_when: false
+      tags: firewall
 
     - name: Turn the firewall on
       community.general.ufw:
         state: enabled
+      tags: firewall
 
     # ─── Kernel ──────────────────────────────────────────────────────────
 
