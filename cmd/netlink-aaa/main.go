@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -26,6 +27,18 @@ import (
 )
 
 func main() {
+	// The container healthcheck runs this binary with -health rather than
+	// depending on curl being in the image. The image is distroless: it has
+	// no shell and no curl, which is the point — there is nothing for an
+	// attacker to use if they get inside.
+	if len(os.Args) > 1 && os.Args[1] == "-health" {
+		if err := checkHealth(); err != nil {
+			fmt.Fprintln(os.Stderr, "unhealthy:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "netlink-aaa:", err)
 		os.Exit(1)
@@ -215,4 +228,31 @@ func logLevel() slog.Level {
 	default:
 		return slog.LevelInfo
 	}
+}
+
+// checkHealth asks the running server whether it is well.
+//
+// Called by Docker, inside the container, against its own listener. It does
+// not touch the database: a slow query would then mark the container
+// unhealthy and have it restarted, which turns a slow database into an
+// outage.
+func checkHealth() error {
+	addr := env("LISTEN", ":8090")
+	if strings.HasPrefix(addr, ":") {
+		addr = "127.0.0.1" + addr
+	}
+	addr = strings.Replace(addr, "0.0.0.0", "127.0.0.1", 1)
+
+	client := &http.Client{Timeout: 3 * time.Second}
+
+	resp, err := client.Get("http://" + addr + "/healthz")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("health returned %d", resp.StatusCode)
+	}
+	return nil
 }

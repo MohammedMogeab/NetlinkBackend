@@ -129,6 +129,18 @@
           Host: {{ inventory_hostname }}
           Built: {{ ansible_date_time.iso8601 | default('unknown') }}
 
+    # The compose file mounts this directory into FreeRADIUS. Creating it
+    # empty and never filling it would start FreeRADIUS with no
+    # configuration at all — no authentication, on every router.
+    - name: FreeRADIUS configuration
+      ansible.builtin.copy:
+        src: ../freeradius/
+        dest: "{{ app_dir }}/freeradius/"
+        owner: root
+        group: netlink
+        mode: "0640"
+      notify: restart services
+
     - name: Operational scripts
       ansible.builtin.copy:
         src: ../scripts/
