@@ -1,0 +1,9 @@
+# Who can decrypt the deployment secrets.
+#
+# Add a public key here when somebody joins, remove it when they leave —
+# and rotate the secrets themselves when somebody leaves, because they
+# could have decrypted them while they had access.
+creation_rules:
+  - path_regex: deploy/secrets/.*\.yaml$
+    age: >-
+      age1exampleexampleexampleexampleexampleexampleexampleexamplexxxxx
