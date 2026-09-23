@@ -333,13 +333,18 @@ func TestOnlyOneRouterWinsARace(t *testing.T) {
 	const routers = 50
 
 	// Each goroutine is a different router.
+	//
+	// The names carry a unique prefix. They used to be RACE0, RACE1… which
+	// collided with the identical names in the provisioning tests when both
+	// packages ran against the same database.
 	ids := make([]uuid.UUID, routers)
 	for i := range ids {
 		ids[i] = id()
 		exec(t, f.pool, `INSERT INTO routers
 		                 (id, site_id, operator_id, name, nas_identifier, status)
 		                 VALUES ($1, $2, $3, $4, $4, 'live')`,
-			ids[i], f.site, f.operator, fmt.Sprintf("RACE%d", i))
+			ids[i], f.site, f.operator,
+			fmt.Sprintf("store-race-%s-%d", ids[i].String()[:8], i))
 	}
 
 	var (
