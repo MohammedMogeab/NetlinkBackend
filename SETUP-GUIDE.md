@@ -76,7 +76,35 @@ tailscale_auth_key:   ""
 
 ---
 
-# Step 3 — The keys are already done
+# Step 3 — One DNS record
+
+☐ Wherever you registered **netlinks.dev**, add:
+
+```
+api-staging.netlinks.dev.   A   <staging server IP>
+```
+
+Thirty seconds, no cost. Then check it:
+
+```bash
+nslookup api-staging.netlinks.dev
+```
+
+It should answer with the staging IP. DNS can take a few minutes to spread.
+
+**Why staging needs this at all.** The nginx configuration refuses plain
+HTTP rather than redirecting it, so that a token never crosses the network in
+the clear. Without a name and a certificate, nginx serves nothing — and
+nginx, TLS and certbot would then stay untested until production, where
+certbot is exactly the kind of thing that fails on the first attempt.
+
+One record buys us meeting that failure on a €4 machine instead.
+
+**I cannot create it.** I have no access to your domain.
+
+---
+
+# Step 4 — The keys are already done
 
 ☐ Open `deploy/secrets/production.yaml`
 
@@ -111,14 +139,15 @@ still read them.** People discover a lost key on the day they need it.
 
 ---
 
-# Step 4 — Tell me four things
+# Step 5 — Tell me five things
 
 Paste these to me:
 
 ☐ **1.** The staging server's IPv4 address
-☐ **2.** Its Tailscale name (shows up at login.tailscale.com after step 6)
+☐ **2.** Its Tailscale name, from login.tailscale.com
 ☐ **3.** The SSH user — usually `root` on a fresh Hetzner server
-☐ **4.** Confirm you did step 3's "copy somewhere safe"
+☐ **4.** That `nslookup api-staging.netlinks.dev` resolves
+☐ **5.** That you copied the three keys somewhere safe
 
 That is everything for staging.
 
@@ -143,6 +172,9 @@ api.netlinks.dev         A   <production IP>
 provision.netlinks.dev   A   <production IP>
 cdn.netlinks.dev         A   <production IP>
 ```
+
+`api-staging.netlinks.dev` stays pointed at staging. Keeping both means the
+next change can be tried somewhere before it reaches customers.
 
 ☐ **An SMS provider.** This is a hard blocker for production, not a
 preference. Until one is chosen, the server will not start with `ENV=production`.
