@@ -26,28 +26,72 @@ own; run it by hand when you want to be sure.
 
 ---
 
-## Practice restore — safe, on a second machine
+## Practice restore — monthly
 
-This does not touch production. Do this one monthly.
+Run this on a **spare server or a local VM**, never on production.
+
+### Read this before you type anything
+
+The restore empties PostgreSQL's data folder before refilling it. On the
+wrong machine, that one command deletes the live database.
+
+A comment saying "spare server only" is not a safeguard, so use the script
+below instead of typing the commands by hand. It refuses to run on a machine
+that looks like production.
 
 ```bash
-# On a spare server or a local VM with the same PostgreSQL version.
-sudo systemctl stop postgresql
-sudo -u postgres rm -rf /var/lib/postgresql/17/main/*
-
-sudo -u postgres pgbackrest --stanza=netlink restore
-sudo systemctl start postgresql
-
-# Does the data look right?
-sudo -u postgres psql -d netlink -c "
-  SELECT (SELECT count(*) FROM users)    AS users,
-         (SELECT count(*) FROM cards)    AS cards,
-         (SELECT count(*) FROM orders)   AS orders,
-         (SELECT max(created_at) FROM users) AS newest_account;"
+sudo /opt/netlink/scripts/practice-restore.sh
 ```
 
-**The last number is the one that matters.** If the newest account is three
-weeks old, the backup has been broken for three weeks and nobody noticed.
+The script checks three things and stops if any of them is true:
+
+| Check | Why |
+|---|---|
+| Is there a `/opt/netlink/PRODUCTION` file? | `app.yml` writes it on every real server — the deliberate tripwire |
+| Are the NetLink containers running here? | only production runs the services |
+| Is anything serving HTTPS on 443? | only production terminates TLS |
+
+It also asks you to type this machine's hostname before it does anything, so
+a pasted command in the wrong terminal stops at the prompt.
+
+### What it does, step by step
+
+```bash
+systemctl stop postgresql                       # cannot replace files under a running database
+rm -rf /var/lib/postgresql/17/main/*            # the restore needs an empty folder
+pgbackrest --stanza=netlink restore             # pull it back from the Storage Box
+systemctl start postgresql                      # starts, then replays the 5-minute WAL files
+```
+
+The PostgreSQL major version must match. A backup from 17 will not restore
+into 16 — the on-disk format is different.
+
+### Then look at the data
+
+```sql
+SELECT (SELECT count(*) FROM users)             AS users,
+       (SELECT count(*) FROM cards)             AS cards,
+       (SELECT count(*) FROM orders)            AS orders,
+       (SELECT max(created_at) FROM users)      AS newest_account;
+```
+
+**The last column is the one that matters.**
+
+The counts tell you rows exist. They do not tell you when they are from.
+This looks healthy:
+
+```
+ users | cards | orders | newest_account
+-------+-------+--------+---------------------
+  8420 |  9100 |  11200 | 2026-06-30 14:02:11
+```
+
+Thousands of rows, nothing obviously wrong — and if today is September, the
+backup stopped working in June. Three months of customers, cards and sales
+are gone, and the counts would never have shown it.
+
+Checking that a backup *exists* is not the test. Checking that it is **from
+today** is.
 
 ---
 

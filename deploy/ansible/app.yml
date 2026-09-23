@@ -111,6 +111,32 @@
           LOG_LEVEL={{ log_level | default('info') }}
       no_log: true
 
+    # The tripwire practice-restore.sh looks for. Without it, the only thing
+    # standing between a pasted command and the live database is a comment in
+    # a document.
+    - name: Mark this server as production
+      ansible.builtin.copy:
+        dest: "{{ app_dir }}/PRODUCTION"
+        owner: root
+        mode: "0444"
+        content: |
+          This is a production server.
+
+          Its presence makes practice-restore.sh refuse to run here. Do not
+          delete it to "just try something" — that script empties
+          PostgreSQL's data directory.
+
+          Host: {{ inventory_hostname }}
+          Built: {{ ansible_date_time.iso8601 | default('unknown') }}
+
+    - name: Operational scripts
+      ansible.builtin.copy:
+        src: ../scripts/
+        dest: "{{ app_dir }}/scripts/"
+        owner: root
+        group: netlink
+        mode: "0750"
+
     - name: Compose file
       ansible.builtin.template:
         src: templates/docker-compose.yml.j2
