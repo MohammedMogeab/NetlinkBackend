@@ -5,13 +5,16 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
 )
 
 // Server is the public API the mobile app talks to.
 type Server struct {
-	mux *http.ServeMux
-	log *slog.Logger
-	cfg MetaConfig
+	mux     *http.ServeMux
+	log     *slog.Logger
+	cfg     MetaConfig
+	metrics *metrics.Registry
 }
 
 // MetaConfig is what GET /meta/config returns.
@@ -56,14 +59,23 @@ func DefaultMetaConfig() MetaConfig {
 	}
 }
 
-func NewServer(log *slog.Logger, cfg MetaConfig) *Server {
-	s := &Server{mux: http.NewServeMux(), log: log, cfg: cfg}
+func NewServer(log *slog.Logger, cfg MetaConfig, m *metrics.Registry) *Server {
+	s := &Server{mux: http.NewServeMux(), log: log, cfg: cfg, metrics: m}
 
 	s.mux.HandleFunc("GET /v1/meta/health", s.health)
 	s.mux.HandleFunc("GET /v1/meta/config", s.metaConfig)
 
+	// Not under /v1, and nginx does not proxy it — the site config only
+	// forwards /v1/ and returns 404 for everything else. The numbers are
+	// not secret in themselves, but they say how many customers there are,
+	// when the system is busiest, and whether an attack is being noticed.
+	s.mux.Handle("GET /metrics", m.Handler())
+
 	return s
 }
+
+// Metrics is where handlers report what happened.
+func (s *Server) Metrics() *metrics.Registry { return s.metrics }
 
 // Mux exposes the router so feature handlers can register their routes.
 func (s *Server) Mux() *http.ServeMux { return s.mux }
@@ -77,8 +89,26 @@ func (s *Server) Handler() http.Handler {
 	return Chain(s.mux,
 		RequestID,
 		Logging(s.log),
+		s.count,
 		Recover(s.log),
 	)
+}
+
+// count feeds netlink_http_requests_total and netlink_http_errors_total.
+//
+// Inside Recover, so a panic is counted as an error rather than escaping
+// uncounted — a crash that does not appear in the numbers is a crash nobody
+// investigates.
+func (s *Server) count(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sw := &statusWriter{ResponseWriter: w}
+		next.ServeHTTP(sw, r)
+
+		s.metrics.Inc("netlink_http_requests_total")
+		if sw.status >= 500 {
+			s.metrics.Inc("netlink_http_errors_total")
+		}
+	})
 }
 
 // health is what a load balancer and an uptime check call. It must stay
