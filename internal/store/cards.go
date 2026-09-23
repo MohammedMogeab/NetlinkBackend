@@ -1,0 +1,184 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/MohammedMogeab/NetlinkBackend/internal/cards"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/domain"
+)
+
+// Cards is the PostgreSQL side of the customer's code and balance.
+type Cards struct{ p *Postgres }
+
+func (p *Postgres) Cards() *Cards { return &Cards{p: p} }
+
+// The card, its balance and its package name in one query.
+//
+// This is what the Home screen reads, so it is one round trip. The balance
+// comes from card_balances rather than being added up from usage, which is
+// what keeps it O(1) as history grows.
+const cardColumns = `
+	c.id, c.owner_user_id, c.vanity_part, c.code_encrypted, c.realm,
+	c.status, c.expire_reason, c.activated_at, c.expires_at, c.created_at,
+	c.package_id,
+	COALESCE(pk.name ->> 'ar', pk.name ->> 'en', '')      AS package_name,
+	prev.code_encrypted                                    AS replaces_code,
+
+	b.data_entitled, b.data_used,
+	b.time_entitled, b.time_used,
+	COALESCE(pk.validity_seconds, 0)                       AS validity_seconds,
+	b.upload_bps, b.download_bps,
+	COALESCE(b.session_timeout_seconds, 0),
+	COALESCE(b.idle_timeout_seconds, 0),
+	b.updated_at`
+
+const cardFrom = `
+	FROM cards c
+	JOIN card_balances b ON b.card_id = c.id
+	LEFT JOIN packages pk ON pk.id = c.package_id
+	LEFT JOIN cards prev ON prev.id = c.replaces_card_id`
+
+func scanCard(row pgx.Row) (cards.Record, error) {
+	var (
+		rec       cards.Record
+		status    string
+		reason    *string
+		vanity    *string
+		replaces  []byte
+		packageID *uuid.UUID
+		updatedAt time.Time
+	)
+
+	err := row.Scan(
+		&rec.Card.ID, &rec.OwnerID, &vanity, &rec.Card.CodeSealed, &rec.Card.Realm,
+		&status, &reason, &rec.Card.ActivatedAt, &rec.Card.ExpiresAt,
+		&rec.Card.CreatedAt,
+		&packageID, &rec.Card.PackageName, &replaces,
+
+		&rec.Balance.DataEntitled, &rec.Balance.DataUsed,
+		&rec.Balance.TimeEntitled, &rec.Balance.TimeUsed,
+		&rec.Balance.ValiditySeconds,
+		&rec.Balance.UploadBps, &rec.Balance.DownloadBps,
+		&rec.Balance.SessionTimeoutSeconds, &rec.Balance.IdleTimeoutSeconds,
+		&updatedAt,
+	)
+	if err != nil {
+		return cards.Record{}, err
+	}
+
+	rec.Card.Status = domain.CardStatus(status)
+	rec.Card.PackageID = packageID
+	rec.SyncedAt = updatedAt
+
+	if reason != nil {
+		r := domain.ExpireReason(*reason)
+		rec.Card.ExpireReason = &r
+	}
+
+	if vanity != nil {
+		rec.Card.VanityPart = *vanity
+	}
+	rec.Card.ReplacesSealed = replaces
+
+	// Username and LoginID are filled in by the service, which holds the
+	// key. The store deliberately cannot read a code: keeping the key out
+	// of this layer means a query cannot leak one by accident.
+	return rec, nil
+}
+
+// ActiveForUser is the card the Home screen is about.
+//
+// The active one, or failing that the most recent unused one. API.md
+// section 7.2.
+//
+// A customer holds one usable code at a time, but they may also have older
+// expired and replaced ones, so the ordering has to be explicit rather than
+// relying on there being only one row.
+func (c *Cards) ActiveForUser(ctx context.Context, userID uuid.UUID) (cards.Record, error) {
+	const q = `
+		SELECT ` + cardColumns + cardFrom + `
+		WHERE c.owner_user_id = $1
+		  AND c.status IN ('active','unused')
+		ORDER BY
+			CASE c.status WHEN 'active' THEN 0 ELSE 1 END,
+			c.created_at DESC
+		LIMIT 1`
+
+	rec, err := scanCard(c.p.db.QueryRow(ctx, q, userID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return cards.Record{}, cards.ErrNotFound
+	}
+	return rec, err
+}
+
+func (c *Cards) ByID(ctx context.Context, id uuid.UUID) (cards.Record, error) {
+	const q = `SELECT ` + cardColumns + cardFrom + ` WHERE c.id = $1`
+
+	rec, err := scanCard(c.p.db.QueryRow(ctx, q, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return cards.Record{}, cards.ErrNotFound
+	}
+	return rec, err
+}
+
+// ListForUser returns the customer's cards, newest first.
+//
+// The cursor is an offset, and it is opaque to the client — API.md section
+// 1.5 says the client passes it back and never interprets it. Keeping it
+// opaque means it can become a keyset cursor later, when offset paging
+// starts to hurt, without the app changing.
+func (c *Cards) ListForUser(ctx context.Context, userID uuid.UUID, status string,
+	limit int, cursor string) ([]cards.Record, string, error) {
+
+	offset := 0
+	if cursor != "" {
+		n, err := strconv.Atoi(cursor)
+		if err != nil || n < 0 {
+			// A cursor we did not issue. Start from the beginning rather
+			// than failing: the customer sees their cards, which is better
+			// than an error they cannot act on.
+			n = 0
+		}
+		offset = n
+	}
+
+	const q = `
+		SELECT ` + cardColumns + cardFrom + `
+		WHERE c.owner_user_id = $1
+		  AND ($2 = '' OR c.status = $2)
+		ORDER BY c.created_at DESC
+		LIMIT $3 OFFSET $4`
+
+	// One extra row, to find out whether there is another page without
+	// running a second count query.
+	rows, err := c.p.db.Query(ctx, q, userID, status, limit+1, offset)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+
+	var out []cards.Record
+	for rows.Next() {
+		rec, err := scanCard(rows)
+		if err != nil {
+			return nil, "", err
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+
+	next := ""
+	if len(out) > limit {
+		out = out[:limit]
+		next = strconv.Itoa(offset + limit)
+	}
+	return out, next, nil
+}

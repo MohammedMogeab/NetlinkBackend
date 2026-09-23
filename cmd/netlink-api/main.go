@@ -20,6 +20,9 @@ import (
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/api"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/cards"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/catalog"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
 
@@ -49,6 +52,15 @@ func run() error {
 		return err
 	}
 	otpKey, err := keyFromEnv("OTP_KEY")
+	if err != nil {
+		return err
+	}
+
+	// A third key, separate from the other two on purpose. One key that
+	// both finds a card and decrypts it means anything able to look a card
+	// up can also read every code — and the AAA service needs the first
+	// without the second.
+	codeKey, err := keyFromEnv("CODE_VAULT_KEY")
 	if err != nil {
 		return err
 	}
@@ -99,8 +111,23 @@ func run() error {
 
 	// ─── Routes ──────────────────────────────────────────────────────────
 
+	pg := store.New(db)
 	srv := api.NewServer(log, metaConfig())
+
 	api.NewAuthHandler(authSvc, log).Register(srv.Mux())
+
+	// The catalogue is readable without a token, but a supplier's token is
+	// still read when present, so they see wholesale prices.
+	api.NewCatalogHandler(catalog.NewService(pg.Catalog()), log).
+		Register(srv.Mux(), issuer)
+
+	vault, err := code.NewVault(codeKey)
+	if err != nil {
+		return err
+	}
+
+	api.NewCardHandler(cards.NewService(pg.Cards(), vault), log).
+		Register(srv.Mux(), issuer)
 
 	return srv.Listen(ctx, env("LISTEN", ":4000"))
 }

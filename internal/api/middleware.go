@@ -170,11 +170,15 @@ func Authenticated(v Verifier) func(http.Handler) http.Handler {
 				return
 			}
 
-			ctx := context.WithValue(r.Context(), ctxUserID, userID)
-			ctx = context.WithValue(ctx, ctxRole, role)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			next.ServeHTTP(w, r.WithContext(withUser(r.Context(), userID, role)))
 		})
 	}
+}
+
+// withUser puts the caller's identity on the context.
+func withUser(ctx context.Context, userID uuid.UUID, role string) context.Context {
+	ctx = context.WithValue(ctx, ctxUserID, userID)
+	return context.WithValue(ctx, ctxRole, role)
 }
 
 // RequireRole refuses a customer token on a supplier route.
