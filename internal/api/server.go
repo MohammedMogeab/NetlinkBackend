@@ -1,0 +1,133 @@
+package api
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+)
+
+// Server is the public API the mobile app talks to.
+type Server struct {
+	mux *http.ServeMux
+	log *slog.Logger
+	cfg MetaConfig
+}
+
+// MetaConfig is what GET /meta/config returns.
+//
+// Fetched by the app at launch. The feature flags are kill switches: anything
+// that depends on a payment provider or a partner agreement can be turned off
+// server-side in minutes, instead of waiting for an app release and then for
+// customers to install it.
+type MetaConfig struct {
+	MinSupportedAppVersion string           `json:"minSupportedAppVersion"`
+	RecommendedAppVersion  string           `json:"recommendedAppVersion"`
+	Currency               string           `json:"currency"`
+	Region                 string           `json:"region"`
+	DefaultRealm           string           `json:"defaultRealm"`
+	SupportChannels        []SupportChannel `json:"supportChannels"`
+	Features               map[string]bool  `json:"features"`
+}
+
+type SupportChannel struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+	Hours string `json:"hours"`
+}
+
+func DefaultMetaConfig() MetaConfig {
+	return MetaConfig{
+		MinSupportedAppVersion: "1.0.0",
+		RecommendedAppVersion:  "1.0.0",
+		Currency:               "YER",
+		Region:                 "sanaa",
+		DefaultRealm:           "nl",
+		SupportChannels:        []SupportChannel{},
+		Features: map[string]bool{
+			// Off until there is something behind them. A flag that is on
+			// before the feature works is worse than no flag.
+			"customPackages":      false,
+			"vanityCodes":         false,
+			"gifting":             false,
+			"supplierBuyOnDemand": false,
+			"walletTopUp":         false,
+		},
+	}
+}
+
+func NewServer(log *slog.Logger, cfg MetaConfig) *Server {
+	s := &Server{mux: http.NewServeMux(), log: log, cfg: cfg}
+
+	s.mux.HandleFunc("GET /v1/meta/health", s.health)
+	s.mux.HandleFunc("GET /v1/meta/config", s.metaConfig)
+
+	return s
+}
+
+// Mux exposes the router so feature handlers can register their routes.
+func (s *Server) Mux() *http.ServeMux { return s.mux }
+
+// Handler wraps the routes in the middleware every request needs.
+//
+// Order matters. RequestID is outermost so every log line and error body
+// carries one, including a panic. Recover sits inside it so a panic is
+// reported with its request id rather than anonymously.
+func (s *Server) Handler() http.Handler {
+	return Chain(s.mux,
+		RequestID,
+		Logging(s.log),
+		Recover(s.log),
+	)
+}
+
+// health is what a load balancer and an uptime check call. It must stay
+// cheap: if it touched the database, a slow query would take the whole
+// service out of rotation.
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	OK(w, map[string]string{
+		"status": "ok",
+		"time":   time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *Server) metaConfig(w http.ResponseWriter, r *http.Request) {
+	OK(w, s.cfg)
+}
+
+// Listen runs the server until the context ends, then drains.
+func (s *Server) Listen(ctx context.Context, addr string) error {
+	srv := &http.Server{
+		Addr:    addr,
+		Handler: s.Handler(),
+
+		// A client that opens a connection and sends nothing must not be
+		// able to hold a slot open for ever. On Yemeni mobile data, half-
+		// open connections are ordinary rather than hostile, so these are
+		// generous but finite.
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       90 * time.Second,
+	}
+
+	errc := make(chan error, 1)
+	go func() {
+		s.log.Info("api listening", slog.String("addr", addr))
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			errc <- err
+		}
+	}()
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+
+	s.log.Info("api shutting down")
+
+	shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdown)
+}

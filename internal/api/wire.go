@@ -1,0 +1,94 @@
+package api
+
+import (
+	"time"
+
+	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
+)
+
+// The shapes on the wire, exactly as API.md section 13 defines them.
+//
+// JSON is camelCase because the app already expects it. The database is
+// snake_case, so this is where the two meet — API.md section 1.2 says not to
+// leak column names onto the wire, and this file is how that is kept true.
+//
+// Timestamps are RFC 3339 in UTC with a Z, always. Sending a local offset
+// would be read by the app as a different instant.
+
+type tokensResponse struct {
+	AccessToken  string `json:"accessToken"`
+	ExpiresIn    int    `json:"expiresIn"`
+	RefreshToken string `json:"refreshToken"`
+	TokenType    string `json:"tokenType"`
+}
+
+type userResponse struct {
+	ID        string `json:"id"`
+	FullName  string `json:"fullName"`
+	Phone     string `json:"phone"`
+	Email     string `json:"email,omitempty"`
+	Role      string `json:"role"`
+	Locale    string `json:"locale"`
+	Region    string `json:"region,omitempty"`
+	CreatedAt string `json:"createdAt"`
+}
+
+// sessionResponse is AuthSession: the tokens, plus the user.
+//
+// Inline rather than nested, because API.md defines it as
+// `AuthTokens & { user: User }`.
+type sessionResponse struct {
+	tokensResponse
+	User userResponse `json:"user"`
+}
+
+type challengeResponse struct {
+	ChallengeID       string `json:"challengeId"`
+	MaskedPhone       string `json:"maskedPhone"`
+	ExpiresAt         string `json:"expiresAt"`
+	AttemptsRemaining int    `json:"attemptsRemaining"`
+	ResendAfter       int    `json:"resendAfter"`
+}
+
+func toUser(u auth.User) userResponse {
+	return userResponse{
+		ID:        u.ID.String(),
+		FullName:  u.FullName,
+		Phone:     u.Phone,
+		Email:     u.Email,
+		Role:      u.Role,
+		Locale:    u.Locale,
+		Region:    u.Region,
+		CreatedAt: rfc3339(u.CreatedAt),
+	}
+}
+
+func toSession(s auth.Session) sessionResponse {
+	return sessionResponse{
+		tokensResponse: tokensResponse{
+			AccessToken:  s.AccessToken,
+			ExpiresIn:    s.ExpiresIn,
+			RefreshToken: s.RefreshToken,
+			TokenType:    "Bearer",
+		},
+		User: toUser(s.User),
+	}
+}
+
+func toChallenge(c auth.ChallengeResult) challengeResponse {
+	return challengeResponse{
+		ChallengeID:       c.ChallengeID.String(),
+		MaskedPhone:       c.MaskedPhone,
+		ExpiresAt:         rfc3339(c.ExpiresAt),
+		AttemptsRemaining: c.AttemptsRemaining,
+		ResendAfter:       c.ResendAfter,
+	}
+}
+
+// rfc3339 formats in UTC with a Z, per API.md section 1.2.
+func rfc3339(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
