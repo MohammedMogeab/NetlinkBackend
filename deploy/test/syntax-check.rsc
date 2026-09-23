@@ -1,237 +1,110 @@
 # NetLink — RouterOS syntax check
 #
-# WHAT THIS IS FOR
+# Paste this whole file into Winbox -> New Terminal.
 #
-# The provisioning tool writes settings to MikroTik routers. Those commands
-# were written from documentation and have never been run on real RouterOS.
-# If any of them is wrong, it would be wrong on every router at once.
+# WHY IT IS WRITTEN LIKE THIS
 #
-# This script runs each command, reports OK or FAIL, and then removes
-# everything it made.
+# The RouterOS terminal runs every pasted line as its own command. A :do{}
+# block spread over several lines, or a :local variable used on a later
+# line, does not survive. The first version of this file used both and
+# nothing in it ran.
+#
+# So: one command per line. No blocks, no variables, no line continuations.
+#
+# HOW TO READ THE OUTPUT
+#
+# Each command is preceded by a line saying what it is testing.
+#   nothing printed after it  -> the command worked
+#   an error printed after it -> tell me that error
 #
 # WHAT IT CHANGES
 #
-# Nothing permanently. It creates a temporary WireGuard interface, a
-# temporary hotspot profile and some temporary rules, all named "nltest",
-# and deletes them at the end.
-#
-# It does NOT touch your existing hotspot, your RADIUS settings, your
-# firewall or your identity.
-#
-# HOW TO RUN
-#
-#   Winbox -> New Terminal -> paste the whole file -> Enter
-#
-# Then send back everything it prints.
-#
-# IF IT STOPS HALFWAY
-#
-# Run the cleanup at the bottom on its own. Everything it makes is named
-# "nltest" or commented "nltest", so it is easy to find and remove.
+# Nothing permanently. Everything it creates is named "nltest" or commented
+# "nltest", and the last section removes all of it. Your real hotspot,
+# RADIUS, firewall and identity are not touched.
+
+:put "=== NetLink syntax check ==="
+:put ("version: " . [/system resource get version])
+:put ("board:   " . [/system resource get board-name])
 
 :put ""
-:put "=================================================="
-:put " NetLink RouterOS syntax check"
-:put "=================================================="
-:put ""
+:put "=== 1. WireGuard interface ==="
+/interface/wireguard/add name=nltest-wg listen-port=13299 comment="nltest"
 
-:local ok 0
-:local bad 0
-
-:put ("RouterOS version: " . [/system resource get version])
-:put ("Board:            " . [/system resource get board-name])
-:put ""
-:put "--- 1. WireGuard -----------------------------------"
-
-:do {
-    /interface/wireguard/add name=nltest-wg listen-port=13299 comment="nltest"
-    :put "OK    create wireguard interface"
-    :set ok ($ok + 1)
-} on-error={
-    :put "FAIL  create wireguard interface"
-    :set bad ($bad + 1)
-}
-
-:do {
-    :local pub [/interface/wireguard/get [find name=nltest-wg] public-key]
-    :put ("OK    read public key (" . [:pick $pub 0 12] . "...)")
-    :set ok ($ok + 1)
-} on-error={
-    :put "FAIL  read public key"
-    :set bad ($bad + 1)
-}
-
-# The peer line is the one most likely to be wrong. Every argument matters.
-:do {
-    /interface/wireguard/peers/add \
-        interface=nltest-wg \
-        public-key="TESTKEYTESTKEYTESTKEYTESTKEYTESTKEYTESTKEY0=" \
-        preshared-key="TESTPSKTESTPSKTESTPSKTESTPSKTESTPSKTESTPSK0=" \
-        endpoint-address=198.51.100.1 \
-        endpoint-port=51820 \
-        allowed-address=10.99.99.1/32 \
-        persistent-keepalive=25s \
-        comment="nltest"
-    :put "OK    add peer with preshared-key + keepalive"
-    :set ok ($ok + 1)
-} on-error={
-    :put "FAIL  add peer  <-- IMPORTANT, tell me this one"
-    :set bad ($bad + 1)
-}
-
-:do {
-    /ip/address/add address=10.99.99.9/32 interface=nltest-wg comment="nltest"
-    :put "OK    add /32 address on the tunnel"
-    :set ok ($ok + 1)
-} on-error={
-    :put "FAIL  add /32 address"
-    :set bad ($bad + 1)
-}
+:put "=== 2. read our own public key ==="
+:put [/interface/wireguard/get [find name=nltest-wg] public-key]
 
 :put ""
-:put "--- 2. Firewall ------------------------------------"
+:put "=== 3. add peer (THE IMPORTANT ONE) ==="
+/interface/wireguard/peers/add interface=nltest-wg public-key="TESTKEYTESTKEYTESTKEYTESTKEYTESTKEYTESTKEY0=" preshared-key="TESTPSKTESTPSKTESTPSKTESTPSKTESTPSKTESTPSK0=" endpoint-address=198.51.100.1 endpoint-port=51820 allowed-address=10.99.99.1/32 persistent-keepalive=25s comment="nltest"
 
-:do {
-    /ip/firewall/filter/add \
-        chain=input in-interface=nltest-wg src-address=10.99.99.1 \
-        action=accept comment="nltest"
-    /ip/firewall/filter/add \
-        chain=input in-interface=nltest-wg action=drop comment="nltest"
-    :put "OK    accept-then-drop rules on the tunnel"
-    :set ok ($ok + 1)
-} on-error={
-    :put "FAIL  firewall rules"
-    :set bad ($bad + 1)
-}
+:put "=== 4. tunnel address /32 ==="
+/ip/address/add address=10.99.99.9/32 interface=nltest-wg comment="nltest"
 
 :put ""
-:put "--- 3. RADIUS --------------------------------------"
-
-# domain= and timeout= together. The report said this version has no
-# separate /radius/domain path, so domain must be an argument here.
-:do {
-    /radius/add service=hotspot address=10.99.99.1 secret="nltest-secret" \
-        timeout=3s domain="nl" comment="nltest"
-    :put "OK    add radius with timeout=3s and domain="
-    :set ok ($ok + 1)
-} on-error={
-    :put "FAIL  add radius with domain=  <-- IMPORTANT"
-    :set bad ($bad + 1)
-
-    # If domain= is not accepted, find out whether the rest is fine.
-    :do {
-        /radius/add service=hotspot address=10.99.99.1 secret="nltest-secret" \
-            timeout=3s comment="nltest"
-        :put "OK    ...but it works WITHOUT domain="
-        :set ok ($ok + 1)
-    } on-error={
-        :put "FAIL  ...and also fails without domain="
-        :set bad ($bad + 1)
-    }
-}
-
-:do {
-    :local t [/radius/get [find comment="nltest"] timeout]
-    :put ("OK    timeout stored as: " . $t)
-    :set ok ($ok + 1)
-} on-error={
-    :put "FAIL  read back the timeout"
-    :set bad ($bad + 1)
-}
+:put "=== 5. firewall accept then drop ==="
+/ip/firewall/filter/add chain=input in-interface=nltest-wg src-address=10.99.99.1 action=accept comment="nltest"
+/ip/firewall/filter/add chain=input in-interface=nltest-wg action=drop comment="nltest"
 
 :put ""
-:put "--- 4. CoA (this is the one we need most) ----------"
+:put "=== 6. radius with timeout and domain (IMPORTANT) ==="
+/radius/add service=hotspot address=10.99.99.1 secret="nltest-secret" timeout=3s domain="nl" comment="nltest"
 
-:put ("CURRENT incoming accept = " . [/radius/incoming/get accept])
-:put ("CURRENT incoming port   = " . [/radius/incoming/get port])
-:put "  ^ if accept=false, you cannot disconnect any customer today"
+:put "=== 7. read the timeout back ==="
+:put [/radius/get [find comment="nltest"] timeout]
 
-:put ""
-:put "--- 5. Hotspot profile -----------------------------"
-
-# A TEMPORARY profile. Your real one is not touched.
-:do {
-    /ip/hotspot/profile/add name=nltest-prof
-    :put "OK    create temporary hotspot profile"
-    :set ok ($ok + 1)
-} on-error={
-    :put "FAIL  create temporary hotspot profile"
-    :set bad ($bad + 1)
-}
-
-:do {
-    /ip/hotspot/profile/set [find name=nltest-prof] \
-        use-radius=yes \
-        radius-accounting=yes \
-        radius-interim-update=1m \
-        nas-port-type=wireless-802.11 \
-        login-by=http-pap \
-        split-user-domain=yes
-    :put "OK    login-by=http-pap + accounting + split-user-domain"
-    :set ok ($ok + 1)
-} on-error={
-    :put "FAIL  hotspot profile settings  <-- IMPORTANT"
-    :set bad ($bad + 1)
-}
-
-:do {
-    :local lb [/ip/hotspot/profile/get [find name=nltest-prof] login-by]
-    :put ("OK    login-by stored as: " . $lb)
-    :set ok ($ok + 1)
-} on-error={
-    :put "FAIL  read back login-by"
-    :set bad ($bad + 1)
-}
+:put "=== 8. read the domain back ==="
+:put [/radius/get [find comment="nltest"] domain]
 
 :put ""
-:put "--- 6. Walled garden -------------------------------"
-
-:do {
-    /ip/hotspot/walled-garden/add dst-host="api.netlink.cc" action=allow comment="nltest"
-    :put "OK    walled-garden by host name"
-    :set ok ($ok + 1)
-} on-error={
-    :put "FAIL  walled-garden by host name  <-- IMPORTANT"
-    :set bad ($bad + 1)
-}
-
-:do {
-    /ip/hotspot/walled-garden/ip/add dst-address=198.51.100.10/32 action=accept comment="nltest"
-    :put "OK    walled-garden by address"
-    :set ok ($ok + 1)
-} on-error={
-    :put "FAIL  walled-garden by address"
-    :set bad ($bad + 1)
-}
+:put "=== 9. CoA, current setting ==="
+:put [/radius/incoming/get accept]
+:put [/radius/incoming/get port]
 
 :put ""
-:put "--- 7. What is on this router now ------------------"
+:put "=== 10. temporary hotspot profile ==="
+/ip/hotspot/profile/add name=nltest-prof
 
-:put ("identity          : " . [/system/identity/get name])
-:put ("hotspot profiles  : " . [:len [/ip/hotspot/profile/find]])
-:put ("radius servers    : " . [:len [/radius/find]])
-:put ("walled garden     : " . [:len [/ip/hotspot/walled-garden/find]])
-:put ("wireguard ifaces  : " . [:len [/interface/wireguard/find]])
+:put "=== 11. hotspot settings (IMPORTANT) ==="
+/ip/hotspot/profile/set [find name=nltest-prof] use-radius=yes radius-accounting=yes radius-interim-update=1m nas-port-type=wireless-802.11 login-by=http-pap split-user-domain=yes
 
-:put ""
-:put "--- 8. Cleanup -------------------------------------"
+:put "=== 12. read login-by back ==="
+:put [/ip/hotspot/profile/get [find name=nltest-prof] login-by]
 
-:do { /ip/hotspot/walled-garden/ip/remove [find comment="nltest"] } on-error={}
-:do { /ip/hotspot/walled-garden/remove [find comment="nltest"] } on-error={}
-:do { /ip/hotspot/profile/remove [find name="nltest-prof"] } on-error={}
-:do { /radius/remove [find comment="nltest"] } on-error={}
-:do { /ip/firewall/filter/remove [find comment="nltest"] } on-error={}
-:do { /ip/address/remove [find comment="nltest"] } on-error={}
-:do { /interface/wireguard/peers/remove [find comment="nltest"] } on-error={}
-:do { /interface/wireguard/remove [find name="nltest-wg"] } on-error={}
-
-:put "removed everything this script created"
+:put "=== 13. read interim interval back ==="
+:put [/ip/hotspot/profile/get [find name=nltest-prof] radius-interim-update]
 
 :put ""
-:put "=================================================="
-:put (" PASSED: " . $ok . "    FAILED: " . $bad)
-:put "=================================================="
+:put "=== 14. walled garden by host (IMPORTANT) ==="
+/ip/hotspot/walled-garden/add dst-host="api.netlink.cc" action=allow comment="nltest"
+
+:put "=== 15. walled garden by address ==="
+/ip/hotspot/walled-garden/ip/add dst-address=198.51.100.10/32 action=accept comment="nltest"
+
 :put ""
-:put "Send the whole output back. The lines marked IMPORTANT"
-:put "matter most - they are the settings every router needs."
+:put "=== 16. what this router has ==="
+:put [/system/identity/get name]
+:put [:len [/ip/hotspot/profile/find]]
+:put [:len [/radius/find]]
+:put [:len [/ip/hotspot/walled-garden/find]]
+:put [:len [/interface/wireguard/find]]
+
 :put ""
+:put "=== 17. cleanup ==="
+/ip/hotspot/walled-garden/ip/remove [find comment="nltest"]
+/ip/hotspot/walled-garden/remove [find comment="nltest"]
+/ip/hotspot/profile/remove [find name="nltest-prof"]
+/radius/remove [find comment="nltest"]
+/ip/firewall/filter/remove [find comment="nltest"]
+/ip/address/remove [find comment="nltest"]
+/interface/wireguard/peers/remove [find comment="nltest"]
+/interface/wireguard/remove [find name="nltest-wg"]
+
+:put "=== 18. check nothing is left (all should be 0) ==="
+:put [:len [/radius/find comment="nltest"]]
+:put [:len [/ip/firewall/filter/find comment="nltest"]]
+:put [:len [/ip/hotspot/walled-garden/find comment="nltest"]]
+:put [:len [/interface/wireguard/find name="nltest-wg"]]
+
+:put ""
+:put "=== done ==="
