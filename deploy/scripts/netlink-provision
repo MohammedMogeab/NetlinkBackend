@@ -26,6 +26,26 @@
 
 set -euo pipefail
 
+# Re-run as root if we are not already.
+#
+# Found by running it: as an operator this failed with
+#
+#     /opt/netlink/docker-compose.yml not found; is this the right server?
+#
+# which was true from where it was standing and misleading about why. /opt/netlink
+# is 0750 netlink:netlink, so an operator cannot traverse it, and the test for the
+# file could not tell "missing" from "not allowed to look". Docker needs root
+# here as well, since operators are deliberately not in the docker group —
+# membership of that group is equivalent to root and would bypass the sudo rule
+# that is meant to record such things.
+#
+# Operators have NOPASSWD sudo, set up in base.yml, so this asks nothing. sudo -n
+# rather than sudo: if the rule is ever missing, fail immediately instead of
+# hanging on a password prompt nobody is watching.
+if [ "$(id -u)" -ne 0 ]; then
+	exec sudo -n "$0" "$@"
+fi
+
 COMPOSE=/opt/netlink/docker-compose.yml
 IFACE=wg-netlink
 WG_CONF="/etc/wireguard/${IFACE}.conf"
