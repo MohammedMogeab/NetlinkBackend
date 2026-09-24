@@ -1,0 +1,57 @@
+# Managed by Ansible. Edits here are overwritten.
+#
+# Which routers may talk to RADIUS at all, and the shared secret for each.
+#
+# This file did not exist. Without it FreeRADIUS answers nothing and logs
+# "Ignoring request from unknown client" for every packet — so a router looks
+# broken, or the internet looks broken, and the server looks fine.
+#
+# ─── Two layers, not one ─────────────────────────────────────────────────
+#
+# A router has to get through both:
+#
+#   1. Be a WireGuard peer, or it cannot reach 10.77.0.1 in the first place.
+#      base.yml opens 1812/1813 on {{ wg_interface | default('wg-netlink') }}
+#      and nowhere else.
+#   2. Be listed here, with the right secret.
+#
+# Layer 1 is the one that matters. These shops are not ours and physical access
+# to a router is realistic, so the shared secret should be treated as something
+# that can leak. It is not the thing keeping strangers out.
+#
+# ─── One secret per router, never a shared one ───────────────────────────
+#
+# The old server used a single secret for every client. One router taken apart
+# on a bench then yields the secret for all of them, and rotating it means
+# visiting every site on the same day. Per-router secrets make a compromise
+# local: revoke that one, leave the rest alone.
+#
+# The secret here must match what internal/provision/builder.go wrote onto the
+# router. Both sides come from the same enrolment record, which is why neither
+# is edited by hand.
+
+{% if radius_clients | default([]) | length == 0 %}
+# No routers enrolled yet.
+#
+# FreeRADIUS starts normally with no clients and refuses everything, which is
+# the correct state for a server no router has been enrolled against. It is not
+# an error and it is not a placeholder to be filled in by hand — a router
+# appears here when it is enrolled.
+{% endif %}
+{% for r in radius_clients | default([]) %}
+
+client {{ r.name }} {
+	# The address is the router's tunnel address, not its public one. Public
+	# addresses in Yemen change; the tunnel address is assigned by us and does
+	# not.
+	ipaddr = {{ r.address }}
+	secret = {{ r.secret }}
+
+	# Keep the name out of the logs' address column so a failure names the
+	# shop rather than an octet.
+	shortname = {{ r.name }}
+
+	# Not a NAS that proxies for others. Every request must be for itself.
+	nas_type = other
+}
+{% endfor %}

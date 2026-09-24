@@ -104,6 +104,64 @@
           APT::Periodic::Unattended-Upgrade "1";
           APT::Periodic::AutocleanInterval "7";
 
+    # ─── WireGuard: the tunnel the routers connect through ───────────────
+    #
+    # This was missing entirely. base.yml installed wireguard and
+    # wireguard-tools, wrote firewall rules for the wg-netlink interface and
+    # enabled ip_forward — and never created the interface. /etc/wireguard was
+    # empty and 10.77.0.1 did not exist on the machine.
+    #
+    # It surfaced through FreeRADIUS. Our RADIUS site binds to 10.77.0.1
+    # specifically, so that RADIUS is unreachable except through the tunnel.
+    # With no interface there is no such address, so the site cannot bind, and
+    # what was actually running was the image's stock configuration: listening
+    # on every address, talking to nothing, authenticating nobody. `docker ps`
+    # said running the whole time.
+
+    - name: Refuse to run without the WireGuard server key
+      ansible.builtin.fail:
+        msg: >-
+          wg_private_key is not set. Generate one with `wg genkey` and put it
+          in deploy/secrets/production.yaml.
+
+          It must be kept, not regenerated: every router's configuration names
+          the PUBLIC half of this key, so a new key silently breaks every
+          router in the field. Back it up with code_hmac_key and
+          code_vault_key.
+      when: wg_private_key is not defined or wg_private_key | length == 0
+
+    - name: The tunnel configuration
+      ansible.builtin.template:
+        src: templates/wg-netlink.conf.j2
+        dest: /etc/wireguard/{{ wg_interface }}.conf
+        owner: root
+        group: root
+        mode: "0600"      # contains the server private key
+      notify: restart wireguard
+
+    - name: Bring the tunnel up, and after every reboot
+      ansible.builtin.service:
+        name: wg-quick@{{ wg_interface }}
+        state: started
+        enabled: true
+
+    # Before the firewall rules below reference this interface, and before
+    # app.yml starts a FreeRADIUS that binds to an address on it.
+    - name: Apply the tunnel configuration now
+      ansible.builtin.meta: flush_handlers
+
+    - name: Confirm the tunnel is actually up and holds our address
+      ansible.builtin.command: wg show {{ wg_interface }}
+      register: wg_up
+      changed_when: false
+      failed_when: wg_up.rc != 0
+
+    - name: Confirm 10.77.0.1 exists, which is what RADIUS binds to
+      ansible.builtin.command: ip -4 addr show {{ wg_interface }}
+      register: wg_addr
+      changed_when: false
+      failed_when: "'10.77.0.1' not in wg_addr.stdout"
+
     # ─── Tailscale ───────────────────────────────────────────────────────
     #
     # SSH moves onto a private network. Port 22 is then closed to the
@@ -459,4 +517,15 @@
     - name: restart sshd
       ansible.builtin.service:
         name: ssh
+        state: restarted
+
+    # Restarted, not reloaded. `wg syncconf` can apply peer changes without
+    # dropping the interface, but it does not pick up a changed Address or
+    # ListenPort. A restart is a few seconds of tunnel downtime; routers
+    # reconnect on their own, and accounting packets they buffered are replayed
+    # — every accounting path on our side is safe to repeat, which is why
+    # do_not_respond is the right answer when netlink-aaa is down.
+    - name: restart wireguard
+      ansible.builtin.service:
+        name: wg-quick@{{ wg_interface }}
         state: restarted

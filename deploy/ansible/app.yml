@@ -208,9 +208,9 @@
           Built: {{ ansible_date_time.iso8601 | default('unknown') }}
       when: (netlink_env | default('production')) == 'production'
 
-    # The compose file mounts this directory into FreeRADIUS. Creating it
-    # empty and never filling it would start FreeRADIUS with no
-    # configuration at all — no authentication, on every router.
+    # The compose file mounts these into /etc/raddb, path for path. They used
+    # to go to /etc/freeradius, which this image does not read, so FreeRADIUS
+    # ran its stock configuration and never called netlink-aaa.
     - name: FreeRADIUS configuration
       ansible.builtin.copy:
         src: ../freeradius/
@@ -218,6 +218,22 @@
         owner: root
         group: netlink
         mode: "0640"
+      notify: restart services
+
+    # Which routers may talk to RADIUS, and with what secret. Templated rather
+    # than copied, because the list comes from the inventory.
+    #
+    # Without this file FreeRADIUS logs "Ignoring request from unknown client"
+    # for every packet, which makes the router look broken and the server look
+    # fine.
+    - name: Which routers may reach RADIUS
+      ansible.builtin.template:
+        src: templates/clients.conf.j2
+        dest: "{{ app_dir }}/freeradius/clients.conf"
+        owner: root
+        group: netlink
+        mode: "0640"      # holds every router's shared secret
+      no_log: true
       notify: restart services
 
     - name: Operational scripts
@@ -364,6 +380,49 @@
       retries: 30
       delay: 2
       until: health.status == 200
+
+    # ─── Prove FreeRADIUS loaded OUR configuration ───────────────────────
+    #
+    # "The container is running" was never evidence of anything. A stock
+    # FreeRADIUS starts happily, stays up and listens on 1812/1813 — so for the
+    # whole of the first deployment `docker ps` reported running while our
+    # config sat unread at the wrong path and netlink-aaa was never called.
+    #
+    # The distinguishing fact is the bind address. Our site binds 10.77.0.1
+    # explicitly, so RADIUS is reachable only through the tunnel. The stock
+    # config binds 0.0.0.0. Checking for the specific address is therefore a
+    # test of whether our file was read, not merely whether a process exists.
+
+    - name: Give FreeRADIUS a moment to bind
+      ansible.builtin.pause:
+        seconds: 5
+
+    - name: What is listening on the RADIUS ports
+      ansible.builtin.command: ss -ulnp
+      register: radius_listen
+      changed_when: false
+
+    - name: FreeRADIUS must be bound to the tunnel address, not to everything
+      ansible.builtin.assert:
+        that:
+          - "'10.77.0.1:1812' in radius_listen.stdout"
+          - "'10.77.0.1:1813' in radius_listen.stdout"
+        success_msg: >-
+          RADIUS is listening on 10.77.0.1:1812 and :1813 — our virtual server
+          loaded, so the rest module is in play and netlink-aaa will be called.
+        fail_msg: >-
+          Nothing is listening on 10.77.0.1:1812. Either the tunnel interface is
+          missing, so the address does not exist and the site could not bind, or
+          FreeRADIUS is running the image's stock configuration instead of ours.
+
+          Check, in this order:
+            ip -4 addr show {{ wg_interface | default('wg-netlink') }}
+            docker compose -f {{ app_dir }}/docker-compose.yml logs freeradius
+            docker compose -f {{ app_dir }}/docker-compose.yml exec freeradius \
+              sh -c 'ls /etc/raddb/sites-enabled /etc/raddb/mods-enabled'
+
+          A bind on 0.0.0.0:1812 instead means the stock config is running and
+          our files are mounted somewhere nothing reads.
 
     # ─── nginx ───────────────────────────────────────────────────────────
 

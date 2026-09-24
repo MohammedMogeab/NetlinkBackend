@@ -1,0 +1,37 @@
+# Managed by Ansible. Edits here are overwritten.
+#
+# The tunnel every router connects through. RADIUS listens on this interface
+# and nowhere else, so a router that is not a peer here cannot reach RADIUS at
+# all — before any shared secret is checked.
+#
+# SaveConfig is deliberately absent, which means off. With it on, wg-quick
+# rewrites this file when the interface goes down, so a peer added by hand
+# survives a restart and then disappears the next time Ansible runs — and the
+# router it belonged to stops working with nothing to explain why. Peers belong
+# in the inventory, not in the live interface.
+
+[Interface]
+# 10.77.0.1 is the server. Routers get .2 upward, assigned by
+# internal/provision/ipam.go under an advisory lock so two enrolments cannot
+# hand out the same address.
+Address = 10.77.0.1/24
+ListenPort = 51820
+PrivateKey = {{ wg_private_key }}
+
+{% if wg_peers | default([]) | length == 0 %}
+# No peers yet.
+#
+# A WireGuard interface with no peers is valid and starts normally. It accepts
+# nothing, which is correct: a router becomes a peer as part of enrolment, not
+# by being on the internet.
+{% endif %}
+{% for peer in wg_peers | default([]) %}
+
+[Peer]
+# {{ peer.name }}
+PublicKey = {{ peer.public_key }}
+# A single address, not a subnet. AllowedIPs is WireGuard's routing table AND
+# its access control: a peer may only send from the addresses listed here. A
+# /24 here would let any one router impersonate every other.
+AllowedIPs = {{ peer.address }}/32
+{% endfor %}
