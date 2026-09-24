@@ -321,6 +321,16 @@
     # tables — migrations do that, as a different role. An application role
     # that can DROP TABLE turns one SQL injection into the end of the
     # company rather than a bad day.
+    # `schema` is passed per item, not to all three.
+    #
+    # It used to be set for every item, and the schema grant failed with
+    #
+    #   Argument "schema" is not allowed for type "schema".
+    #
+    # which is fair: when granting ON A SCHEMA, the schema name is the object
+    # being granted, so it belongs in objs. Naming it twice is contradictory.
+    # The module documents that `schema` may only be given for table, sequence,
+    # function, procedure, type and default_privs.
     - name: What the application may do
       become_user: postgres
       community.postgresql.postgresql_privs:
@@ -329,11 +339,14 @@
         type: "{{ item.type }}"
         objs: "{{ item.objs }}"
         privs: "{{ item.privs }}"
-        schema: public
+        schema: "{{ item.schema | default(omit) }}"
       loop:
+        # USAGE on the schema itself. Without it the grants below are
+        # unreachable — a role that cannot use the schema cannot see the tables
+        # in it, whatever it has been granted on them.
         - { type: schema, objs: public, privs: "USAGE" }
-        - { type: table, objs: ALL_IN_SCHEMA, privs: "SELECT,INSERT,UPDATE,DELETE" }
-        - { type: sequence, objs: ALL_IN_SCHEMA, privs: "USAGE,SELECT" }
+        - { type: table, objs: ALL_IN_SCHEMA, privs: "SELECT,INSERT,UPDATE,DELETE", schema: public }
+        - { type: sequence, objs: ALL_IN_SCHEMA, privs: "USAGE,SELECT", schema: public }
 
     - name: Same rights on tables created later
       become_user: postgres
