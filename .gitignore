@@ -15,7 +15,20 @@ Secript-Server-*.txt
 .env
 .env.*
 !.env.example
-secrets/
+
+# Contents of any secrets directory, but not the directory itself.
+#
+# This was `secrets/`. Excluding a directory makes Git stop descending into
+# it, so the `!deploy/secrets/*.example.yaml` rule further down never applied
+# and neither did anything else. The result was that deploy/secrets/README.md
+# and production.example.yaml were never committed — while SETUP-GUIDE.md and
+# deploy/PRODUCTION.md both tell the reader to go and read them.
+#
+# `secrets/*` ignores the files instead, which leaves Git willing to look
+# inside, so the negations below work.
+secrets/*
+!secrets/*.example.yaml
+!secrets/README.md
 *.secret
 *credentials*
 *_rsa

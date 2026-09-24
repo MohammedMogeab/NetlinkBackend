@@ -44,6 +44,22 @@
         - code_hmac_key
         - db_password
 
+    # The images are private on GHCR. Without credentials `docker compose pull`
+    # fails with a bare "unauthorized", which reads like a missing image rather
+    # than a missing login — so fail here instead, where the message can say
+    # what to do.
+    - name: Refuse to run without a registry token
+      ansible.builtin.fail:
+        msg: >-
+          ghcr_token is not set, and the images at {{ registry }} are private.
+          `docker compose pull` would fail with "unauthorized".
+
+          Create a GitHub token with the single scope read:packages, at
+          github.com/settings/tokens, and put it in
+          deploy/secrets/production.yaml as ghcr_token. Read-only for packages
+          and nothing else, so a leak costs you the images and nothing more.
+      when: ghcr_token is not defined or ghcr_token | length == 0
+
     # ─── Docker ──────────────────────────────────────────────────────────
 
     - name: Docker apt key
@@ -278,6 +294,22 @@
       changed_when: "'MIGRATIONS_APPLIED=0' not in migrate.stdout"
 
     # ─── Start ───────────────────────────────────────────────────────────
+
+    # The token goes in on stdin, not as an argument.
+    #
+    # `docker login -p <token>` puts the token in the process list, where any
+    # user on the machine can read it with ps while the command runs, and in
+    # root's shell history if anyone runs it by hand. --password-stdin is the
+    # reason this is a shell task rather than a command one.
+    #
+    # no_log stops Ansible echoing the token when the task fails, which is
+    # exactly when it would otherwise print its arguments.
+    - name: Log in to the image registry
+      ansible.builtin.shell:
+        cmd: docker login ghcr.io --username {{ ghcr_user | default('MohammedMogeab') }} --password-stdin
+        stdin: "{{ ghcr_token }}"
+      no_log: true
+      changed_when: true
 
     - name: Pull images
       ansible.builtin.command:
