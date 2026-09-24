@@ -88,23 +88,63 @@ sync)
 	shift
 
 	for arg in "$@"; do
-		if [ "$arg" = "-reload" ] || [ "$arg" = "--reload" ]; then
+		case "$arg" in
+		-reload | --reload)
 			echo "netlink-provision: drop -reload; this script always applies" >&2
 			echo "  the change itself, because the container has no authority to." >&2
 			exit 2
-		fi
+			;;
+		esac
 	done
 
 	# A dry run writes nothing, so there is nothing to apply. Applying anyway
 	# would reload the services against whatever is on disk from last time,
-	# which looks like the dry run having taken effect.
-	dry=no
+	# which looks exactly like the dry run having taken effect.
 	for arg in "$@"; do
-		[ "$arg" = "-dry-run" ] && dry=yes
+		if [ "$arg" = "-dry-run" ]; then
+			tool sync -dry-run
+			exit 0
+		fi
 	done
 
-	tool sync "$@"
-	[ "$dry" = yes ] && exit 0
+	# The container prints; this writes.
+	#
+	# It used to mount /etc/wireguard writable and let the container do it, which
+	# failed because the image is distroless nonroot and those files are root's.
+	# Running the container as root would have fixed the symptom; printing fixes
+	# the design. The container now needs no write access to this machine at all.
+	#
+	# Written to a temporary file and installed, so a failure part-way through
+	# leaves the old config rather than half of a new one. A truncated
+	# wg-netlink.conf is every router offline at once.
+	umask 077
+	tmp=$(mktemp -d /tmp/netlink-sync.XXXXXX)
+	trap 'rm -rf "$tmp"' EXIT
+
+	tool sync -print wg >"$tmp/wg.conf"
+	tool sync -print clients >"$tmp/clients.conf"
+
+	# Refuse to install an empty file. If the tool failed after the redirect had
+	# already truncated the target, installing the result would take every
+	# router offline — and `set -e` cannot see a zero-length success.
+	for f in "$tmp/wg.conf" "$tmp/clients.conf"; do
+		if [ ! -s "$f" ]; then
+			echo "netlink-provision: $(basename "$f") came back empty; nothing installed" >&2
+			exit 1
+		fi
+	done
+
+	# [Interface] must be there, or this is not a tunnel config and installing it
+	# stops WireGuard from starting on the next reboot.
+	if ! grep -q '^\[Interface\]' "$tmp/wg.conf"; then
+		echo "netlink-provision: no [Interface] section; nothing installed" >&2
+		exit 1
+	fi
+
+	install -o root -g root -m 0600 "$tmp/wg.conf" "$WG_CONF"
+	install -o root -g netlink -m 0640 "$tmp/clients.conf" \
+		/opt/netlink/freeradius/clients.conf
+
 	apply
 	;;
 
