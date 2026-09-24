@@ -308,13 +308,16 @@
     # shop on the phone to an operator. Having to remember a path under
     # /opt/netlink at that moment is how people go back to editing config by
     # hand.
-    - name: netlink-provision on PATH
+    - name: The tools on PATH
       ansible.builtin.copy:
-        src: ../scripts/netlink-provision
-        dest: /usr/local/bin/netlink-provision
+        src: ../scripts/{{ item }}
+        dest: /usr/local/bin/{{ item }}
         owner: root
         group: root
         mode: "0755"
+      loop:
+        - netlink-provision
+        - netlink-admin
 
     - name: Compose file
       ansible.builtin.template:
@@ -481,7 +484,7 @@
           "import sys,json;print(json.load(sys.stdin)[0]['Config']['Labels']['org.opencontainers.image.revision'])"
       register: image_revs
       changed_when: false
-      loop: [netlink-api, netlink-aaa, netlink-provision]
+      loop: [netlink-api, netlink-aaa, netlink-provision, netlink-admin]
 
     - name: They must all be the same build
       ansible.builtin.assert:

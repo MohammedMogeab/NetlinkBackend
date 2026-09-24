@@ -39,7 +39,7 @@ jobs:
         # is a tool, not a service. Nothing starts it; it is run on demand with
         # `docker compose run`, which is why the compose file puts it behind a
         # profile.
-        service: [netlink-api, netlink-aaa, netlink-provision]
+        service: [netlink-api, netlink-aaa, netlink-provision, netlink-admin]
 
     steps:
       - uses: actions/checkout@v4

@@ -152,3 +152,21 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "2" }
+
+  # ─── The admin tool, also not a service ────────────────────────────────
+  #
+  # Creates packages and staff accounts, which nothing else can do yet. Orders
+  # cannot be used without both: there is nothing to sell until a package
+  # exists, and no way to settle an order until a staff account does.
+  #
+  # It only ever touches the database, so unlike provision it needs no mounts at
+  # all — not even read-only ones.
+  admin:
+    image: {{ registry }}/netlink-admin:{{ version }}
+    profiles: ["tools"]
+    env_file: config/netlink.env
+    # host networking for the same reason: PostgreSQL listens on 127.0.0.1.
+    network_mode: host
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "2" }

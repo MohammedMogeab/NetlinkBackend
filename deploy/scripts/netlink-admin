@@ -1,0 +1,37 @@
+#!/bin/bash
+# netlink-admin — create packages and staff accounts, from the server.
+#
+#   netlink-admin package add -name-ar "١ غيغا" -name-en "1 GB" \
+#                             -price 150000 -data-gb 1 -days 30
+#   netlink-admin package list
+#   netlink-admin staff add -phone +967771234567 -name "Mohammed" -password ...
+#
+# Runs in a container because that is where the binary ships, and because it
+# needs the database, which listens on 127.0.0.1 and nowhere else.
+#
+# Unlike netlink-provision there is no host-side half: this tool only ever
+# touches the database, so the container needs no mounts and nothing here needs
+# to run afterwards. The wrapper exists for two smaller reasons — /opt/netlink is
+# 0750 netlink:netlink so an operator cannot read the compose file, and Docker
+# needs root because operators are deliberately not in the docker group.
+
+set -euo pipefail
+
+# Re-run as root if we are not already. Operators have NOPASSWD sudo from
+# base.yml, so this asks nothing. `sudo -n` rather than `sudo`, so a missing rule
+# fails at once instead of hanging on a prompt nobody is watching.
+if [ "$(id -u)" -ne 0 ]; then
+	exec sudo -n "$0" "$@"
+fi
+
+COMPOSE=/opt/netlink/docker-compose.yml
+
+if [ ! -f "$COMPOSE" ]; then
+	echo "netlink-admin: $COMPOSE not found; is this the right server?" >&2
+	exit 1
+fi
+
+# --no-TTY so output can be redirected. An id captured into a shell variable
+# picks up a carriage return otherwise, and then every command using it fails
+# with something that looks nothing like the cause.
+exec docker compose -f "$COMPOSE" run --rm --no-TTY admin "$@"
