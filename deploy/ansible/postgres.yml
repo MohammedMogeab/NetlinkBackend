@@ -271,6 +271,27 @@
         state: started
         enabled: true
 
+    # Restart now, before CREATE EXTENSION, not at the end of the play.
+    #
+    # Without this the playbook fails further down with
+    #
+    #   FATAL: extension "timescaledb" must be preloaded
+    #   HINT:  Please preload the timescaledb library via
+    #          shared_preload_libraries
+    #
+    # because shared_preload_libraries is only read at startup. The config
+    # above sets it and *notifies* a restart, and Ansible runs handlers at the
+    # very end of a play — so at the point CREATE EXTENSION runs, PostgreSQL is
+    # still the process that started when apt installed it, without the
+    # library. `Start PostgreSQL` does not help: state=started is a no-op on an
+    # already-running service.
+    #
+    # This is the same class of mistake as the sshd one in base.yml. A notified
+    # handler is not a step in the sequence; it is a note to self for later, and
+    # anything in between that depends on the change will not see it.
+    - name: Load the new configuration before anything needs it
+      ansible.builtin.meta: flush_handlers
+
     # ─── Database and roles ──────────────────────────────────────────────
 
     - name: The database
