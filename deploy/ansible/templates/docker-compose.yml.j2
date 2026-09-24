@@ -120,18 +120,27 @@ services:
   # or, more usually, through /usr/local/bin/netlink-provision, which adds the
   # host-side half that a container cannot do.
   #
-  # ─── What it is allowed to touch, and what it is not ───────────────────
+  # ─── It writes nothing, anywhere ────────────────────────────────────────
   #
   # `sync` has to write two files on the host and then make the running services
-  # read them. The obvious way is to give this container NET_ADMIN so it can run
-  # `wg`, plus the Docker socket so it can restart FreeRADIUS. That is root on
-  # the machine, handed to a container, so that a config file can be reloaded.
+  # read them, which needs `wg` and a FreeRADIUS restart. The obvious way is
+  # NET_ADMIN plus the Docker socket on this container — between them, root on
+  # the machine, so that a config file can be reloaded.
   #
-  # Instead the work is split. This container only writes files, through two
-  # bind mounts. Applying them — `wg syncconf` and restarting FreeRADIUS — is
-  # done by the wrapper script, on the host, where that authority already lives.
+  # The first attempt at avoiding that still mounted /etc/wireguard writable.
+  # It failed immediately, and usefully:
   #
-  # So: no NET_ADMIN, no privileged, no Docker socket.
+  #     open /etc/wireguard/wg-netlink.conf.new: permission denied
+  #
+  # because this image is distroless nonroot and those files belong to root. The
+  # fix was not to run the container as root with a writable mount. It was to
+  # notice the container never needed to write at all: `sync -print wg` and
+  # `sync -print clients` each emit one file on stdout, and
+  # /usr/local/bin/netlink-provision writes them on the host, where that
+  # authority already exists.
+  #
+  # So this container has no write mount, no NET_ADMIN, no privileged, no Docker
+  # socket, and stays nonroot. It reads the database and prints.
   provision:
     image: {{ registry }}/netlink-provision:{{ version }}
     profiles: ["tools"]
@@ -140,12 +149,6 @@ services:
     # listens there and nowhere else, which is also why this tool cannot simply
     # be run from a laptop.
     network_mode: host
-    volumes:
-      # Writable, because sync rewrites the tunnel config from the database.
-      # Narrower than it looks: the directory holds this one file.
-      - /etc/wireguard:/etc/wireguard
-      # clients.conf is written here; FreeRADIUS mounts the same file read-only.
-      - ./freeradius:/opt/netlink/freeradius
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "2" }

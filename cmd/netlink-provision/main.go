@@ -335,6 +335,18 @@ func cmdSync(ctx context.Context, args []string) error {
 	iface := fs.String("interface", "wg-netlink", "tunnel interface name")
 	reload := fs.Bool("reload", false, "apply the new config to the running services")
 	dryRun := fs.Bool("dry-run", false, "print what would be written and change nothing")
+	// -print exists so this can run with no write access to anything.
+	//
+	// On the server the binary runs in a container whose image is distroless
+	// nonroot, and /etc/wireguard is root's. Writing from in there failed with
+	//
+	//     open /etc/wireguard/wg-netlink.conf.new: permission denied
+	//
+	// The easy answer was to run that container as root with the directory
+	// mounted writable. This is better: the container prints one file to stdout
+	// and the host writes it, so the container needs no write mount and no root
+	// at all. It reads the database and speaks; nothing else.
+	print := fs.String("print", "", "print one file to stdout and exit: wg | clients")
 	_ = fs.Parse(args)
 
 	db, err := connect(ctx)
@@ -370,6 +382,23 @@ func cmdSync(ctx context.Context, args []string) error {
 	clientsConf, err := provision.RenderClients(clients)
 	if err != nil {
 		return err
+	}
+
+	// Exactly one file, nothing else on stdout, so the caller can redirect it
+	// straight into place. Counts go to stderr for the same reason.
+	switch *print {
+	case "wg":
+		fmt.Fprintf(os.Stderr, "%d peers\n", len(peers))
+		fmt.Print(wgConf)
+		return nil
+	case "clients":
+		fmt.Fprintf(os.Stderr, "%d clients\n", len(clients))
+		fmt.Print(clientsConf)
+		return nil
+	case "":
+		// fall through to writing files
+	default:
+		return fmt.Errorf("-print takes wg or clients, not %q", *print)
 	}
 
 	if *dryRun {
