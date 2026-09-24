@@ -118,6 +118,11 @@ type Store interface {
 	// CardForTopUp returns the card a top-up should extend.
 	CardForTopUp(ctx context.Context, userID uuid.UUID, cardID *uuid.UUID) (CardRecord, error)
 
+	// OrderForUser returns the order only if it belongs to this user, and the
+	// card it issued if it has been fulfilled. The ownership check is in the
+	// query rather than after it, so there is no version of this that forgets.
+	OrderForUser(ctx context.Context, userID, orderID uuid.UUID) (Order, *uuid.UUID, error)
+
 	// IssueCard writes the card, its entitlement, its balance, the replacement
 	// link and the order's new status — in ONE transaction. Split across
 	// several, a crash in the middle leaves a customer who paid with no card,
@@ -293,4 +298,33 @@ func (s *Service) Fulfil(ctx context.Context, orderID uuid.UUID) (uuid.UUID, err
 		return uuid.Nil, fmt.Errorf("issue card: %w", err)
 	}
 	return cardID, nil
+}
+
+// View is an order plus the card it produced, if it has produced one yet.
+type View struct {
+	Order
+	CardID string
+}
+
+// Get returns one of this user's orders.
+//
+// userID is not decoration. Route-level authentication proves who is calling;
+// it says nothing about whether the thing being read belongs to them. Without
+// this check any signed-in customer could read every order in the system by
+// guessing ids — and an order names a package and a price, which is somebody
+// else's business.
+//
+// An order belonging to somebody else returns ErrNoOrder, the same as one that
+// does not exist. Distinguishing them would confirm which ids are real.
+func (s *Service) Get(ctx context.Context, userID, orderID uuid.UUID) (View, error) {
+	o, cardID, err := s.store.OrderForUser(ctx, userID, orderID)
+	if err != nil {
+		return View{}, err
+	}
+
+	v := View{Order: o}
+	if cardID != nil {
+		v.CardID = cardID.String()
+	}
+	return v, nil
 }

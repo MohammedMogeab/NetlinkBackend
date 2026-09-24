@@ -393,3 +393,44 @@ type mutableCatalog struct{ pkg catalog.Package }
 func (m *mutableCatalog) Get(_ context.Context, _ uuid.UUID, _ bool) (catalog.Package, error) {
 	return m.pkg, nil
 }
+
+func (f *fakeStore) OrderForUser(_ context.Context, userID, orderID uuid.UUID) (
+	orders.Order, *uuid.UUID, error) {
+
+	o, ok := f.orders[orderID]
+	// The ownership check is part of what is being faked: a store that returned
+	// somebody else's order would make TestAnotherCustomerCannotReadMyOrder
+	// pass against a fake that does not enforce it.
+	if !ok || o.UserID != userID {
+		return orders.Order{}, nil, orders.ErrNoOrder
+	}
+	return o, nil, nil
+}
+
+// An order names a package and a price. Route-level authentication proves who is
+// calling and says nothing about whose order this is.
+func TestAnotherCustomerCannotReadMyOrder(t *testing.T) {
+	pkg := onePackage()
+	s, _ := newService(t, pkg)
+	ctx := context.Background()
+
+	mine := uuid.New()
+	o, err := s.Create(ctx, orders.Request{
+		UserID: mine, PackageID: pkg.ID, PaymentMethod: "jaib",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The owner can read it.
+	if _, err := s.Get(ctx, mine, o.ID); err != nil {
+		t.Fatalf("the owner cannot read his own order: %v", err)
+	}
+
+	// A stranger gets the same answer as for an order that does not exist.
+	stranger := uuid.New()
+	_, err = s.Get(ctx, stranger, o.ID)
+	if !errors.Is(err, orders.ErrNoOrder) {
+		t.Fatalf("a stranger read somebody else's order: %v", err)
+	}
+}

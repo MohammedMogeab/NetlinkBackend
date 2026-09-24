@@ -26,6 +26,7 @@ import (
 	"github.com/MohammedMogeab/NetlinkBackend/internal/catalog"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/orders"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
 
@@ -76,6 +77,15 @@ func run() error {
 	// up can also read every code — and the AAA service needs the first
 	// without the second.
 	codeKey, err := keyFromEnv("CODE_VAULT_KEY")
+	if err != nil {
+		return err
+	}
+
+	// And the fourth: the HMAC key, which finds a card and verifies what was
+	// typed. Issuing a card needs it because code_lookup and code_mac have to
+	// be written at the same moment the code is generated. The AAA service uses
+	// this one without CODE_VAULT_KEY; this service needs both.
+	codeHMACKey, err := keyFromEnv("CODE_KEY")
 	if err != nil {
 		return err
 	}
@@ -142,6 +152,20 @@ func run() error {
 	}
 
 	api.NewCardHandler(cards.NewService(pg.Cards(), vault), log).
+		Register(srv.Mux(), issuer)
+
+	// Buying. The hasher is needed as well as the vault: issuing a card means
+	// generating a code, and a code is hashed twice for the login path and
+	// encrypted once so the customer can read it back. Three columns, three
+	// jobs, two keys — see internal/code.
+	hasher, err := code.NewHasher(codeHMACKey)
+	if err != nil {
+		return err
+	}
+
+	ordersStore := store.NewOrdersStore(pg, hasher, vault)
+	api.NewOrderHandler(
+		orders.NewService(ordersStore, catalog.NewService(pg.Catalog())), log).
 		Register(srv.Mux(), issuer)
 
 	return srv.Listen(ctx, env("LISTEN", ":4000"))

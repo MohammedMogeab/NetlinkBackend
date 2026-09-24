@@ -357,3 +357,44 @@ func checkGrant(g orders.Grant) error {
 	}
 	return nil
 }
+
+// OrderForUser reads one order, only if it belongs to this user.
+//
+// The ownership condition is in the WHERE clause rather than checked after the
+// row comes back. Checked afterwards it is a line somebody can delete while
+// refactoring and nothing fails; in the query, deleting it changes the query
+// visibly.
+//
+// The card is found through issued_by_order_id, which IssueCard sets in the same
+// transaction as the card itself, so a fulfilled order always has one.
+func (s *OrdersStore) OrderForUser(ctx context.Context, userID, orderID uuid.UUID) (
+	orders.Order, *uuid.UUID, error) {
+
+	const q = `
+		SELECT o.id, o.user_id, o.status, o.package_id, o.quantity,
+		       o.unit_price_minor, o.total_minor, o.currency,
+		       o.payment_method, o.is_top_up, o.created_at,
+		       c.id
+		FROM orders o
+		LEFT JOIN cards c ON c.issued_by_order_id = o.id
+		WHERE o.id = $1 AND o.user_id = $2`
+
+	var o orders.Order
+	var cardID *uuid.UUID
+
+	err := s.db.QueryRow(ctx, q, orderID, userID).Scan(
+		&o.ID, &o.UserID, &o.Status, &o.PackageID, &o.Quantity,
+		&o.UnitPriceMinor, &o.TotalMinor, &o.Currency,
+		&o.PaymentMethod, &o.IsTopUp, &o.CreatedAt,
+		&cardID)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Also what somebody else's order returns. Telling the caller it exists
+		// but is not theirs confirms which ids are real.
+		return orders.Order{}, nil, orders.ErrNoOrder
+	}
+	if err != nil {
+		return orders.Order{}, nil, fmt.Errorf("read order: %w", err)
+	}
+	return o, cardID, nil
+}
