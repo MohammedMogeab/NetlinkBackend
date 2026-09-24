@@ -104,8 +104,20 @@ func NewEnroller(db *pgxpool.Pool, ipam *IPAM, vault Vault) *Enroller {
 		vault:           vault,
 		RADIUSTimeout:   3 * time.Second,
 		InterimInterval: 5 * time.Minute,
-		HotspotProfile:  "netlink",
 		Realm:           "nl",
+
+		// hsprof1, because that is what RouterOS itself creates.
+		//
+		// This was "netlink", which sounds right and exists on no router
+		// anywhere: `/ip hotspot setup` makes a profile called hsprof1. So every
+		// enrolment would have produced a config whose hotspot section matched
+		// nothing, taken the "no such profile" branch, and left the hotspot
+		// never told to use RADIUS — while the tunnel came up and the router
+		// looked enrolled.
+		//
+		// It is a per-router fact, not a constant: an operator may have renamed
+		// his. Hence the -hotspot-profile flag on enrol.
+		HotspotProfile: "hsprof1",
 	}
 }
 

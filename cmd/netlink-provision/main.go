@@ -91,6 +91,15 @@ Environment:
   WG_PRIVATE_KEY        required for sync
   WG_SERVER_ENDPOINT    required for enrol, e.g. aaa.netlinks.dev:51820
   WG_SERVER_PUBLIC_KEY  required for enrol
+
+  API_DOMAIN            required for enrol — the walled garden
+  CDN_DOMAIN            optional
+  PAYMENT_HOSTS         comma separated, e.g. jaib.com.ye,jawali.com.ye
+
+The walled garden is what a customer may reach before he has paid. Enrol
+refuses without one: a customer with no data would open the app, reach
+nothing, and see no error — and the site would look like a bad location
+rather than a broken router.
 `)
 }
 
@@ -193,6 +202,11 @@ func cmdEnrol(ctx context.Context, args []string) error {
 	version := fs.String("version", "", "RouterOS version, e.g. 7.14.2")
 	board := fs.String("board", "", "board model, e.g. hAP ac2")
 	port := fs.Int("port", 13231, "the router's WireGuard listen port")
+	// The operator's own hotspot profile name. hsprof1 is what
+	// `/ip hotspot setup` creates, so it is right on most routers and wrong
+	// on any where somebody renamed it — and the script cannot guess.
+	hotspot := fs.String("hotspot-profile", "hsprof1",
+		"the router's existing hotspot profile name")
 	_ = fs.Parse(args)
 
 	siteID, err := uuid.Parse(*site)
@@ -231,6 +245,27 @@ func cmdEnrol(ctx context.Context, args []string) error {
 	e.ServerPublicKey = os.Getenv("WG_SERVER_PUBLIC_KEY")
 	e.ServerEndpoint = os.Getenv("WG_SERVER_ENDPOINT")
 	e.ServerTunnelIP = netip.MustParseAddr("10.77.0.1")
+	e.HotspotProfile = *hotspot
+
+	// The walled garden: what a customer may reach before he has paid.
+	//
+	// This was not set at all, so every router enrolled by this tool would have
+	// been given an empty one. A customer with no data opens the app to buy
+	// some and reaches nothing — not an error, nothing — and from the operator's
+	// side the site simply never sells, which looks like a bad location.
+	// RouterConfig.validate now refuses an empty garden rather than shipping
+	// that.
+	//
+	// PAYMENT_HOSTS is a comma-separated list. It belongs in the database
+	// eventually, keyed on which providers are switched on, so that enabling one
+	// updates every router without anybody remembering to. Until orders and
+	// payments exist there is nothing to read, so it comes from configuration.
+	e.Garden = provision.BuildGarden(
+		os.Getenv("API_DOMAIN"),
+		os.Getenv("CDN_DOMAIN"),
+		splitList(os.Getenv("PAYMENT_HOSTS")),
+		nil,
+	)
 
 	got, err := e.Enrol(ctx, provision.Request{
 		OperatorID:      operatorID,
@@ -523,4 +558,19 @@ func reloadServices(iface, wgPath string) error {
 	}
 	fmt.Fprintln(os.Stderr, "freeradius restarted")
 	return nil
+}
+
+// splitList turns "a.example, b.example" into a slice, ignoring blanks so a
+// trailing comma or an unset variable produces no empty host. BuildGarden drops
+// empties too, but an empty host in a walled garden would be a rule matching
+// everything or nothing depending on the router, and neither is worth finding
+// out in a shop.
+func splitList(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

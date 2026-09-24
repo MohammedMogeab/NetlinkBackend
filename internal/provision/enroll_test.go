@@ -42,6 +42,14 @@ func newEnroller(t *testing.T) (*provision.Enroller, *pgxpool.Pool, provision.Va
 	e.ServerEndpoint = "aaa.netlinks.dev:51820"
 	e.ServerTunnelIP = netip.MustParseAddr("10.77.0.1")
 
+	// A garden, because enrolment now refuses without one. These tests had
+	// none, and every router they created would have shipped with an empty
+	// walled garden — the failure the guard was added for. The tests were
+	// wrong in exactly the way the production code was.
+	e.Garden = provision.BuildGarden(
+		"api-staging.netlinks.dev", "",
+		[]string{"jaib.com.ye", "jawali.com.ye"}, nil)
+
 	// The vault comes back too, so a test can build a Syncer that reads with
 	// the same key the Enroller sealed with. Reaching it through the Enroller
 	// would mean an exported accessor that exists only for tests.
@@ -459,5 +467,51 @@ func TestTheRouterAndTheServerGetTheSameSecret(t *testing.T) {
 	}
 	if inRouterPSK == "" || inRouterPSK != onServerPSK {
 		t.Error("the preshared keys differ, so the tunnel would never come up")
+	}
+}
+
+// A router with an empty walled garden is the worst kind of broken: it works.
+//
+// The tunnel comes up, RADIUS answers, the operator sees a live router. But a
+// customer with no data opens the app to buy some and reaches nothing — not an
+// error page, nothing — so the site never sells and looks like a bad location.
+//
+// Garden.Empty() existed with a comment saying exactly this and was called by
+// nothing, while netlink-provision set no garden at all.
+func TestEnrolRefusesAnEmptyWalledGarden(t *testing.T) {
+	e, db, _ := newEnroller(t)
+	ctx := context.Background()
+	op, site := newOperatorAndSite(t, db)
+
+	e.Garden = provision.Garden{} // as the tool actually had it
+
+	_, err := e.Enrol(ctx, request(op, site, uniqueNAS(t)))
+	if err == nil {
+		t.Fatal("enrolled a router whose customers could not reach the app")
+	}
+	if !strings.Contains(err.Error(), "walled garden is empty") {
+		t.Errorf("error does not say what is wrong: %v", err)
+	}
+}
+
+// hsprof1 is what `/ip hotspot setup` creates. The default was "netlink", a
+// profile that exists on no router anywhere, so every generated config would
+// have matched nothing, skipped the hotspot section, and left the router
+// enrolled with a hotspot that never uses RADIUS.
+func TestTheHotspotProfileDefaultsToWhatRouterOSActuallyCreates(t *testing.T) {
+	e, db, _ := newEnroller(t)
+	ctx := context.Background()
+	op, site := newOperatorAndSite(t, db)
+
+	got, err := e.Enrol(ctx, request(op, site, uniqueNAS(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(got.Config, `find name="hsprof1"`) {
+		t.Error("the config does not target hsprof1, so it matches no real router")
+	}
+	if strings.Contains(got.Config, `find name="netlink"`) {
+		t.Error("the config targets a profile called netlink, which no router has")
 	}
 }

@@ -92,6 +92,21 @@ func (c RouterConfig) validate() error {
 		return errors.New("at least one RADIUS server is required")
 	case c.RADIUSSecret == "":
 		return errors.New("RADIUSSecret is required")
+
+	// Garden.Empty() already existed, with a comment saying "A router with an
+	// empty garden must never be marked live: customers there could not buy,
+	// and the failure is completely silent." Nothing called it, so it guarded
+	// nothing — and netlink-provision never set a garden at all, which meant
+	// every router it enrolled would have shipped with one.
+	//
+	// A customer at such a site has no data, opens the app to buy some, and
+	// reaches nothing. Not an error page: nothing. From the operator's side the
+	// site simply never sells, which looks like a bad location rather than a
+	// broken router.
+	case c.Garden.Empty():
+		return errors.New(
+			"walled garden is empty: a customer with no data could not reach " +
+				"the app to buy any, and would see no error at all")
 	}
 
 	if c.RADIUSTimeout < time.Second {
