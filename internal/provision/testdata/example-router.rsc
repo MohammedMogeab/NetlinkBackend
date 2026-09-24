@@ -91,14 +91,27 @@ add service=hotspot address=10.77.0.1 secret="***" \
 #
 # PAP is safe here: the packet travels inside WireGuard and is
 # protected again by the RADIUS shared secret.
+#
+# NetLink configures an existing hotspot; it does not create one.
+# A router with no hotspot yet has no "hsprof1" profile, and an
+# unguarded set would fail there with "no such item" — halfway
+# through, after the tunnel and RADIUS were already written.
+# Saying so is more use than failing.
 /ip hotspot profile
-set [find name="hsprof1"] \
-    use-radius=yes \
-    radius-accounting=yes \
-    radius-interim-update=1m \
-    nas-port-type=wireless-802.11 \
-    login-by=http-pap \
-    split-user-domain=yes
+:if ([:len [find name="hsprof1"]] = 0) do={
+    :log warning "NetLink: no hotspot profile hsprof1 — run /ip hotspot setup first"
+    :put "NetLink: no hotspot profile hsprof1. The tunnel and RADIUS are set up,"
+    :put "NetLink: but nothing will authenticate until a hotspot exists."
+    :put "NetLink: run /ip hotspot setup, then paste this script again."
+} else={
+    set [find name="hsprof1"] \
+        use-radius=yes \
+        radius-accounting=yes \
+        radius-interim-update=1m \
+        nas-port-type=wireless-802.11 \
+        login-by=http-pap \
+        split-user-domain=yes
+}
 
 # So the speed we send in Mikrotik-Rate-Limit is actually applied.
 /ip hotspot user profile
