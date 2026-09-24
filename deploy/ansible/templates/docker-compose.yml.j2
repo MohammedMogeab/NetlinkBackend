@@ -109,3 +109,43 @@ services:
     logging:
       driver: json-file
       options: { max-size: "50m", max-file: "5" }
+
+  # ─── The provisioning tool, not a service ──────────────────────────────
+  #
+  # Behind a profile, so `docker compose up` ignores it entirely. It is run on
+  # demand:
+  #
+  #     docker compose run --rm provision list
+  #
+  # or, more usually, through /usr/local/bin/netlink-provision, which adds the
+  # host-side half that a container cannot do.
+  #
+  # ─── What it is allowed to touch, and what it is not ───────────────────
+  #
+  # `sync` has to write two files on the host and then make the running services
+  # read them. The obvious way is to give this container NET_ADMIN so it can run
+  # `wg`, plus the Docker socket so it can restart FreeRADIUS. That is root on
+  # the machine, handed to a container, so that a config file can be reloaded.
+  #
+  # Instead the work is split. This container only writes files, through two
+  # bind mounts. Applying them — `wg syncconf` and restarting FreeRADIUS — is
+  # done by the wrapper script, on the host, where that authority already lives.
+  #
+  # So: no NET_ADMIN, no privileged, no Docker socket.
+  provision:
+    image: {{ registry }}/netlink-provision:{{ version }}
+    profiles: ["tools"]
+    env_file: config/netlink.env
+    # host networking so it can reach PostgreSQL on 127.0.0.1. The database
+    # listens there and nowhere else, which is also why this tool cannot simply
+    # be run from a laptop.
+    network_mode: host
+    volumes:
+      # Writable, because sync rewrites the tunnel config from the database.
+      # Narrower than it looks: the directory holds this one file.
+      - /etc/wireguard:/etc/wireguard
+      # clients.conf is written here; FreeRADIUS mounts the same file read-only.
+      - ./freeradius:/opt/netlink/freeradius
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "2" }

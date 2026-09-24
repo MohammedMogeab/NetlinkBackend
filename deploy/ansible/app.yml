@@ -136,6 +136,21 @@
         - "{{ app_dir }}/scripts"
         - "{{ app_dir }}/freeradius"
 
+    # Derived, not stored a second time.
+    #
+    # Every router's config names this public key, and it has to be the exact
+    # public half of wg_private_key. Keeping it in the secrets file as well would
+    # mean two values that must agree, and nothing to notice when they stop:
+    # every newly enrolled router would simply fail to connect, while the ones
+    # already in the field kept working.
+    - name: The server's WireGuard public key, from its private key
+      ansible.builtin.shell:
+        cmd: wg pubkey
+        stdin: "{{ wg_private_key }}"
+      register: wg_pub
+      changed_when: false
+      no_log: true
+
     # 0600 and owned by root. Every key in the system is in this file, and
     # it is the reason the services can be trusted at all.
     - name: The environment file
@@ -192,6 +207,15 @@
           # The server's own end of the tunnel, needed when sync rewrites
           # wg-netlink.conf. The same value as the [Interface] PrivateKey.
           WG_PRIVATE_KEY={{ wg_private_key }}
+
+          # What goes into every router's config so it knows who to dial.
+          #
+          # The public key is derived above rather than stored, so it cannot
+          # drift from the private key. The endpoint must be an address the
+          # router can reach from a Yemeni mobile network — a public name or
+          # address, never the tailnet one, which only we can see.
+          WG_SERVER_PUBLIC_KEY={{ wg_pub.stdout | trim }}
+          WG_SERVER_ENDPOINT={{ wg_endpoint }}
 
           SMS_PROVIDER={{ sms_provider | default('') }}
           REGION={{ region | default('sanaa') }}
@@ -265,6 +289,18 @@
         owner: root
         group: netlink
         mode: "0750"
+
+    # On PATH, because this is the command somebody runs while standing in a
+    # shop on the phone to an operator. Having to remember a path under
+    # /opt/netlink at that moment is how people go back to editing config by
+    # hand.
+    - name: netlink-provision on PATH
+      ansible.builtin.copy:
+        src: ../scripts/netlink-provision
+        dest: /usr/local/bin/netlink-provision
+        owner: root
+        group: root
+        mode: "0755"
 
     - name: Compose file
       ansible.builtin.template:
