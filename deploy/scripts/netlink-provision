@@ -1,0 +1,107 @@
+#!/bin/bash
+# netlink-provision — enrol routers, from the server.
+#
+# The tool itself runs in a container, because that is where the binary is
+# shipped and because it needs the database, which listens on 127.0.0.1 and
+# nowhere else. That is also why it cannot be run from a laptop.
+#
+#   netlink-provision list
+#   netlink-provision enrol -site <id> -name "Counter" -nas nl-sanaa-01 \
+#                           -version 7.14.2 > router.rsc
+#   netlink-provision confirm -router <id> -key <the router's public key>
+#   netlink-provision sync
+#   netlink-provision golive -router <id>
+#
+# ─── Why this wrapper exists at all ──────────────────────────────────────
+#
+# `sync` writes two files and then the running services have to read them.
+# Writing is done in the container, through bind mounts. Applying is done here,
+# on the host.
+#
+# The alternative was to give the container NET_ADMIN so it could run `wg`, plus
+# the Docker socket so it could restart FreeRADIUS. Between them those are root
+# on this machine, handed to a container, so that a config file can be reloaded.
+# Splitting the work costs this script and gives the container no privilege at
+# all.
+
+set -euo pipefail
+
+COMPOSE=/opt/netlink/docker-compose.yml
+IFACE=wg-netlink
+WG_CONF="/etc/wireguard/${IFACE}.conf"
+
+if [ ! -f "$COMPOSE" ]; then
+	echo "netlink-provision: $COMPOSE not found; is this the right server?" >&2
+	exit 1
+fi
+
+# --no-TTY so output can be redirected to a file. Without it Docker allocates a
+# terminal and `enrol > router.rsc` gets carriage returns in a RouterOS script.
+tool() {
+	docker compose -f "$COMPOSE" run --rm --no-TTY provision "$@"
+}
+
+# apply makes the running services read what sync just wrote.
+apply() {
+	# syncconf, not `wg-quick down && up`. syncconf applies only the difference,
+	# so peers that did not change keep their handshake — enrolling one router
+	# does not drop every other shop for a few seconds.
+	#
+	# `wg-quick strip` removes the directives that wg-quick understands and `wg`
+	# does not.
+	if ! wg show "$IFACE" >/dev/null 2>&1; then
+		echo "netlink-provision: $IFACE is not up; not touching the tunnel" >&2
+		exit 1
+	fi
+	wg-quick strip "$WG_CONF" | wg syncconf "$IFACE" /dev/stdin
+	echo "tunnel updated; existing peers kept their handshake" >&2
+
+	# FreeRADIUS is restarted rather than reloaded: HUP does not reliably
+	# re-read the client list. RADIUS is built for this — a request that goes
+	# unanswered is retried, the same path as a lost packet.
+	docker compose -f "$COMPOSE" restart freeradius >/dev/null
+	echo "freeradius restarted" >&2
+}
+
+case "${1:-}" in
+sync)
+	shift
+
+	for arg in "$@"; do
+		if [ "$arg" = "-reload" ] || [ "$arg" = "--reload" ]; then
+			echo "netlink-provision: drop -reload; this script always applies" >&2
+			echo "  the change itself, because the container has no authority to." >&2
+			exit 2
+		fi
+	done
+
+	# A dry run writes nothing, so there is nothing to apply. Applying anyway
+	# would reload the services against whatever is on disk from last time,
+	# which looks like the dry run having taken effect.
+	dry=no
+	for arg in "$@"; do
+		[ "$arg" = "-dry-run" ] && dry=yes
+	done
+
+	tool sync "$@"
+	[ "$dry" = yes ] && exit 0
+	apply
+	;;
+
+apply)
+	# Useful on its own after editing something by hand, or to prove the tunnel
+	# matches the file without regenerating it.
+	apply
+	;;
+
+"" | -h | --help | help)
+	tool 2>&1 || true
+	echo ""
+	echo "Run on the server. 'sync' also applies the change to the running"
+	echo "services; 'apply' does only that."
+	;;
+
+*)
+	tool "$@"
+	;;
+esac
