@@ -199,7 +199,6 @@
         mode: "0444"
         content: |
           This is a production server.
-      when: (netlink_env | default('production')) == 'production'
 
           Its presence makes practice-restore.sh refuse to run here. Do not
           delete it to "just try something" — that script empties
@@ -207,6 +206,7 @@
 
           Host: {{ inventory_hostname }}
           Built: {{ ansible_date_time.iso8601 | default('unknown') }}
+      when: (netlink_env | default('production')) == 'production'
 
     # The compose file mounts this directory into FreeRADIUS. Creating it
     # empty and never filling it would start FreeRADIUS with no
