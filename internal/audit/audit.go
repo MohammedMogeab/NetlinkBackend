@@ -1,0 +1,288 @@
+// Package audit records who did what, in a log that cannot be quietly edited.
+//
+// It exists because of one fact about this system: a session is credited to an
+// operator by the router's NAS-Identifier, so enrolling a router against the
+// wrong operator pays the wrong person. Until now nothing wrote to audit_log at
+// all — an enrolment could be done by anyone with a server login and leave no
+// trace of who did it.
+//
+// ─── Why a hash chain ────────────────────────────────────────────────────
+//
+// A log is only evidence if changing it is detectable. Each row carries the
+// hash of the row before it, so removing a row, reordering two, or editing a
+// timestamp breaks the chain from that point on and a check notices.
+//
+// This is not protection against an attacker with the database and time — they
+// can recompute the whole chain. It is protection against the realistic case:
+// somebody with SQL access quietly changing one row to hide a mistake, and
+// against a bug silently dropping entries.
+//
+// ─── Why the hash is computed in PostgreSQL ──────────────────────────────
+//
+// before and after are jsonb, and jsonb normalises what it stores: keys are
+// sorted, whitespace goes, numbers are rewritten. So a hash computed in Go over
+// the JSON we sent would not match a hash recomputed later from what PostgreSQL
+// actually holds, and every verification would fail for a reason that has
+// nothing to do with tampering.
+//
+// This is the same trap that migration 0009 fixed for idempotency, where a
+// stored response had to become text to be replayed verbatim. Here the answer is
+// different: hash the stored representation rather than the sent one, by letting
+// PostgreSQL do the hashing. Verification then uses the identical expression and
+// cannot disagree with itself.
+package audit
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Actor types. A row must say what kind of thing acted, because "no actor id"
+// means two very different things: a system job, or an unauthenticated caller.
+const (
+	ActorStaff    = "staff"
+	ActorOperator = "operator"
+	ActorCustomer = "customer"
+	ActorSystem   = "system"
+)
+
+// Actions, named subject-first so they group when read.
+//
+// Written as constants because a typo in a free-form string is invisible: the
+// row still saves, and the action simply never appears in any report that
+// filters for the correct spelling.
+const (
+	OperatorCreated = "operator.created"
+	OperatorUpdated = "operator.updated"
+	SiteCreated     = "site.created"
+	RouterEnrolled  = "router.enrolled"
+	RouterConfirmed = "router.confirmed"
+	RouterWentLive  = "router.went_live"
+	RouterRemoved   = "router.removed"
+	PackageCreated  = "package.created"
+	PackageRetired  = "package.retired"
+	OrderSettled    = "order.settled"
+	CardDisabled    = "card.disabled"
+	StaffCreated    = "staff.created"
+	ConfigSynced    = "config.synced"
+)
+
+var ErrNoAction = errors.New("an audit entry needs an action")
+
+// Entry is one thing that happened.
+type Entry struct {
+	// ActorID is who did it. nil for a system job, which is why ActorType is
+	// separate and required.
+	ActorID   *uuid.UUID
+	ActorType string
+
+	Action string
+
+	TargetType string
+	TargetID   *uuid.UUID
+
+	// Before and After are the state either side of the change. Both optional:
+	// a creation has no before, a deletion has no after.
+	//
+	// Never put a secret in here. This table is read by reports, exported for
+	// disputes, and is the one place people look without thinking about what it
+	// might contain.
+	Before any
+	After  any
+
+	// Reason is free text, for actions a human chose to take. "Operator asked
+	// for the router to be moved" is worth more in six months than knowing only
+	// that it was moved.
+	Reason string
+}
+
+// Querier is whatever can run the statement — a pool or a transaction.
+//
+// An audit row belongs in the SAME transaction as the thing it records.
+// Separately, a crash between them leaves either an action nobody can account
+// for or a record of something that did not happen, and there is no way to tell
+// afterwards which.
+//
+// Only Exec, because that is all this needs. A wider interface would have to be
+// satisfied by every caller for no reason.
+type Querier interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// Log appends one entry.
+//
+// It takes an advisory lock first. A chain has to be linear: two appends running
+// at once would both read the same previous hash and produce two rows claiming
+// the same predecessor, which is a fork, and a fork is indistinguishable from
+// tampering when somebody later tries to verify it.
+//
+// Serialising is affordable here. These are administrative actions — a few a
+// day, not a few a second — and correctness of the chain is worth more than
+// concurrency we do not need.
+func Log(ctx context.Context, q Querier, e Entry) error {
+	if e.Action == "" {
+		return ErrNoAction
+	}
+	if e.ActorType == "" {
+		// Refused rather than defaulted. A row with no actor type cannot be
+		// read later: nobody can tell whether it was a person or a job.
+		return errors.New("an audit entry needs an actor type")
+	}
+
+	before, err := toJSON(e.Before)
+	if err != nil {
+		return fmt.Errorf("audit before: %w", err)
+	}
+	after, err := toJSON(e.After)
+	if err != nil {
+		return fmt.Errorf("audit after: %w", err)
+	}
+
+	// 4_2_1_7 is arbitrary and constant: one lock for the whole chain.
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(4214217)`); err != nil {
+		return fmt.Errorf("audit lock: %w", err)
+	}
+
+	// The hash covers everything that matters, including the timestamp, so a
+	// row cannot be back-dated without breaking the chain. jsonb_build_object
+	// then ::text gives a canonical, unambiguous encoding — sorted keys and no
+	// field-separator to forge, which a concatenation of values would have.
+	const q1 = `
+		WITH prev AS (
+		    SELECT hash FROM audit_log ORDER BY at DESC, id DESC LIMIT 1
+		)
+		INSERT INTO audit_log
+		    (id, actor_id, actor_type, action, target_type, target_id,
+		     before, after, reason, at, prev_hash, hash)
+		SELECT
+		    $1::uuid, $2::uuid, $3, $4, $5, $6::uuid,
+		    $7::jsonb, $8::jsonb, NULLIF($9, ''), now(),
+		    prev.hash,
+		    sha256(
+		        COALESCE(prev.hash, ''::bytea) ||
+		        convert_to(jsonb_build_object(
+		            'actor_id',    $2::uuid::text,
+		            'actor_type',  $3::text,
+		            'action',      $4::text,
+		            'target_type', $5::text,
+		            'target_id',   $6::uuid::text,
+		            'before',      $7::jsonb,
+		            'after',       $8::jsonb,
+		            'reason',      NULLIF($9, ''),
+		            'at',          now()
+		        )::text, 'UTF8')
+		    )
+		FROM (SELECT 1) AS anchor
+		LEFT JOIN prev ON true`
+
+	if _, err := q.Exec(ctx, q1,
+		uuid.New(), e.ActorID, e.ActorType, e.Action,
+		nullIfEmpty(e.TargetType), e.TargetID,
+		before, after, e.Reason); err != nil {
+		return fmt.Errorf("write audit entry: %w", err)
+	}
+	return nil
+}
+
+// toJSON turns a value into jsonb, or NULL for nothing.
+//
+// Returns nil rather than "null" for an absent value: jsonb NULL and the JSON
+// value null are different, and a report asking "which rows have a before" must
+// not match creations.
+func toJSON(v any) ([]byte, error) {
+	if v == nil {
+		return nil, nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func nullIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// ─── Verifying the chain ─────────────────────────────────────────────────
+
+// Break describes the first row whose hash does not follow from the one before.
+type Break struct {
+	ID       uuid.UUID
+	Action   string
+	Position int64
+	Reason   string
+}
+
+// Verify walks the whole chain and reports the first row that does not follow.
+//
+// Recomputed with the identical expression used to write it, so a mismatch means
+// the stored data changed — not that two pieces of code disagree about how to
+// hash. That is the reason the hash is computed in SQL at all.
+//
+// A nightly job should call this. An audit log nobody verifies is a log that
+// only looks like evidence: the chain would be broken for months and the first
+// anyone knew of it would be the day somebody needed it.
+func Verify(ctx context.Context, db *pgxpool.Pool) (*Break, error) {
+	// LAG gives each row the hash of its predecessor in chain order. Two things
+	// are then checked per row: that prev_hash is really what the row before
+	// holds, and that hash follows from prev_hash plus this row's own contents.
+	const q = `
+		WITH chained AS (
+		    SELECT id, action, at,
+		           row_number() OVER (ORDER BY at, id) AS pos,
+		           actor_id, actor_type, target_type, target_id,
+		           before, after, reason, prev_hash, hash,
+		           LAG(hash) OVER (ORDER BY at, id) AS expected_prev
+		    FROM audit_log
+		)
+		SELECT id, action, pos,
+		       CASE
+		           WHEN COALESCE(prev_hash, ''::bytea) <> COALESCE(expected_prev, ''::bytea)
+		               THEN 'prev_hash does not match the row before it'
+		           ELSE 'hash does not match this row''s contents'
+		       END
+		FROM chained
+		WHERE COALESCE(prev_hash, ''::bytea) <> COALESCE(expected_prev, ''::bytea)
+		   OR hash <> sha256(
+		          COALESCE(prev_hash, ''::bytea) ||
+		          convert_to(jsonb_build_object(
+		              'actor_id',    actor_id::text,
+		              'actor_type',  actor_type::text,
+		              'action',      action::text,
+		              'target_type', target_type::text,
+		              'target_id',   target_id::text,
+		              'before',      before,
+		              'after',       after,
+		              'reason',      reason,
+		              'at',          at
+		          )::text, 'UTF8')
+		      )
+		ORDER BY pos
+		LIMIT 1`
+
+	var b Break
+	err := db.QueryRow(ctx, q).Scan(&b.ID, &b.Action, &b.Position, &b.Reason)
+
+	// errors.Is, not a string comparison. Matching on "no rows in result set"
+	// would keep compiling and silently stop matching if pgx ever reworded it —
+	// and then a broken chain would be reported as a database error, or worse, an
+	// intact one as broken.
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil // nothing failed the check; the chain is intact
+	}
+	if err != nil {
+		return nil, fmt.Errorf("verify audit chain: %w", err)
+	}
+	return &b, nil
+}
