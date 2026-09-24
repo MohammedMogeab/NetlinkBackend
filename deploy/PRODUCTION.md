@@ -10,11 +10,70 @@ irreversible if done in the wrong order.
 | | |
 |---|---|
 | A Hetzner server | CCX23 or larger. **Dedicated** CPU — PostgreSQL is on this machine and databases behave badly on shared CPU. |
-| Ubuntu 24.04 LTS | |
+| Ubuntu 24.04 or 26.04 LTS | Both verified. 26.04 is `resolute`; PGDG and Timescale both publish for it. |
 | A Storage Box | BX11, about €4/month. Backups must not live on the disk they protect. |
 | DNS | `api.netlinks.dev` pointing at the server |
 | Tailscale | working on **your** machine first |
 | The six keys | `deploy/secrets/README.md` |
+
+---
+
+## Found on staging: the tunnel MTU, and why it does not look like MTU
+
+Hit on the first real deployment, from Windows/WSL over a Yemeni
+connection. It will happen again on production from the same laptop.
+
+**Symptom.** `base.yml` succeeded. Then SSH to the server's Tailscale
+address hung and died with `Connection closed by 100.x.y.z port 22`, while
+the same key on the same account over the **public** address worked fine.
+The server's own log said:
+
+```
+sshd[5775]: Timeout before authentication for connection
+            from 100.91.217.36 to 100.111.51.51
+```
+
+**Why it misleads.** The TCP connection succeeds, so the network looks up.
+`ping` succeeds, so the tunnel looks up. `tailscale ping` returns a pong,
+so Tailscale looks up. Every small-packet test passes. Only the SSH key
+exchange, which needs full-size packets, fails — and it fails as a
+*timeout*, which reads like a firewall or a hung service.
+
+**The measurement that settled it.** Not one ping, twenty:
+
+| | Loss |
+|---|---|
+| 100-byte packets through the tunnel | 5% (background) |
+| 1200-byte packets through the tunnel | **100%** |
+| 100-byte packets direct, no tunnel | 0% |
+
+Single pings had been giving patchy answers — 1140 failing while 1160
+passed — because 5% background loss makes a one-packet test meaningless.
+A clean MTU limit is a cliff, not a patch, so the patchiness was the clue
+that the *method* was wrong, not the theory.
+
+**Cause.** Tailscale sets `tailscale0` to MTU 1280, assuming the path can
+also carry ~60 bytes of WireGuard/UDP/IP on top. This path cannot. Inner
+packets of 1208 bytes arrived; 1228 never did.
+
+**Fix**, on the machine running Ansible, not the server:
+
+```bash
+sudo mkdir -p /etc/systemd/system/tailscaled.service.d
+sudo tee /etc/systemd/system/tailscaled.service.d/mtu.conf <<'EOF'
+[Service]
+Environment=TS_DEBUG_MTU=1200
+EOF
+sudo systemctl daemon-reload && sudo systemctl restart tailscaled
+```
+
+Lowering it on the client alone is enough for TCP: at MTU 1200 the client
+advertises MSS 1160 and the server honours it in both directions. Setting
+it by hand with `ip link set` works but is lost on the next restart, which
+would break Ansible again later for no visible reason.
+
+**If SSH over a tunnel ever times out after authentication starts, measure
+loss at two packet sizes before anything else.**
 
 ---
 
