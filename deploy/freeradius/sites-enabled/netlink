@@ -34,12 +34,21 @@ authorize {
 	}
 
 	#  Ask netlink-aaa. It answers accept or reject, with the limits.
+	#
+	#  There is no `if (...) { reject }` after this, and there was. It said
+	#  `if (rejected)`, which is not a FreeRADIUS return code — the codes are
+	#  ok, fail, reject, noop, notfound, updated, userlock, invalid, handled,
+	#  disallow — so the whole file failed to parse:
+	#
+	#      sites-enabled/netlink[40]: Parse error in condition
+	#      (rejected) { ^ Expected a module return code
+	#
+	#  Correcting it to `if (reject)` would parse and still be wrong, because
+	#  it can never run. A module returning reject in authorize ends the
+	#  section there and then; nothing after it is reached. rlm_rest maps the
+	#  401 from netlink-aaa to reject, so the rejection already happens on the
+	#  line above.
 	netlink
-
-	#  A 401 from netlink-aaa becomes reject here.
-	if (rejected) {
-		reject
-	}
 }
 
 authenticate {
@@ -92,12 +101,26 @@ session {
 
 post-auth {
 	Post-Auth-Type REJECT {
-		#  Slow a rejection down slightly. It makes guessing codes
-		#  expensive without a real customer noticing.
+		#  Deliberately empty.
 		#
-		#  The hard limits are in netlink-aaa: per code, per router, and
-		#  a global alarm.
-		response_delay = 1
+		#  This held `response_delay = 1`, to slow code guessing down. That
+		#  is not valid here and stopped the server from starting:
+		#
+		#      sites-enabled/netlink[109]: Unknown module rcode
+		#                                 'response_delay'.
+		#
+		#  A Post-Auth-Type section takes modules to run, not settings. The
+		#  equivalent setting in FreeRADIUS 3 is `reject_delay`, and it is
+		#  top-level in radiusd.conf — which we do not override, because
+		#  maintaining a copy of the stock radiusd.conf to add one line is a
+		#  worse trade than not having the line.
+		#
+		#  Nothing important is lost. A blanket one-second delay applies
+		#  equally to a customer who mistyped and to a script working
+		#  through the keyspace. The limits that actually matter are in
+		#  netlink-aaa — per code, per router, and a global alarm — where
+		#  they can tell those two apart. If a delay is wanted, it belongs
+		#  on netlink-aaa's 401 path for the same reason.
 	}
 }
 

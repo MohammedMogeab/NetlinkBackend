@@ -1,0 +1,29 @@
+# EAP, deliberately not configured.
+#
+# This file exists only to replace the image's stock mods-enabled/eap, which
+# is mounted over rather than deleted — a read-only bind mount can substitute a
+# file but not remove one.
+#
+# Why it has to go. FreeRADIUS instantiates every module in mods-enabled at
+# startup, and the stock eap module refuses to instantiate unless some virtual
+# server has an `Auth-Type EAP` section:
+#
+#     mods-enabled/eap[14]: Failed to find 'Auth-Type EAP' section.
+#                           Cannot authenticate users.
+#     mods-enabled/eap[14]: Instantiation failed for module "eap"
+#
+# That section lives in the stock `default` site, and sites-enabled is replaced
+# with ours alone. Our site's authenticate block has Auth-Type PAP and nothing
+# else, on purpose.
+#
+# Keeping the stock `default` site instead is not an option: its listen blocks
+# take port 1812 on every address, and ours takes 1812 on 10.77.0.1, so both
+# cannot bind.
+#
+# NetLink does not use EAP at all. EAP is for 802.1X and WPA-Enterprise. Our
+# customers type a code into a hotspot login page, which is PAP over HTTP
+# inside the WireGuard tunnel. There is nothing for EAP to do, so an EAP module
+# that cannot start is not a loss.
+#
+# Defining no module here is the point. Nothing references eap once the stock
+# default site is gone, so an empty definition is enough.
