@@ -72,8 +72,18 @@ func NewIPAM(db *pgxpool.Pool, pool netip.Prefix, self netip.Addr) (*IPAM, error
 //
 // Safe to call twice: a router that already has an address keeps it, so a
 // retry after a dropped connection does not consume a second address.
+//
+// publicKey may be empty, and normally is. The router generates its own
+// WireGuard private key and never sends it, so we do not learn the public half
+// until the operator has run the config we hand them. The row exists in between
+// with the address reserved and the key still unknown; passing "" stores NULL
+// rather than an empty string, so "not yet reported" is distinguishable from
+// "reported as nothing".
+//
+// presharedKey arrives already encrypted. This package does not hold the vault
+// key: it is given ciphertext, so a bug here cannot log a usable secret.
 func (a *IPAM) Assign(ctx context.Context, routerID uuid.UUID,
-	publicKey, presharedKeyRef string) (netip.Addr, error) {
+	publicKey string, presharedKeyEncrypted []byte) (netip.Addr, error) {
 
 	// Already enrolled? Give back the same address.
 	if addr, err := a.AddressOf(ctx, routerID); err == nil {
@@ -121,12 +131,16 @@ func (a *IPAM) Assign(ctx context.Context, routerID uuid.UUID,
 		return netip.Addr{}, err
 	}
 
+	// NULLIF, so an unknown public key is NULL and not "". The column has a
+	// UNIQUE constraint: with empty strings, the second router to enrol would
+	// collide with the first and the error would be about a duplicate key
+	// rather than about the key being unknown.
 	const q = `
 		INSERT INTO wg_peers
-			(router_id, public_key, preshared_key_ref, allowed_ip)
-		VALUES ($1, $2, $3, $4::cidr)`
+			(router_id, public_key, preshared_key_encrypted, allowed_ip)
+		VALUES ($1, NULLIF($2, ''), $3, $4::cidr)`
 
-	if _, err := tx.Exec(ctx, q, routerID, publicKey, presharedKeyRef,
+	if _, err := tx.Exec(ctx, q, routerID, publicKey, presharedKeyEncrypted,
 		addr.String()+"/32"); err != nil {
 
 		// The unique index stays as a second line of defence. If this ever
