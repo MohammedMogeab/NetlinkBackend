@@ -140,7 +140,23 @@
         mode: "0640"
         content: |
           # Managed by Ansible. Edits here are overwritten.
-          ENV=production
+
+          # From the inventory, not hardcoded.
+          #
+          # This said ENV=production always. netlink-api refuses to start when
+          # ENV is production and SMS_PROVIDER is empty — deliberately, because
+          # the alternative is OTP codes sitting in the log where anyone with
+          # log access can read them and sign in as any customer.
+          #
+          # No SMS provider is chosen yet, so on staging that guard would have
+          # stopped the container the moment it started, and the failure would
+          # have surfaced as `Wait for the API to answer` timing out after 60
+          # seconds — which looks like a broken build, not a deliberate refusal.
+          #
+          # The default is production, not staging: forgetting to set this
+          # should fail closed, refusing to start, rather than quietly printing
+          # OTP codes to a real server's log.
+          ENV={{ netlink_env | default('production') }}
 
           # 127.0.0.1, because the services use host networking.
           #
@@ -172,6 +188,10 @@
     # The tripwire practice-restore.sh looks for. Without it, the only thing
     # standing between a pasted command and the live database is a comment in
     # a document.
+    #
+    # Only on production. Writing it on staging would train everyone to ignore
+    # the warning, which is the same as not having it — and worse, because a
+    # tripwire people step over teaches them that stepping over it is safe.
     - name: Mark this server as production
       ansible.builtin.copy:
         dest: "{{ app_dir }}/PRODUCTION"
@@ -179,6 +199,7 @@
         mode: "0444"
         content: |
           This is a production server.
+      when: (netlink_env | default('production')) == 'production'
 
           Its presence makes practice-restore.sh refuse to run here. Do not
           delete it to "just try something" — that script empties
