@@ -64,7 +64,17 @@ services:
       options: { max-size: "50m", max-file: "5" }
 
   freeradius:
-    image: freeradius/freeradius-server:3.2-alpine
+    # 3.2.10-alpine, an exact patch that exists.
+    #
+    # This was 3.2-alpine, which I assumed by analogy with images that publish
+    # a floating minor tag. freeradius/freeradius-server does not: it ships
+    # 3.2.0-alpine through 3.2.10-alpine and no 3.2-alpine, so the pull failed
+    # with "not found" — after the private-registry login had already succeeded,
+    # which made it look like an authentication problem on the other two images.
+    #
+    # Pinned to the patch for the same reason as the Go toolchain: the thing
+    # that was tested is the thing that runs. Bumping it is a visible commit.
+    image: freeradius/freeradius-server:3.2.10-alpine
     restart: unless-stopped
     depends_on:
       - aaa
