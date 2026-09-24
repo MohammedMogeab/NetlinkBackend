@@ -484,3 +484,58 @@ func TestCardForTopUpSaysWhenThereIsNothing(t *testing.T) {
 		t.Errorf("got %v, want ErrNothingToTopUp", err)
 	}
 }
+
+// The ownership check that matters is the one in the SQL. The API tests use a
+// stub store, so they prove the service passes the user id down; only this
+// proves the query refuses somebody else's order.
+func TestTheQueryItselfRefusesAnotherUsersOrder(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+	ctx := context.Background()
+
+	owner := newUser(t, f)
+	stranger := newUser(t, f)
+
+	o := paidOrder(t, f, s, owner, false)
+
+	if _, _, err := s.OrderForUser(ctx, owner, o.ID); err != nil {
+		t.Fatalf("the owner cannot read his own order: %v", err)
+	}
+
+	_, _, err := s.OrderForUser(ctx, stranger, o.ID)
+	if !errors.Is(err, orders.ErrNoOrder) {
+		t.Fatalf("the query returned somebody else's order: %v", err)
+	}
+}
+
+// Once fulfilled, the order must carry the card it produced, or the app has no
+// way to get from "I paid" to "here is my code".
+func TestAFulfilledOrderPointsAtItsCard(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+	ctx := context.Background()
+	user := newUser(t, f)
+
+	o := paidOrder(t, f, s, user, false)
+
+	_, cardID, err := s.OrderForUser(ctx, user, o.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cardID != nil {
+		t.Errorf("an unfulfilled order already names a card: %v", cardID)
+	}
+
+	issued, err := s.IssueCard(ctx, issueFor(o, f.pkg))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, cardID, err = s.OrderForUser(ctx, user, o.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cardID == nil || *cardID != issued {
+		t.Errorf("order names card %v, want %v", cardID, issued)
+	}
+}
