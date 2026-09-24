@@ -142,7 +142,19 @@
           # Managed by Ansible. Edits here are overwritten.
           ENV=production
 
-          DATABASE_URL=postgres://netlink:{{ db_password }}@172.17.0.1:5432/netlink?sslmode=disable
+          # 127.0.0.1, because the services use host networking.
+          #
+          # This was 172.17.0.1 — the Docker bridge gateway, which is how a
+          # bridged container reaches the host. PostgreSQL listens on 127.0.0.1
+          # only and pg_hba.conf allows 127.0.0.1/32 only, so there was nothing
+          # at that address to connect to. The containers would have started
+          # and then failed every request.
+          #
+          # Keeping 172.17.0.1 would have meant widening listen_addresses and
+          # pg_hba to the bridge subnet — putting the database on a network that
+          # every container on this host can reach, to solve a problem caused by
+          # having two networking models. Localhost is the smaller surface.
+          DATABASE_URL=postgres://netlink:{{ db_password }}@127.0.0.1:5432/netlink?sslmode=disable
 
           TOKEN_KEY={{ token_key }}
           OTP_KEY={{ otp_key }}

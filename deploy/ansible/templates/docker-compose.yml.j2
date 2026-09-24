@@ -2,19 +2,44 @@
 #
 # PostgreSQL and WireGuard are NOT here — they run on the host. See
 # postgres.yml and base.yml for why.
+#
+# ─── Every service uses host networking ──────────────────────────────────
+#
+# This started as bridge networking for api and aaa, with only freeradius on
+# the host. That could not work, and in two separate places:
+#
+#   api/aaa -> postgres    DATABASE_URL pointed at 172.17.0.1, the bridge
+#                          gateway. PostgreSQL listens on 127.0.0.1 only and
+#                          pg_hba allows 127.0.0.1/32 only, so there was
+#                          nothing at that address to connect to.
+#
+#   freeradius -> aaa      freeradius is host-networked, so its 127.0.0.1 is
+#                          the host's. aaa was bridged and only `expose`d
+#                          8090, which publishes nothing to the host. The
+#                          comment claimed freeradius reached it "over the
+#                          container network" — a network freeradius is not on.
+#
+# freeradius has to be on the host: RADIUS picks the shared secret per client
+# by source address, and behind Docker's NAT every router would appear to come
+# from the bridge. That is not negotiable, so the other two join it. Now every
+# hop is localhost and there is one networking model instead of two.
+#
+# This is also stricter than before, not looser. With host networking nothing
+# is published at all, so the old hazard in the comment below — Docker writing
+# its own iptables rules above ufw's, so a published port bypasses the
+# firewall — cannot happen. What keeps these private is the bind address.
 
 services:
   api:
     image: {{ registry }}/netlink-api:{{ version }}
     restart: unless-stopped
     env_file: config/netlink.env
+    network_mode: host
     environment:
-      LISTEN: 0.0.0.0:4000
-    # Bound to localhost. nginx is the only thing that reaches it, and a
-    # port published on 0.0.0.0 would bypass the firewall — Docker writes
-    # its own iptables rules above ufw's.
-    ports:
-      - "127.0.0.1:4000:4000"
+      # 127.0.0.1, not 0.0.0.0. On host networking these are the same network
+      # stack as the server, so 0.0.0.0 would put the API straight onto the
+      # public interface with no nginx and no TLS in front of it.
+      LISTEN: 127.0.0.1:4000
     healthcheck:
       test: ["CMD", "/app", "-health"]
       interval: 30s
@@ -29,12 +54,11 @@ services:
     image: {{ registry }}/netlink-aaa:{{ version }}
     restart: unless-stopped
     env_file: config/netlink.env
+    network_mode: host
     environment:
-      LISTEN: 0.0.0.0:8090
-    # FreeRADIUS reaches this over the container network only. It is never
-    # published to the host, so nothing outside Docker can call it.
-    expose:
-      - "8090"
+      # Only freeradius calls this, from the same host. Never reachable from
+      # off the machine.
+      LISTEN: 127.0.0.1:8090
     logging:
       driver: json-file
       options: { max-size: "50m", max-file: "5" }
