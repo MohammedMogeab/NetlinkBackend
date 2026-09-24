@@ -1,0 +1,486 @@
+package store_test
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"io"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/domain"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/orders"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
+)
+
+// These need a real PostgreSQL, because what is being tested is a transaction.
+// IssueCard writes six things and any subset of them landing is a bug that
+// either costs money or gives internet away. A fake store cannot fail halfway.
+
+func ordersStore(t *testing.T, f *fixture) *store.OrdersStore {
+	t.Helper()
+
+	var hk, vk [32]byte
+	if _, err := io.ReadFull(rand.Reader, hk[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(rand.Reader, vk[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	hasher, err := code.NewHasher(hk[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := code.NewVault(vk[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store.NewOrdersStore(f.pg, hasher, vault)
+}
+
+// newUser makes a customer. The phone has to be a distinct valid E.164 number:
+// users_phone_e164 checks the shape and the column is UNIQUE, so tests sharing
+// one database would collide on a fixed value.
+func newUser(t *testing.T, f *fixture) uuid.UUID {
+	t.Helper()
+	u := id()
+
+	// Seven digits of the uuid, so it is unique and still passes the E.164
+	// pattern (a leading non-zero digit and 8 to 15 digits in total).
+	digits := ""
+	for _, r := range u.String() {
+		if r >= '1' && r <= '9' {
+			digits += string(r)
+		}
+		if len(digits) == 8 {
+			break
+		}
+	}
+
+	exec(t, f.pool, `INSERT INTO users
+	                 (id, phone_e164, phone_hash, full_name, role, status, password_hash)
+	                 VALUES ($1, $2, $3, 'Test Customer', 'customer', 'active', 'x')`,
+		u, "+967"+digits, []byte("hash-"+u.String()[:8]))
+	return u
+}
+
+func paidOrder(t *testing.T, f *fixture, s *store.OrdersStore,
+	user uuid.UUID, topUp bool) orders.Order {
+	t.Helper()
+	ctx := context.Background()
+
+	o := orders.Order{
+		ID: id(), UserID: user, Status: "pending", Quantity: 1,
+		PackageID: f.pkg, UnitPriceMinor: 150000, TotalMinor: 150000,
+		Currency: "YER", PaymentMethod: "jaib", IsTopUp: topUp,
+		CreatedAt: time.Now(),
+	}
+	if err := s.CreateOrder(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordPayment(ctx, o.ID, "jaib", "ref-"+o.ID.String()[:8], 150000); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOrderStatus(ctx, o.ID, "paid"); err != nil {
+		t.Fatal(err)
+	}
+	o.Status = "paid"
+	return o
+}
+
+func oneGB() *int64 { v := int64(1) << 30; return &v }
+
+func issueFor(o orders.Order, pkgID uuid.UUID) orders.Issue {
+	return orders.Issue{
+		OrderID:   o.ID,
+		UserID:    o.UserID,
+		PackageID: pkgID,
+		Grant: orders.Grant{
+			DataBytes:       oneGB(),
+			ValiditySeconds: 30 * 86400,
+			UploadBps:       2_000_000,
+			DownloadBps:     4_000_000,
+		},
+		Realm:  "nl",
+		Status: domain.CardUnused,
+		Now:    time.Now(),
+	}
+}
+
+// All six writes, or none. This checks the five that are easy to forget.
+func TestIssueCardWritesEverythingAtOnce(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+	ctx := context.Background()
+	user := newUser(t, f)
+
+	o := paidOrder(t, f, s, user, false)
+	cardID, err := s.IssueCard(ctx, issueFor(o, f.pkg))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		status    string
+		owner     uuid.UUID
+		orderRef  uuid.UUID
+		activated *time.Time
+		expires   *time.Time
+		hasMac    bool
+		hasLookup bool
+		hasSealed bool
+	)
+	err = f.pool.QueryRow(ctx, `
+		SELECT status, owner_user_id, issued_by_order_id, activated_at, expires_at,
+		       code_mac IS NOT NULL, code_lookup IS NOT NULL, code_encrypted IS NOT NULL
+		FROM cards WHERE id = $1`, cardID).
+		Scan(&status, &owner, &orderRef, &activated, &expires,
+			&hasMac, &hasLookup, &hasSealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if status != "unused" {
+		t.Errorf("card status %q, want unused", status)
+	}
+	if owner != user {
+		t.Error("the card belongs to the wrong user")
+	}
+	if orderRef != o.ID {
+		t.Error("the card does not point back at the order that paid for it")
+	}
+	if activated != nil || expires != nil {
+		t.Errorf("an unused card has dates: activated=%v expires=%v", activated, expires)
+	}
+	if !hasMac || !hasLookup || !hasSealed {
+		t.Errorf("code columns missing: mac=%v lookup=%v sealed=%v",
+			hasMac, hasLookup, hasSealed)
+	}
+
+	// The entitlement: the truth, append only.
+	var entitlements int
+	var grantedData *int64
+	if err := f.pool.QueryRow(ctx,
+		`SELECT count(*), max(data_bytes) FROM card_entitlements WHERE card_id = $1`,
+		cardID).Scan(&entitlements, &grantedData); err != nil {
+		t.Fatal(err)
+	}
+	if entitlements != 1 {
+		t.Errorf("%d entitlement rows, want 1", entitlements)
+	}
+	if grantedData == nil || *grantedData != int64(1)<<30 {
+		t.Errorf("granted %v, want 1 GB", grantedData)
+	}
+
+	// The balance: the same, added up, which the login path reads.
+	var entitled *int64
+	var used int64
+	if err := f.pool.QueryRow(ctx,
+		`SELECT data_entitled, data_used FROM card_balances WHERE card_id = $1`,
+		cardID).Scan(&entitled, &used); err != nil {
+		t.Fatal(err)
+	}
+	if entitled == nil || *entitled != int64(1)<<30 {
+		t.Errorf("balance entitled %v, want 1 GB", entitled)
+	}
+	if used != 0 {
+		t.Errorf("a new card has already used %d bytes", used)
+	}
+
+	// And the order, in the same transaction.
+	var orderStatus string
+	if err := f.pool.QueryRow(ctx,
+		`SELECT status FROM orders WHERE id = $1`, o.ID).Scan(&orderStatus); err != nil {
+		t.Fatal(err)
+	}
+	if orderStatus != "fulfilled" {
+		t.Errorf("order status %q, want fulfilled", orderStatus)
+	}
+}
+
+// The important one. If the order is not 'paid' the whole transaction must roll
+// back: no card, no entitlement, no balance. Anything else is free internet.
+func TestNothingIsWrittenIfTheOrderWasNotPaid(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+	ctx := context.Background()
+	user := newUser(t, f)
+
+	o := paidOrder(t, f, s, user, false)
+	if err := s.SetOrderStatus(ctx, o.ID, "pending"); err != nil { // not paid
+		t.Fatal(err)
+	}
+
+	before := countRows(t, f)
+
+	if _, err := s.IssueCard(ctx, issueFor(o, f.pkg)); err == nil {
+		t.Fatal("issued a card for an order that was not paid")
+	}
+
+	after := countRows(t, f)
+	if before != after {
+		t.Errorf("the transaction did not roll back: %+v then %+v", before, after)
+	}
+}
+
+type counts struct{ cards, entitlements, balances int }
+
+func countRows(t *testing.T, f *fixture) counts {
+	t.Helper()
+	var c counts
+	err := f.pool.QueryRow(context.Background(), `
+		SELECT (SELECT count(*) FROM cards),
+		       (SELECT count(*) FROM card_entitlements),
+		       (SELECT count(*) FROM card_balances)`).
+		Scan(&c.cards, &c.entitlements, &c.balances)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// A top-up must move the old card to 'replaced' and link both directions, in the
+// same transaction. cards_replaced_points_forward means a replaced card with no
+// forward link cannot exist, so this cannot half-happen.
+func TestATopUpReplacesTheOldCardBothWays(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+	ctx := context.Background()
+	user := newUser(t, f)
+
+	// A first card to top up.
+	first := paidOrder(t, f, s, user, false)
+	oldID, err := s.IssueCard(ctx, issueFor(first, f.pkg))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Then a top-up of it.
+	second := paidOrder(t, f, s, user, true)
+	in := issueFor(second, f.pkg)
+	in.Replaces = &oldID
+	in.Vanity = "AHMED"
+
+	newID, err := s.IssueCard(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var oldStatus string
+	var replacedBy *uuid.UUID
+	if err := f.pool.QueryRow(ctx,
+		`SELECT status, replaced_by_card_id FROM cards WHERE id = $1`,
+		oldID).Scan(&oldStatus, &replacedBy); err != nil {
+		t.Fatal(err)
+	}
+	if oldStatus != "replaced" {
+		t.Errorf("old card is %q, want replaced — it still works alongside the new one", oldStatus)
+	}
+	if replacedBy == nil || *replacedBy != newID {
+		t.Errorf("old card points at %v, want %v", replacedBy, newID)
+	}
+
+	var replaces *uuid.UUID
+	var vanity *string
+	if err := f.pool.QueryRow(ctx,
+		`SELECT replaces_card_id, vanity_part FROM cards WHERE id = $1`,
+		newID).Scan(&replaces, &vanity); err != nil {
+		t.Fatal(err)
+	}
+	if replaces == nil || *replaces != oldID {
+		t.Errorf("new card points back at %v, want %v", replaces, oldID)
+	}
+	if vanity == nil || *vanity != "AHMED" {
+		t.Errorf("vanity %v, want AHMED — the customer lost the code he knows", vanity)
+	}
+}
+
+// Topping up the same card twice concurrently must not grant the remainder
+// twice. The second attempt finds the card no longer top-uppable and writes
+// nothing.
+func TestTheSameCardCannotBeToppedUpTwice(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+	ctx := context.Background()
+	user := newUser(t, f)
+
+	first := paidOrder(t, f, s, user, false)
+	oldID, err := s.IssueCard(ctx, issueFor(first, f.pkg))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a := paidOrder(t, f, s, user, true)
+	inA := issueFor(a, f.pkg)
+	inA.Replaces = &oldID
+	if _, err := s.IssueCard(ctx, inA); err != nil {
+		t.Fatal(err)
+	}
+
+	b := paidOrder(t, f, s, user, true)
+	inB := issueFor(b, f.pkg)
+	inB.Replaces = &oldID // the same, already-replaced card
+
+	before := countRows(t, f)
+	if _, err := s.IssueCard(ctx, inB); err == nil {
+		t.Fatal("topped up a card that had already been replaced")
+	}
+	if after := countRows(t, f); before != after {
+		t.Errorf("the second top-up left rows behind: %+v then %+v", before, after)
+	}
+
+	// And the order it belonged to is still paid, so it can be looked at rather
+	// than silently lost.
+	var status string
+	if err := f.pool.QueryRow(ctx,
+		`SELECT status FROM orders WHERE id = $1`, b.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "paid" {
+		t.Errorf("order status %q, want paid — a failed fulfilment must stay findable", status)
+	}
+}
+
+// A webhook delivered three times must insert one payment.
+func TestTheSamePaymentReferenceIsRecordedOnce(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+	ctx := context.Background()
+	user := newUser(t, f)
+
+	o := orders.Order{
+		ID: id(), UserID: user, Status: "pending", Quantity: 1,
+		PackageID: f.pkg, UnitPriceMinor: 150000, TotalMinor: 150000,
+		Currency: "YER", PaymentMethod: "jaib", CreatedAt: time.Now(),
+	}
+	if err := s.CreateOrder(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 3; i++ {
+		if err := s.RecordPayment(ctx, o.ID, "jaib", "same-ref", 150000); err != nil {
+			t.Fatalf("delivery %d: %v", i+1, err)
+		}
+	}
+
+	var n int
+	if err := f.pool.QueryRow(ctx,
+		`SELECT count(*) FROM payments WHERE order_id = $1`, o.ID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("%d payments recorded for one reference", n)
+	}
+}
+
+// The code must be findable and verifiable afterwards, or the card cannot be
+// used and the customer cannot read it back.
+func TestTheIssuedCodeWorks(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+
+	var hk, vk [32]byte
+	if _, err := io.ReadFull(rand.Reader, hk[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(rand.Reader, vk[:]); err != nil {
+		t.Fatal(err)
+	}
+	hasher, _ := code.NewHasher(hk[:])
+	vault, _ := code.NewVault(vk[:])
+	s := store.NewOrdersStore(f.pg, hasher, vault)
+
+	user := newUser(t, f)
+	o := paidOrder(t, f, s, user, false)
+	cardID, err := s.IssueCard(ctx, issueFor(o, f.pkg))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Read it back the way the customer's app does: decrypt.
+	var sealed []byte
+	if err := f.pool.QueryRow(ctx,
+		`SELECT code_encrypted FROM cards WHERE id = $1`, cardID).Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := vault.Open(cardID.String(), sealed)
+	if err != nil {
+		t.Fatalf("the customer cannot read his own code: %v", err)
+	}
+	if len(plain) < 3 || plain[:2] != "NL" {
+		t.Errorf("code %q does not look like one of ours", plain)
+	}
+
+	// And the way the login path does: find by lookup, verify by mac.
+	var mac []byte
+	err = f.pool.QueryRow(ctx,
+		`SELECT code_mac FROM cards WHERE code_lookup = $1`,
+		hasher.Lookup(plain)).Scan(&mac)
+	if err != nil {
+		t.Fatalf("the code cannot be found by its lookup hash: %v", err)
+	}
+	if !hasher.Verify(plain, mac) {
+		t.Error("the stored mac does not verify the code that was issued")
+	}
+}
+
+func TestOrderByIDSaysWhenThereIsNone(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+
+	_, err := s.OrderByID(context.Background(), id())
+	if !errors.Is(err, orders.ErrNoOrder) {
+		t.Errorf("got %v, want ErrNoOrder", err)
+	}
+}
+
+// CardForTopUp prefers an active card over an unused one: a customer with both
+// is mid-session, and topping up the voucher he has not started would leave him
+// watching a balance that is not the one being spent.
+func TestCardForTopUpPrefersTheActiveCard(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+	ctx := context.Background()
+	user := newUser(t, f)
+
+	// An unused card, then an active one.
+	unused := paidOrder(t, f, s, user, false)
+	unusedID, err := s.IssueCard(ctx, issueFor(unused, f.pkg))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	active := paidOrder(t, f, s, user, false)
+	inActive := issueFor(active, f.pkg)
+	inActive.Status = domain.CardActive
+	future := time.Now().Add(7 * 24 * time.Hour)
+	inActive.ExpiresAt = &future
+	activeID, err := s.IssueCard(ctx, inActive)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.CardForTopUp(ctx, user, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != activeID {
+		t.Errorf("chose %v, want the active card %v (unused was %v)",
+			got.ID, activeID, unusedID)
+	}
+}
+
+func TestCardForTopUpSaysWhenThereIsNothing(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+	user := newUser(t, f)
+
+	_, err := s.CardForTopUp(context.Background(), user, nil)
+	if !errors.Is(err, orders.ErrNothingToTopUp) {
+		t.Errorf("got %v, want ErrNothingToTopUp", err)
+	}
+}
