@@ -2,6 +2,7 @@ package provision_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -18,6 +19,28 @@ import (
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/provision"
 )
+
+// pubKey makes a distinct, correctly shaped WireGuard public key.
+//
+// These tests used "KEY1", "KX" and so on. Migration 0010 added
+//
+//	CHECK (public_key IS NULL OR length(public_key) = 44)
+//
+// which rejects them — correctly, because a Curve25519 key is 32 bytes and 44
+// characters of base64, and "KEY1" is not a key. Short stand-ins had been
+// passing only because nothing checked.
+func pubKey(n int) string {
+	var b [32]byte
+	b[0] = byte(n)
+	b[1] = byte(n >> 8)
+	return base64.StdEncoding.EncodeToString(b[:])
+}
+
+// psk is already-encrypted bytes, because Assign takes ciphertext rather than a
+// secret. IPAM never holds the vault key, so it cannot log a usable value even
+// by accident. What is in here does not matter: it is stored and never read
+// back by this package.
+var psk = []byte("ciphertext, not a preshared key")
 
 // These need a real PostgreSQL. Handing out addresses is a race by nature —
 // two routers can enrol at the same instant — and a fake database cannot
@@ -156,7 +179,7 @@ func TestAddressesAreHandedOutInOrder(t *testing.T) {
 
 	for i, w := range want {
 		r := newRouter(t, db, fmt.Sprintf("R%d", i))
-		got, err := a.Assign(ctx, r, fmt.Sprintf("KEY%d", i), "psk-ref")
+		got, err := a.Assign(ctx, r, pubKey(i), psk)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +197,7 @@ func TestServerAddressIsNeverHandedOut(t *testing.T) {
 
 	for i := 0; i < 5; i++ {
 		r := newRouter(t, db, fmt.Sprintf("R%d", i))
-		got, err := a.Assign(ctx, r, fmt.Sprintf("KEY%d", i), "psk")
+		got, err := a.Assign(ctx, r, pubKey(i), psk)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -191,11 +214,11 @@ func TestAssignTwiceKeepsTheSameAddress(t *testing.T) {
 
 	r := newRouter(t, db, "R1")
 
-	first, err := a.Assign(ctx, r, "KEY", "psk")
+	first, err := a.Assign(ctx, r, pubKey(0), psk)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := a.Assign(ctx, r, "KEY", "psk")
+	second, err := a.Assign(ctx, r, pubKey(0), psk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +263,7 @@ func TestNoTwoRoutersGetTheSameAddress(t *testing.T) {
 			defer wg.Done()
 			<-start
 
-			addr, err := a.Assign(ctx, id, fmt.Sprintf("KEY%d", i), "psk")
+			addr, err := a.Assign(ctx, id, pubKey(i), psk)
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -279,7 +302,7 @@ func TestReleasedAddressIsNotReusedImmediately(t *testing.T) {
 	ctx := context.Background()
 
 	r1 := newRouter(t, db, "R1")
-	first, err := a.Assign(ctx, r1, "KEY1", "psk")
+	first, err := a.Assign(ctx, r1, pubKey(1), psk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +312,7 @@ func TestReleasedAddressIsNotReusedImmediately(t *testing.T) {
 	}
 
 	r2 := newRouter(t, db, "R2")
-	second, err := a.Assign(ctx, r2, "KEY2", "psk")
+	second, err := a.Assign(ctx, r2, pubKey(2), psk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +331,7 @@ func TestQuarantineExpires(t *testing.T) {
 	a.Quarantine = 0 // already reusable
 
 	r1 := newRouter(t, db, "R1")
-	first, err := a.Assign(ctx, r1, "KEY1", "psk")
+	first, err := a.Assign(ctx, r1, pubKey(1), psk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +340,7 @@ func TestQuarantineExpires(t *testing.T) {
 	}
 
 	r2 := newRouter(t, db, "R2")
-	second, err := a.Assign(ctx, r2, "KEY2", "psk")
+	second, err := a.Assign(ctx, r2, pubKey(2), psk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +356,7 @@ func TestReleaseTwiceIsSafe(t *testing.T) {
 	ctx := context.Background()
 
 	r := newRouter(t, db, "R1")
-	if _, err := a.Assign(ctx, r, "KEY", "psk"); err != nil {
+	if _, err := a.Assign(ctx, r, pubKey(0), psk); err != nil {
 		t.Fatal(err)
 	}
 
@@ -357,7 +380,7 @@ func TestAddressOf(t *testing.T) {
 		t.Errorf("err = %v, want ErrNotAllocated", err)
 	}
 
-	assigned, err := a.Assign(ctx, r, "KEY", "psk")
+	assigned, err := a.Assign(ctx, r, pubKey(0), psk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +408,7 @@ func TestStats(t *testing.T) {
 	}
 
 	r := newRouter(t, db, "R1")
-	if _, err := a.Assign(ctx, r, "KEY", "psk"); err != nil {
+	if _, err := a.Assign(ctx, r, pubKey(0), psk); err != nil {
 		t.Fatal(err)
 	}
 
@@ -445,13 +468,13 @@ func TestPoolFull(t *testing.T) {
 
 	for i := 0; i < fits; i++ {
 		r := newRouter(t, db, fmt.Sprintf("FULL%d", i))
-		if _, err := a.Assign(ctx, r, fmt.Sprintf("K%d", i), "psk"); err != nil {
+		if _, err := a.Assign(ctx, r, pubKey(i), psk); err != nil {
 			t.Fatalf("router %d should have fitted: %v", i, err)
 		}
 	}
 
 	r := newRouter(t, db, "OVERFLOW")
-	_, err = a.Assign(ctx, r, "KX", "psk")
+	_, err = a.Assign(ctx, r, pubKey(200), psk)
 
 	if !errors.Is(err, provision.ErrPoolFull) {
 		t.Errorf("err = %v, want ErrPoolFull. Handing out an address that "+
