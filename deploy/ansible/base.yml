@@ -330,6 +330,32 @@
       tags: firewall
 
     # ─── Firewall ────────────────────────────────────────────────────────
+    #
+    # ufw owns the firewall on its own. These first two tasks exist because an
+    # earlier version of this playbook used iptables-persistent as well, and on
+    # Ubuntu 26.04 installing that REMOVES ufw. Order matters: the conflicting
+    # package goes first, then ufw is put back, and only then are rules
+    # written. The other way round, apt takes ufw away again.
+
+    - name: Remove iptables-persistent, which conflicts with ufw
+      ansible.builtin.apt:
+        name:
+          - iptables-persistent
+          - netfilter-persistent
+        state: absent
+        purge: true
+      tags: firewall
+
+    # Phase 1 installs ufw. This is here because phase 1 is not the only thing
+    # that has ever touched this machine, and a firewall phase that assumes its
+    # own tool is present fails halfway through — with some rules written and
+    # the firewall not enabled, which is the worst state to stop in.
+    - name: ufw must actually be installed
+      ansible.builtin.apt:
+        name: ufw
+        state: present
+        update_cache: true
+      tags: firewall
 
     - name: Default deny
       community.general.ufw:
@@ -374,26 +400,30 @@
       loop: ["1812", "1813"]
       tags: firewall
 
+    # Expressed as a ufw route rule, not a raw iptables rule.
+    #
+    # This was three tasks: an iptables FORWARD DROP, then installing
+    # iptables-persistent to survive reboots, then netfilter-persistent save.
+    # On Ubuntu 26.04 installing iptables-persistent UNINSTALLS ufw — apt
+    # logged "Remove: ufw" — so the next task died with
+    #
+    #   Failed to find required executable "ufw"
+    #
+    # after five earlier tasks had used ufw successfully. A playbook that
+    # deletes the tool its own next step needs.
+    #
+    # ufw does this natively and saves it itself, so there is no second
+    # firewall tool, no conflict and no separate persistence step. One tool
+    # owning the firewall is also how it stays auditable: `ufw status` shows
+    # everything, rather than everything ufw happens to know about.
     - name: Routers cannot reach each other
-      ansible.builtin.iptables:
-        chain: FORWARD
-        in_interface: "{{ wg_interface }}"
-        out_interface: "{{ wg_interface }}"
-        jump: DROP
-        comment: "NetLink: no router-to-router traffic"
-        state: present
+      community.general.ufw:
+        rule: deny
+        route: true
+        interface_in: "{{ wg_interface }}"
+        interface_out: "{{ wg_interface }}"
       tags: firewall
 
-    - name: Keep the iptables rule across reboots
-      ansible.builtin.apt:
-        name: iptables-persistent
-        state: present
-      tags: firewall
-
-    - name: Save it
-      ansible.builtin.command: netfilter-persistent save
-      changed_when: false
-      tags: firewall
 
     - name: Turn the firewall on
       community.general.ufw:
