@@ -448,11 +448,23 @@
     #
     # Comparing the revision labels turns a silent partial pull into one line
     # naming which image is behind.
+    # Read with python rather than `docker --format`.
+    #
+    # The obvious version used a Go template, and Go templates and Jinja both
+    # spell things {{ }}. Escaping one inside the other is possible and awful,
+    # and `command` word-splits anyway, so the template arrived as three
+    # arguments and docker said:
+    #
+    #     template parsing error: template: :1: unclosed action
+    #
+    # Asking for the whole JSON and picking one field out of it has no quoting
+    # problem in either language.
     - name: What commit is each image built from
-      ansible.builtin.command:
+      ansible.builtin.shell:
         cmd: >-
           docker image inspect {{ registry }}/{{ item }}:{{ version }}
-          --format {{ '{{index .Config.Labels "org.opencontainers.image.revision"}}' }}
+          | python3 -c
+          "import sys,json;print(json.load(sys.stdin)[0]['Config']['Labels']['org.opencontainers.image.revision'])"
       register: image_revs
       changed_when: false
       loop: [netlink-api, netlink-aaa, netlink-provision]
