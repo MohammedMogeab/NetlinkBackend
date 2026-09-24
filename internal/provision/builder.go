@@ -2,6 +2,7 @@ package provision
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 )
@@ -107,6 +108,60 @@ func renderWireGuard(w func(string, ...any), c RouterConfig) {
 	w("remove [find comment=%q and interface=%q]", tag, wgInterface)
 	w("add address=%s/32 interface=%q comment=%q", c.TunnelIP, wgInterface, tag)
 	w("")
+
+	// A route to the AAA server. Without this nothing works, and everything
+	// looks fine.
+	//
+	// The address above is a /32, so the only subnet the router can reach
+	// directly is itself. RouterOS does not turn a peer's allowed-address into
+	// a route the way wg-quick does, so the router ends up with no way to reach
+	// 10.77.0.1 at all — and the failure is invisible:
+	//
+	//	the tunnel handshakes           it uses the public endpoint, not a route
+	//	`wg show` looks healthy         counters move, handshake is fresh
+	//	RADIUS silently goes nowhere    no route, so the packet is dropped
+	//	the customer sees "login failed"
+	//
+	// That cost a whole evening on a real router. The tunnel was up, the secret
+	// was right, the card was valid, the server answered a simulated request
+	// with Access-Accept — and the router could not reach us.
+	//
+	// A /32 route rather than widening the address to a /24: this names exactly
+	// one destination, so it cannot fight another tunnel over the rest of the
+	// range. That matters here, because the old prototype also used
+	// 10.77.0.0/24 and a router migrating from it has both.
+	w("# ── Route to the AAA server ────────────────────────────────────")
+	w("# The address above is a /32, so the router can reach nothing but")
+	w("# itself without this. RouterOS does not create routes from a peer's")
+	w("# allowed-address, so it has to be said explicitly.")
+	w("#")
+	w("# Omitting it produces a router that looks perfect and cannot")
+	w("# authenticate anybody: the tunnel handshakes, the counters move, and")
+	w("# every RADIUS packet is dropped for want of a route.")
+	w("/ip route")
+	w("remove [find comment=%q]", tag)
+
+	for _, s := range c.RADIUSServers {
+		w("add dst-address=%s/32 gateway=%q comment=%q", s, wgInterface, tag)
+	}
+
+	// The server's tunnel address may not be in the RADIUS list — a future
+	// deployment could answer RADIUS from elsewhere — so make sure it is
+	// reachable either way. RouterOS refuses a duplicate, hence the check.
+	if c.ServerTunnelIP.IsValid() && !containsAddr(c.RADIUSServers, c.ServerTunnelIP) {
+		w("add dst-address=%s/32 gateway=%q comment=%q",
+			c.ServerTunnelIP, wgInterface, tag)
+	}
+	w("")
+}
+
+func containsAddr(list []netip.Addr, want netip.Addr) bool {
+	for _, a := range list {
+		if a == want {
+			return true
+		}
+	}
+	return false
 }
 
 // ─── Firewall ────────────────────────────────────────────────────────────

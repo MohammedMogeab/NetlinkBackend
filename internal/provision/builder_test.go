@@ -375,3 +375,65 @@ func TestDurationFormat(t *testing.T) {
 		}
 	}
 }
+
+// A route to the AAA server. This is the bug that cost a whole evening on a
+// real router, so it gets a test.
+//
+// The tunnel address is a /32, so the only subnet the router can reach directly
+// is itself. RouterOS does not turn a peer's allowed-address into a route the
+// way wg-quick does, so without an explicit route the router has no way to
+// reach the server at all.
+//
+// What made it expensive is that every signal said healthy: the tunnel
+// handshook, `wg show` counters moved, the shared secret was right, the card was
+// valid, and a simulated request on the server answered Access-Accept. The only
+// symptom was a customer seeing "login failed".
+func TestThereIsARouteToTheAAAServer(t *testing.T) {
+	got := render(t, goodConfig())
+
+	mustContain(t, got,
+		`/ip route`,
+		`add dst-address=10.77.0.1/32 gateway="wg-netlink" comment="NetLink"`,
+	)
+
+	// Only ours is removed, like everywhere else — an operator's own routes are
+	// not ours to delete.
+	if !strings.Contains(got, "/ip route\nremove [find comment=\"NetLink\"]") {
+		t.Error("the route section does not scope its removal to NetLink routes")
+	}
+}
+
+// A /32 route, not a wider one. The old prototype also used 10.77.0.0/24, so a
+// router migrating from it has both tunnels claiming that range. Naming exactly
+// one destination means the two cannot fight over the rest of it.
+func TestTheRouteNamesOneAddressNotTheWholeRange(t *testing.T) {
+	got := render(t, goodConfig())
+
+	for _, wider := range []string{
+		`dst-address=10.77.0.0/24 gateway="wg-netlink"`,
+		`dst-address=10.77.0.1/24 gateway="wg-netlink"`,
+		`dst-address=0.0.0.0/0 gateway="wg-netlink"`,
+	} {
+		if strings.Contains(got, wider) {
+			t.Errorf("the config routes %s through the tunnel, which can collide "+
+				"with another tunnel on the same router", wider)
+		}
+	}
+}
+
+// Every RADIUS server needs its own route, not just the first. A second AAA
+// server that cannot be reached is a failover that silently does not work.
+func TestEveryRADIUSServerGetsARoute(t *testing.T) {
+	c := goodConfig()
+	c.RADIUSServers = []netip.Addr{
+		netip.MustParseAddr("10.77.0.1"),
+		netip.MustParseAddr("10.77.0.250"),
+	}
+
+	got := render(t, c)
+
+	mustContain(t, got,
+		`add dst-address=10.77.0.1/32 gateway="wg-netlink" comment="NetLink"`,
+		`add dst-address=10.77.0.250/32 gateway="wg-netlink" comment="NetLink"`,
+	)
+}

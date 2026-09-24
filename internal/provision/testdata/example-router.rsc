@@ -49,6 +49,18 @@ add interface="wg-netlink" \
 remove [find comment="NetLink" and interface="wg-netlink"]
 add address=10.77.0.9/32 interface="wg-netlink" comment="NetLink"
 
+# ── Route to the AAA server ────────────────────────────────────
+# The address above is a /32, so the router can reach nothing but
+# itself without this. RouterOS does not create routes from a peer's
+# allowed-address, so it has to be said explicitly.
+#
+# Omitting it produces a router that looks perfect and cannot
+# authenticate anybody: the tunnel handshakes, the counters move, and
+# every RADIUS packet is dropped for want of a route.
+/ip route
+remove [find comment="NetLink"]
+add dst-address=10.77.0.1/32 gateway="wg-netlink" comment="NetLink"
+
 # ── Firewall ───────────────────────────────────────────────────
 # Routers sit in shops we do not control, and physical access to one
 # is realistic. If another router is compromised, it must not be
