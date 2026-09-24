@@ -21,7 +21,7 @@ import (
 // what the database refuses — a NAS identifier already taken, a site belonging
 // to another operator — and a fake cannot refuse anything.
 
-func newEnroller(t *testing.T) (*provision.Enroller, *pgxpool.Pool) {
+func newEnroller(t *testing.T) (*provision.Enroller, *pgxpool.Pool, provision.Vault) {
 	t.Helper()
 	ipam, db := newIPAM(t)
 
@@ -41,7 +41,11 @@ func newEnroller(t *testing.T) (*provision.Enroller, *pgxpool.Pool) {
 	e.ServerPublicKey = pubKey(99)
 	e.ServerEndpoint = "aaa.netlinks.dev:51820"
 	e.ServerTunnelIP = netip.MustParseAddr("10.77.0.1")
-	return e, db
+
+	// The vault comes back too, so a test can build a Syncer that reads with
+	// the same key the Enroller sealed with. Reaching it through the Enroller
+	// would mean an exported accessor that exists only for tests.
+	return e, db, vault
 }
 
 // newOperatorAndSite makes a fresh pair, because tests that check the wrong
@@ -77,7 +81,7 @@ func uniqueNAS(t *testing.T) string {
 }
 
 func TestEnrolGivesTheRouterAnAddressAndAConfig(t *testing.T) {
-	e, db := newEnroller(t)
+	e, db, _ := newEnroller(t)
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 
@@ -120,7 +124,7 @@ func TestEnrolGivesTheRouterAnAddressAndAConfig(t *testing.T) {
 // Enrolment happens over a phone connection from a shop. It will be
 // interrupted, and a retry must not consume a second address or make a twin.
 func TestEnrolTwiceIsTheSameRouter(t *testing.T) {
-	e, db := newEnroller(t)
+	e, db, _ := newEnroller(t)
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 	nas := uniqueNAS(t)
@@ -154,7 +158,7 @@ func TestEnrolTwiceIsTheSameRouter(t *testing.T) {
 // The secret changes on a retry, so the stored one must change with it.
 // Otherwise the operator pastes a config the server will reject.
 func TestEnrolAgainStoresTheNewSecret(t *testing.T) {
-	e, db := newEnroller(t)
+	e, db, _ := newEnroller(t)
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 	nas := uniqueNAS(t)
@@ -188,7 +192,7 @@ func TestEnrolAgainStoresTheNewSecret(t *testing.T) {
 // A router filed under the wrong operator credits its sessions to the wrong
 // person. No foreign key catches it, because both ids are individually valid.
 func TestEnrolRefusesASiteBelongingToAnotherOperator(t *testing.T) {
-	e, db := newEnroller(t)
+	e, db, _ := newEnroller(t)
 	ctx := context.Background()
 
 	_, siteA := newOperatorAndSite(t, db)
@@ -205,7 +209,7 @@ func TestEnrolRefusesASiteBelongingToAnotherOperator(t *testing.T) {
 
 // Taking over somebody else's NAS identifier would redirect their revenue.
 func TestEnrolRefusesToStealANASIdentifier(t *testing.T) {
-	e, db := newEnroller(t)
+	e, db, _ := newEnroller(t)
 	ctx := context.Background()
 	opA, siteA := newOperatorAndSite(t, db)
 	opB, siteB := newOperatorAndSite(t, db)
@@ -224,7 +228,7 @@ func TestEnrolRefusesToStealANASIdentifier(t *testing.T) {
 // RouterOS 6 has no WireGuard, so RADIUS would have to cross the public
 // internet in the clear. Refuse before anything is written.
 func TestEnrolRefusesRouterOS6(t *testing.T) {
-	e, db := newEnroller(t)
+	e, db, _ := newEnroller(t)
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 
@@ -253,7 +257,7 @@ func TestEnrolRefusesRouterOS6(t *testing.T) {
 // database. If the secrets are in it, that table is a list of every shared
 // secret in the company, in a place nobody thinks of as secret.
 func TestTheStoredRevisionHasNoSecretsInIt(t *testing.T) {
-	e, db := newEnroller(t)
+	e, db, _ := newEnroller(t)
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 
@@ -292,7 +296,7 @@ func TestTheStoredRevisionHasNoSecretsInIt(t *testing.T) {
 // The database must hold ciphertext, not the secret. A stolen dump is the whole
 // reason for encrypting these.
 func TestTheDatabaseHoldsCiphertextNotTheSecret(t *testing.T) {
-	e, db := newEnroller(t)
+	e, db, _ := newEnroller(t)
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 
@@ -318,7 +322,7 @@ func TestTheDatabaseHoldsCiphertextNotTheSecret(t *testing.T) {
 }
 
 func TestConfirmRejectsSomethingThatIsNotAKey(t *testing.T) {
-	e, db := newEnroller(t)
+	e, db, _ := newEnroller(t)
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 
@@ -335,7 +339,7 @@ func TestConfirmRejectsSomethingThatIsNotAKey(t *testing.T) {
 }
 
 func TestGoLiveNeedsAPublicKeyFirst(t *testing.T) {
-	e, db := newEnroller(t)
+	e, db, _ := newEnroller(t)
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 
@@ -391,4 +395,69 @@ func valueAfter(config, key string) string {
 		}
 	}
 	return ""
+}
+
+// The one property the whole feature rests on: the secret handed to the router
+// must be the one the server will accept.
+//
+// Everything else can be right and this wrong — the router enrolled, the peer
+// present, the tunnel up — and every customer at that shop is rejected with a
+// log line saying the password was bad. It was verified by hand once; that is
+// not a thing to verify by hand.
+func TestTheRouterAndTheServerGetTheSameSecret(t *testing.T) {
+	e, db, v := newEnroller(t)
+	ctx := context.Background()
+	op, site := newOperatorAndSite(t, db)
+
+	got, err := e.Enrol(ctx, request(op, site, uniqueNAS(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Confirm(ctx, got.RouterID, pubKey(42)); err != nil {
+		t.Fatal(err)
+	}
+
+	// What the operator pastes into the router.
+	inRouter := valueAfter(got.Config, "secret=")
+	if len(inRouter) != 64 {
+		t.Fatalf("router config secret is %d characters, want 64 hex", len(inRouter))
+	}
+
+	// What the server will accept, read back through the database and the
+	// vault — the same path sync uses.
+	clients, err := provision.NewSyncer(db, v).Clients(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var onServer string
+	for _, c := range clients {
+		if c.Address == got.TunnelIP {
+			onServer = c.Secret
+		}
+	}
+	if onServer == "" {
+		t.Fatalf("no RADIUS client for %s; the router could not authenticate at all", got.TunnelIP)
+	}
+
+	if inRouter != onServer {
+		t.Error("the router was given a different secret from the one the server accepts")
+	}
+
+	// And the preshared key, for the same reason one layer down: a mismatch
+	// there means the tunnel never comes up rather than logins failing.
+	peers, err := provision.NewSyncer(db, v).Peers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inRouterPSK := valueAfter(got.Config, "preshared-key=")
+	var onServerPSK string
+	for _, p := range peers {
+		if p.Address == got.TunnelIP {
+			onServerPSK = p.PresharedKey
+		}
+	}
+	if inRouterPSK == "" || inRouterPSK != onServerPSK {
+		t.Error("the preshared keys differ, so the tunnel would never come up")
+	}
 }
