@@ -15,6 +15,18 @@
     registry: ghcr.io/mohammedmogeab/netlinkbackend
     version: "{{ app_version | default('latest') }}"
 
+    # Migrations live here, not under app_dir.
+    #
+    # They used to be copied to {{ app_dir }}/migrations as netlink:netlink
+    # mode 0640, and then applied by a task running as postgres. app_dir is
+    # 0750 netlink:netlink, so postgres could not traverse into it, never mind
+    # read the files — the task would have failed with permission denied.
+    #
+    # Widening app_dir is the wrong fix: it holds config/netlink.env, which
+    # contains every key the services need. A directory postgres can read is
+    # the right fix, and postgres is the only account that needs these.
+    pg_migrations_dir: /var/lib/postgresql/netlink-migrations
+
   tasks:
     - name: Refuse to run without keys
       ansible.builtin.fail:
@@ -181,26 +193,89 @@
     # Run before the new code starts, and as a role that may change the
     # schema — which the application role deliberately cannot.
 
+    - name: Somewhere postgres can read
+      ansible.builtin.file:
+        path: "{{ pg_migrations_dir }}"
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: "0750"
+
     - name: Copy migrations
       ansible.builtin.copy:
         src: ../../migrations/
-        dest: "{{ app_dir }}/migrations/"
-        owner: netlink
-        group: netlink
+        dest: "{{ pg_migrations_dir }}/"
+        owner: postgres
+        group: postgres
         mode: "0640"
 
-    - name: Apply them
+    # Apply only what has not been applied, and record what was.
+    #
+    # This was a plain loop over every .sql file, every run. It works exactly
+    # once. The nine migrations contain 27 CREATE TABLE and 40 CREATE INDEX
+    # against only 2 IF NOT EXISTS, so the second run dies on
+    #
+    #   ERROR: relation "users" already exists
+    #
+    # and app.yml is not a thing you run once — every deploy and every fix
+    # runs it again. CI never catches this because CI always starts from an
+    # empty database, which is the one case where re-running cannot happen.
+    #
+    # The ledger is created here rather than in 0001, because it has to exist
+    # before the first migration can be recorded in it.
+    #
+    # Migrations are NOT wrapped in an outer transaction: each file already
+    # contains its own BEGIN and COMMIT, and wrapping them would make the inner
+    # COMMIT close the outer transaction early.
+    - name: Apply the ones that have not run yet
       become_user: postgres
       ansible.builtin.shell: |
         set -euo pipefail
-        for f in {{ app_dir }}/migrations/*.sql; do
-          echo "-> $f"
+
+        psql -d netlink -v ON_ERROR_STOP=1 -q -c "
+          SET client_min_messages = warning;
+          CREATE TABLE IF NOT EXISTS schema_migrations (
+              filename   text        PRIMARY KEY,
+              checksum   text        NOT NULL,
+              applied_at timestamptz NOT NULL DEFAULT now()
+          );"
+
+        applied=0
+        for f in {{ pg_migrations_dir }}/*.sql; do
+          name=$(basename "$f")
+          sum=$(sha256sum "$f" | cut -d' ' -f1)
+
+          recorded=$(psql -d netlink -tAq -c \
+            "SELECT checksum FROM schema_migrations WHERE filename = '$name'")
+
+          if [ -n "$recorded" ]; then
+            # An applied migration that has since been edited means the schema
+            # on this server no longer matches the file that claims to describe
+            # it. Every other server that runs it later gets something
+            # different. Stop rather than guess.
+            if [ "$recorded" != "$sum" ]; then
+              echo "REFUSING: $name was already applied, and the file has changed."
+              echo "  recorded: $recorded"
+              echo "  on disk:  $sum"
+              echo "Never edit an applied migration. Add a new one."
+              exit 1
+            fi
+            echo "  skip   $name"
+            continue
+          fi
+
+          echo "  apply  $name"
           psql -d netlink -v ON_ERROR_STOP=1 -f "$f"
+          psql -d netlink -v ON_ERROR_STOP=1 -q -c \
+            "INSERT INTO schema_migrations (filename, checksum) VALUES ('$name', '$sum');"
+          applied=$((applied + 1))
         done
+
+        echo "MIGRATIONS_APPLIED=$applied"
       args:
         executable: /bin/bash
       register: migrate
-      changed_when: "'CREATE' in migrate.stdout or 'ALTER' in migrate.stdout"
+      changed_when: "'MIGRATIONS_APPLIED=0' not in migrate.stdout"
 
     # ─── Start ───────────────────────────────────────────────────────────
 
