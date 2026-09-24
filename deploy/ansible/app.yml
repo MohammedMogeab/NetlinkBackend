@@ -217,6 +217,20 @@
           WG_SERVER_PUBLIC_KEY={{ wg_pub.stdout | trim }}
           WG_SERVER_ENDPOINT={{ wg_endpoint }}
 
+          # The walled garden: what a customer may reach before paying.
+          #
+          # netlink-provision refuses to enrol a router without one, because an
+          # empty garden fails silently — the customer opens the app, reaches
+          # nothing, sees no error, and the site looks like a bad location
+          # rather than a broken router.
+          #
+          # These belong in the database eventually, keyed on which payment
+          # providers are switched on, so enabling one updates every router.
+          # Until orders and payments exist there is nothing to read.
+          API_DOMAIN={{ api_domain }}
+          CDN_DOMAIN={{ cdn_domain | default('') }}
+          PAYMENT_HOSTS={{ payment_hosts | default('') }}
+
           SMS_PROVIDER={{ sms_provider | default('') }}
           REGION={{ region | default('sanaa') }}
           DEFAULT_REALM={{ default_realm | default('nl') }}
