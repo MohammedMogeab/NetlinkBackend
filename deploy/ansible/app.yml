@@ -220,19 +220,25 @@
         mode: "0640"
       notify: restart services
 
-    # Which routers may talk to RADIUS, and with what secret. Templated rather
-    # than copied, because the list comes from the inventory.
+    # force: false — written once, then owned by netlink-provision.
     #
     # Without this file FreeRADIUS logs "Ignoring request from unknown client"
     # for every packet, which makes the router look broken and the server look
-    # fine.
-    - name: Which routers may reach RADIUS
+    # fine. So it has to exist before any router is enrolled.
+    #
+    # But the routers in it are rows in the database, and
+    # `netlink-provision sync` rewrites it from them. Re-rendering from the
+    # inventory on an ordinary playbook run would silently remove every enrolled
+    # router from RADIUS — every customer at every shop rejected, with the
+    # playbook reporting success.
+    - name: An empty clients.conf, if there is not one yet
       ansible.builtin.template:
         src: templates/clients.conf.j2
         dest: "{{ app_dir }}/freeradius/clients.conf"
         owner: root
         group: netlink
         mode: "0640"      # holds every router's shared secret
+        force: false
       no_log: true
       notify: restart services
 

@@ -1,14 +1,30 @@
-# Managed by Ansible. Edits here are overwritten.
+# Bootstrap only. netlink-provision owns this file from here on.
 #
-# The tunnel every router connects through. RADIUS listens on this interface
-# and nowhere else, so a router that is not a peer here cannot reach RADIUS at
-# all — before any shared secret is checked.
+# ─── Read this before changing it ────────────────────────────────────────
 #
-# SaveConfig is deliberately absent, which means off. With it on, wg-quick
-# rewrites this file when the interface goes down, so a peer added by hand
-# survives a restart and then disappears the next time Ansible runs — and the
-# router it belonged to stops working with nothing to explain why. Peers belong
-# in the inventory, not in the live interface.
+# Ansible writes this file once, with force: false, and then never again. The
+# peers are rows in the database, and `netlink-provision sync` rewrites the
+# whole file from them.
+#
+# The first version of this template rendered peers from a wg_peers list in the
+# inventory. That was wrong in a way that would have cost a day: enrolment puts
+# peers in the database, sync writes them here, and the next ordinary run of
+# base.yml would have re-rendered this file from an inventory that knows about
+# none of them — silently removing every router from the tunnel. The playbook
+# would report "changed" and look like it had done its job.
+#
+# So there are two owners and a clean handover:
+#
+#   base.yml            creates this file if it does not exist, so wg-quick can
+#                       start before a database exists
+#   netlink-provision   owns it afterwards, and its version says so at the top
+#
+# A tunnel with no peers is valid and starts normally. It accepts nothing, which
+# is the correct state for a server no router has been enrolled against.
+#
+# SaveConfig is absent, which means off. With it on, wg-quick rewrites this file
+# when the interface goes down, so a peer added by hand survives one restart and
+# then disappears at the next sync with nothing to explain why.
 
 [Interface]
 # 10.77.0.1 is the server. Routers get .2 upward, assigned by
@@ -18,20 +34,8 @@ Address = 10.77.0.1/24
 ListenPort = 51820
 PrivateKey = {{ wg_private_key }}
 
-{% if wg_peers | default([]) | length == 0 %}
-# No peers yet.
+# No [Peer] sections here, ever. Enrol a router instead:
 #
-# A WireGuard interface with no peers is valid and starts normally. It accepts
-# nothing, which is correct: a router becomes a peer as part of enrolment, not
-# by being on the internet.
-{% endif %}
-{% for peer in wg_peers | default([]) %}
-
-[Peer]
-# {{ peer.name }}
-PublicKey = {{ peer.public_key }}
-# A single address, not a subnet. AllowedIPs is WireGuard's routing table AND
-# its access control: a peer may only send from the addresses listed here. A
-# /24 here would let any one router impersonate every other.
-AllowedIPs = {{ peer.address }}/32
-{% endfor %}
+#   netlink-provision enrol -site <id> -name "..." -nas ... -version 7.x
+#   netlink-provision confirm -router <id> -key <the router's public key>
+#   netlink-provision sync -reload

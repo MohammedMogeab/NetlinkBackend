@@ -1,57 +1,40 @@
-# Managed by Ansible. Edits here are overwritten.
+# Bootstrap only. netlink-provision owns this file from here on.
 #
-# Which routers may talk to RADIUS at all, and the shared secret for each.
+# Ansible writes this once, with force: false, and then never again.
 #
-# This file did not exist. Without it FreeRADIUS answers nothing and logs
-# "Ignoring request from unknown client" for every packet — so a router looks
-# broken, or the internet looks broken, and the server looks fine.
+# The routers that belong here are rows in the database, and
+# `netlink-provision sync` rewrites the whole file from them. The first version
+# of this template rendered a radius_clients list from the inventory, which
+# would have been quietly destructive: enrolment puts the routers in the
+# database, sync writes them here, and the next ordinary run of app.yml would
+# re-render from an inventory that knows about none of them. Every customer at
+# every shop rejected, with the playbook reporting success.
 #
-# ─── Two layers, not one ─────────────────────────────────────────────────
+# ─── Two layers, and this is the second ──────────────────────────────────
 #
 # A router has to get through both:
 #
-#   1. Be a WireGuard peer, or it cannot reach 10.77.0.1 in the first place.
-#      base.yml opens 1812/1813 on {{ wg_interface | default('wg-netlink') }}
-#      and nowhere else.
+#   1. Be a WireGuard peer, or it cannot reach 10.77.0.1 at all. base.yml opens
+#      1812 and 1813 on {{ wg_interface | default('wg-netlink') }} and nowhere
+#      else.
 #   2. Be listed here, with the right secret.
 #
-# Layer 1 is the one that matters. These shops are not ours and physical access
-# to a router is realistic, so the shared secret should be treated as something
-# that can leak. It is not the thing keeping strangers out.
+# The first is the one that matters. These shops are not ours and physical
+# access to a router is realistic, so a shared secret should be treated as
+# something that can leak. It is not what keeps strangers out.
 #
-# ─── One secret per router, never a shared one ───────────────────────────
+# ─── One secret per router ───────────────────────────────────────────────
 #
-# The old server used a single secret for every client. One router taken apart
-# on a bench then yields the secret for all of them, and rotating it means
-# visiting every site on the same day. Per-router secrets make a compromise
-# local: revoke that one, leave the rest alone.
-#
-# The secret here must match what internal/provision/builder.go wrote onto the
-# router. Both sides come from the same enrolment record, which is why neither
-# is edited by hand.
+# The old server used a single secret for every client. One router opened on a
+# bench then yields the secret for all of them, and rotating means visiting
+# every site the same day. netlink-provision mints 32 bytes per router.
 
-{% if radius_clients | default([]) | length == 0 %}
 # No routers enrolled yet.
 #
 # FreeRADIUS starts normally with no clients and refuses everything, which is
-# the correct state for a server no router has been enrolled against. It is not
-# an error and it is not a placeholder to be filled in by hand — a router
-# appears here when it is enrolled.
-{% endif %}
-{% for r in radius_clients | default([]) %}
-
-client {{ r.name }} {
-	# The address is the router's tunnel address, not its public one. Public
-	# addresses in Yemen change; the tunnel address is assigned by us and does
-	# not.
-	ipaddr = {{ r.address }}
-	secret = {{ r.secret }}
-
-	# Keep the name out of the logs' address column so a failure names the
-	# shop rather than an octet.
-	shortname = {{ r.name }}
-
-	# Not a NAS that proxies for others. Every request must be for itself.
-	nas_type = other
-}
-{% endfor %}
+# the correct state for a server nothing has been enrolled against. This is not
+# a placeholder to fill in by hand — a router appears here when it is enrolled:
+#
+#   netlink-provision enrol -site <id> -name "..." -nas ... -version 7.x
+#   netlink-provision confirm -router <id> -key <the router's public key>
+#   netlink-provision sync -reload

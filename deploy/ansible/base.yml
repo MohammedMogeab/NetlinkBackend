@@ -130,14 +130,34 @@
           code_vault_key.
       when: wg_private_key is not defined or wg_private_key | length == 0
 
-    - name: The tunnel configuration
+    # force: false — written once, then owned by netlink-provision.
+    #
+    # Peers are rows in the database and `netlink-provision sync` rewrites this
+    # whole file from them. Without force: false, the next ordinary run of
+    # base.yml would re-render it from an inventory that knows about no routers,
+    # silently removing every one of them from the tunnel — and the playbook
+    # would report "changed" and look like it had worked.
+    #
+    # Ansible's job here is only to make the file exist so wg-quick can start
+    # before there is a database to read.
+    - name: The tunnel configuration, if it does not exist yet
       ansible.builtin.template:
         src: templates/wg-netlink.conf.j2
         dest: /etc/wireguard/{{ wg_interface }}.conf
         owner: root
         group: root
         mode: "0600"      # contains the server private key
+        force: false
       notify: restart wireguard
+
+    - name: Say who owns that file now
+      ansible.builtin.debug:
+        msg: >-
+          /etc/wireguard/{{ wg_interface }}.conf is left alone if it already
+          exists, because netlink-provision owns it once a router is enrolled.
+          To change the Address or ListenPort, edit it and restart
+          wg-quick@{{ wg_interface }} — or delete it and re-run this playbook,
+          then `netlink-provision sync` to put the peers back.
 
     - name: Bring the tunnel up, and after every reboot
       ansible.builtin.service:
