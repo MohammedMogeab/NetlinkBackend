@@ -22,6 +22,16 @@ server {
     location / { return 403 "HTTPS required"; }
 }
 
+{% if tls_ready | default(false) | bool %}
+# The TLS half only appears once the certificate exists.
+#
+# nginx refuses to start at all if ssl_certificate names a file that is not
+# there — it is an [emerg], not a warning. So on a new server this block had
+# nginx failing `nginx -t` before certbot had ever run, and certbot needs
+# nginx answering on port 80 to prove we own the name. A loop with no way in.
+#
+# app.yml now renders this file twice: once without TLS so port 80 can serve
+# the ACME challenge, then again with TLS after the certificate is issued.
 server {
     listen 443 ssl;
     listen [::]:443 ssl;
@@ -82,3 +92,8 @@ server {
 
     location / { return 404; }
 }
+{% else %}
+# No certificate yet, so there is no 443 block at all. Port 80 above still
+# serves /.well-known/acme-challenge/, which is exactly what certbot needs.
+# The next run of app.yml renders this file again with TLS.
+{% endif %}

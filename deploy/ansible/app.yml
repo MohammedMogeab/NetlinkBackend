@@ -372,11 +372,40 @@
         name: [nginx, certbot, python3-certbot-nginx]
         state: present
 
+    # ─── TLS, in two passes ──────────────────────────────────────────────
+    #
+    # nginx will not start if ssl_certificate names a file that does not
+    # exist — [emerg], not a warning. certbot needs nginx answering on port 80
+    # to prove we own the name. On a new server that is a loop, and it is what
+    # failed here:
+    #
+    #   cannot load certificate "/etc/letsencrypt/live/api-staging.netlinks.dev
+    #   /fullchain.pem": No such file or directory
+    #
+    # So: render without TLS, reload, get the certificate, render again with
+    # TLS, reload. The template omits its 443 block unless tls_ready is true.
+
+    - name: Is there a certificate already?
+      ansible.builtin.stat:
+        path: /etc/letsencrypt/live/{{ api_domain }}/fullchain.pem
+      register: cert_before
+
+    # /var/www/html is where the port 80 block serves the ACME challenge from.
+    # It exists on a stock Ubuntu nginx, but not if the default site was
+    # removed by hand — and then certbot fails with a 404 that looks like DNS.
+    - name: The webroot the ACME challenge is served from
+      ansible.builtin.file:
+        path: /var/www/html
+        state: directory
+        mode: "0755"
+
     - name: Site configuration
       ansible.builtin.template:
         src: templates/nginx.conf.j2
         dest: /etc/nginx/sites-available/netlink
         mode: "0644"
+      vars:
+        tls_ready: "{{ cert_before.stat.exists }}"
       notify: reload nginx
 
     - name: Enable it
@@ -424,13 +453,44 @@
       ansible.builtin.command: nginx -t
       changed_when: false
 
+    # Handlers run at the end of the play, and certbot needs nginx already
+    # serving the challenge path. Same lesson as sshd in base.yml and
+    # shared_preload_libraries in postgres.yml: a notified handler is a note for
+    # later, not a step in the sequence.
+    - name: Reload nginx so it can serve the challenge
+      ansible.builtin.meta: flush_handlers
+
+    # certonly --webroot, not --nginx.
+    #
+    # --nginx asks certbot to edit the nginx config itself, which fights with
+    # Ansible managing the same file — the next run overwrites certbot's edits,
+    # and the file says "Managed by Ansible. Edits here are overwritten."
+    # --webroot leaves the config alone and only writes certificates.
     - name: Certificates
       ansible.builtin.command:
         cmd: >-
-          certbot --nginx -n --agree-tos
+          certbot certonly --webroot -w /var/www/html
+          -n --agree-tos
           -m {{ admin_email }}
           -d {{ api_domain }}
         creates: /etc/letsencrypt/live/{{ api_domain }}/fullchain.pem
+
+    - name: Site configuration, now that TLS can work
+      ansible.builtin.template:
+        src: templates/nginx.conf.j2
+        dest: /etc/nginx/sites-available/netlink
+        mode: "0644"
+      vars:
+        tls_ready: true
+
+    - name: Check the config again, with TLS in it
+      ansible.builtin.command: nginx -t
+      changed_when: false
+
+    - name: Serve it
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
 
     - name: Renewal
       ansible.builtin.cron:
