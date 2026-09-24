@@ -228,6 +228,44 @@
           {% endfor %}
       when: operators | default([]) | length > 0
 
+    # ─── Prove the operator account works, before root is refused ────────
+    #
+    # There are two things this playbook takes away, and each needs its own
+    # proof immediately before it goes:
+    #
+    #   root login        ->  proved here, on whatever address we came in on
+    #   the public port   ->  proved further down, over the tailnet
+    #
+    # This one was missing. The sshd config below sets PermitRootLogin no, and
+    # the handler restarts sshd at the end of the play, so after this playbook
+    # root cannot log in — and nothing had checked that the replacement account
+    # can. If the key were wrong, or sudoers malformed, the machine would be
+    # unreachable with port 22 still wide open. Which is a strange way to lose
+    # a server.
+    #
+    # Running it here, while root still works, means a failure is a failure of
+    # the playbook rather than the end of our access.
+    - name: Prove the operator account can log in and sudo
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        cmd: >-
+          ssh -o BatchMode=yes
+              -o ConnectTimeout=10
+              -o StrictHostKeyChecking=accept-new
+              -i {{ ansible_ssh_private_key_file | default('~/.ssh/id_ed25519') }}
+              {{ (operators | first).name }}@{{ ansible_host }}
+              sudo -n true
+      register: operator_proof
+      changed_when: false
+      failed_when: operator_proof.rc != 0
+
+    - name: What that proved
+      ansible.builtin.debug:
+        msg: >-
+          {{ (operators | first).name }}@{{ ansible_host }} accepts the key and
+          can sudo without a password. Safe to refuse root.
+
     # ─── SSH ─────────────────────────────────────────────────────────────
 
     - name: Keys only, no root
