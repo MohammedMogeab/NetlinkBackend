@@ -418,11 +418,61 @@
       no_log: true
       changed_when: true
 
-    - name: Pull images
+    # --profile tools, or netlink-provision is silently left behind.
+    #
+    # `docker compose pull` ignores services behind a profile. So the deploy
+    # reported success, pulled two of three images, and the server kept running
+    # a provision binary from an older commit. It failed with
+    #
+    #     flag provided but not defined: -print
+    #
+    # which reads like the wrapper script being wrong rather than the image
+    # being stale — and the wrapper had just been updated, so that is exactly
+    # where anyone would have looked.
+    #
+    # `up -d` still starts only the three services; profiles keep it out of
+    # that, which is the behaviour we want. It is only the pull that needed
+    # telling.
+    - name: Pull images, including the tools
       ansible.builtin.command:
-        cmd: docker compose pull
+        cmd: docker compose --profile tools pull
         chdir: "{{ app_dir }}"
       changed_when: true
+
+    # All three images must come from the same commit.
+    #
+    # This exists because they did not. The pull skipped the profile service and
+    # said nothing, so the server ran netlink-api and netlink-aaa from one commit
+    # and netlink-provision from an older one. Nothing failed at deploy time; it
+    # surfaced later as a flag the tool did not recognise.
+    #
+    # Comparing the revision labels turns a silent partial pull into one line
+    # naming which image is behind.
+    - name: What commit is each image built from
+      ansible.builtin.command:
+        cmd: >-
+          docker image inspect {{ registry }}/{{ item }}:{{ version }}
+          --format {{ '{{index .Config.Labels "org.opencontainers.image.revision"}}' }}
+      register: image_revs
+      changed_when: false
+      loop: [netlink-api, netlink-aaa, netlink-provision]
+
+    - name: They must all be the same build
+      ansible.builtin.assert:
+        that:
+          - image_revs.results | map(attribute='stdout') | map('trim') | unique | length == 1
+        success_msg: >-
+          All three images are from
+          {{ (image_revs.results[0].stdout | trim)[:12] }}.
+        fail_msg: >-
+          The images are from different commits, so something was not pulled:
+          {% for r in image_revs.results %}
+          {{ r.item }} = {{ (r.stdout | trim)[:12] | default('missing') }}
+          {% endfor %}
+
+          `docker compose pull` ignores services behind a profile, which is why
+          this playbook pulls with --profile tools. If one image is behind, that
+          is usually the reason.
 
     - name: Up
       ansible.builtin.command:
