@@ -43,6 +43,12 @@
         - code_vault_key
         - code_hmac_key
         - db_password
+        # Both written into netlink.env above. Missing, they render as the empty
+        # string and the env file looks complete while every router secret is
+        # unreadable — the kind of failure that surfaces days later when
+        # somebody enrols a router and nothing works.
+        - provision_vault_key
+        - wg_private_key
 
     # The images are private on GHCR. Without credentials `docker compose pull`
     # fails with a bare "unauthorized", which reads like a missing image rather
@@ -176,6 +182,16 @@
           OTP_KEY={{ otp_key }}
           CODE_VAULT_KEY={{ code_vault_key }}
           CODE_KEY={{ code_hmac_key }}
+
+          # Decrypts router secrets so netlink-provision can write clients.conf
+          # and wg-netlink.conf. Separate from CODE_VAULT_KEY: one key per
+          # purpose, so a component that needs to read router secrets does not
+          # also gain the power to read every customer's access code.
+          PROVISION_VAULT_KEY={{ provision_vault_key }}
+
+          # The server's own end of the tunnel, needed when sync rewrites
+          # wg-netlink.conf. The same value as the [Interface] PrivateKey.
+          WG_PRIVATE_KEY={{ wg_private_key }}
 
           SMS_PROVIDER={{ sms_provider | default('') }}
           REGION={{ region | default('sanaa') }}
