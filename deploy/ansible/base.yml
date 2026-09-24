@@ -145,18 +145,29 @@
       changed_when: false
       failed_when: ts_status.rc != 0
 
+    # tags: always, because the firewall phase needs ts_ip.
+    #
+    # Found by running --tags firewall --list-tasks: the reachability test
+    # below is tagged `firewall`, but this task — the one that registers the
+    # variable it reads — was not. So `ansible-playbook --tags firewall` would
+    # have failed on an undefined ts_ip. The safety net would have crashed
+    # instead of protecting anything, which is the worst way for a safety net
+    # to be wrong.
     - name: The server's Tailscale address
       ansible.builtin.command: tailscale ip -4
       register: ts_ip
       changed_when: false
       failed_when: ts_ip.stdout | length == 0
+      tags: always
 
     - name: Say it, because the inventory has to change to this
       ansible.builtin.debug:
         msg: >-
-          This server is {{ ts_ip.stdout_lines[0] }} on the tailnet. After this
-          playbook finishes, the public address stops working — set
-          ansible_host={{ ts_ip.stdout_lines[0] }} in inventory.ini.
+          This server is {{ ts_ip.stdout_lines[0] }} on the tailnet. After the
+          firewall phase the public address stops working — set
+          ansible_host={{ ts_ip.stdout_lines[0] }} and
+          ansible_user={{ (operators | first).name }} in inventory.ini.
+      tags: always
 
     # ─── Accounts ────────────────────────────────────────────────────────
 
