@@ -188,7 +188,11 @@ func (h *OrderHandler) settle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cardID, err := h.svc.Fulfil(r.Context(), id)
+	// actorOf, so the audit row names the staff member who handed out a card
+	// with no real payment behind it. That is the whole reason this route is
+	// worth recording: it is the one place somebody can create something worth
+	// money by typing.
+	cardID, err := h.svc.Fulfil(r.Context(), actorOf(r), id)
 	if err != nil {
 		switch {
 		case errors.Is(err, orders.ErrAlreadyDone):

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/domain"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/orders"
@@ -15,7 +16,7 @@ import (
 
 // The PostgreSQL side of buying.
 //
-// IssueCard below is the most dangerous statement in the system. It writes six
+// IssueCard below is the most dangerous statement in the system. It writes seven
 // things, and any subset of them being written is a bug that costs money or
 // gives internet away:
 //
@@ -25,6 +26,7 @@ import (
 //	the old card        marked replaced, on a top-up
 //	the forward link    old -> new, so a refused login can explain itself
 //	the order           marked fulfilled
+//	the audit row       who caused a thing worth money to exist
 //
 // So it is one transaction, and the order is marked fulfilled inside it. If
 // that last part were a separate statement, a crash between them would leave a
@@ -318,6 +320,42 @@ func (s *OrdersStore) IssueCard(ctx context.Context, in orders.Issue) (uuid.UUID
 		return uuid.Nil, fmt.Errorf(
 			"order %s was not in 'paid' when the card was written; nothing was issued",
 			in.OrderID)
+	}
+
+	// ─── Who did this ────────────────────────────────────────────────────
+	//
+	// The seventh thing, and in the same transaction for the same reason as the
+	// other six. A card is the only object here that is worth money the instant
+	// it exists, so "who caused this one to exist" must not be a row that can go
+	// missing while the card stays.
+	//
+	// The target is the order, not the card: the order is what somebody acts on
+	// and what a complaint arrives about. The card id is in `after`.
+	//
+	// Never the code, sealed or otherwise. This table is read by more people
+	// than cards is, which is the whole point of it.
+	//
+	// Last in the transaction, like every other audit.Log call in this codebase.
+	// It takes an advisory lock, so acquiring it last everywhere is what keeps
+	// two transactions from taking the same two locks in opposite orders. It also
+	// means purchases serialise on that lock — see the note in internal/audit
+	// about when that stops being free.
+	after := map[string]any{
+		"cardId":    cardID.String(),
+		"packageId": in.PackageID.String(),
+		"isTopUp":   in.Replaces != nil,
+		"status":    string(in.Status),
+	}
+	if in.Replaces != nil {
+		after["replacesCardId"] = in.Replaces.String()
+	}
+
+	e := in.Actor.Entry(audit.OrderSettled)
+	e.TargetType = "order"
+	e.TargetID = &in.OrderID
+	e.After = after
+	if err := audit.Log(ctx, tx, e); err != nil {
+		return uuid.Nil, fmt.Errorf("record who settled the order: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {

@@ -123,9 +123,29 @@ type Querier interface {
 // the same predecessor, which is a fork, and a fork is indistinguishable from
 // tampering when somebody later tries to verify it.
 //
-// Serialising is affordable here. These are administrative actions — a few a
-// day, not a few a second — and correctness of the chain is worth more than
-// concurrency we do not need.
+// Serialising is affordable for administrative actions — a few a day, not a few
+// a second — and correctness of the chain is worth more than concurrency we do
+// not need.
+//
+// ─── Where that stops being true ─────────────────────────────────────────
+//
+// order.settled is written by OrdersStore.IssueCard, which is the customer
+// purchase path, not an administrative one. Every card issued now takes this
+// lock and holds it until that transaction commits, so purchases are serialised
+// with each other and with every admin write.
+//
+// That is deliberate and currently free: settlement is a staff member typing a
+// command, because no payment provider is wired up yet. It stops being free the
+// day one is, and a webhook is issuing cards on its own. What to do then is a
+// real decision and not a tuning exercise:
+//
+//   - a chain per stream (one for money, one for administration), so a purchase
+//     does not wait behind an operator edit; or
+//   - a monotonic sequence from a PostgreSQL sequence instead of a read of the
+//     previous row, which removes the read-then-write race the lock exists for.
+//
+// Written down here rather than discovered under load. If you are reading this
+// because purchases are timing out, this is the cause.
 func Log(ctx context.Context, q Querier, e Entry) error {
 	if e.Action == "" {
 		return ErrNoAction

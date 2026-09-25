@@ -3,13 +3,16 @@ package store_test
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/domain"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/orders"
@@ -17,7 +20,7 @@ import (
 )
 
 // These need a real PostgreSQL, because what is being tested is a transaction.
-// IssueCard writes six things and any subset of them landing is a bug that
+// IssueCard writes seven things and any subset of them landing is a bug that
 // either costs money or gives internet away. A fake store cannot fail halfway.
 
 func ordersStore(t *testing.T, f *fixture) *store.OrdersStore {
@@ -96,8 +99,12 @@ func oneGB() *int64 { v := int64(1) << 30; return &v }
 
 func issueFor(o orders.Order, pkgID uuid.UUID) orders.Issue {
 	return orders.Issue{
-		OrderID:   o.ID,
-		UserID:    o.UserID,
+		OrderID: o.ID,
+		UserID:  o.UserID,
+
+		// A fresh actor per call, so a test asserting on one cannot pass against
+		// a value every row happens to share.
+		Actor:     audit.Staff(id()),
 		PackageID: pkgID,
 		Grant: orders.Grant{
 			DataBytes:       oneGB(),
@@ -241,6 +248,175 @@ func countRows(t *testing.T, f *fixture) counts {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// ─── Who issued it ───────────────────────────────────────────────────────
+
+// Settling an order used to write no audit row at all, so the one action in the
+// system that creates something worth money was the one action with no record of
+// who did it.
+func TestIssuingACardRecordsWhoDidIt(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+	ctx := context.Background()
+	user := newUser(t, f)
+
+	o := paidOrder(t, f, s, user, false)
+	in := issueFor(o, f.pkg)
+
+	cardID, err := s.IssueCard(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n := countAudit(t, f.pool, o.ID, "order.settled"); n != 1 {
+		t.Fatalf("recorded %d rows as order.settled, want exactly 1", n)
+	}
+
+	var actorID uuid.UUID
+	var actorType string
+	var after map[string]any
+	err = f.pool.QueryRow(ctx, `
+		SELECT actor_id, actor_type, after FROM audit_log
+		WHERE target_id = $1 AND action = 'order.settled'`, o.ID).
+		Scan(&actorID, &actorType, &after)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if actorID != *in.Actor.ID {
+		t.Errorf("recorded actor %s, want %s", actorID, *in.Actor.ID)
+	}
+	if actorType != audit.ActorStaff {
+		t.Errorf("recorded actor type %q, want %q", actorType, audit.ActorStaff)
+	}
+
+	// The card id, so the row leads to the thing that was created. Without it
+	// the record says an order was settled and not what came out of it.
+	if got := after["cardId"]; got != cardID.String() {
+		t.Errorf("recorded cardId %v, want %s", got, cardID)
+	}
+	if got := after["isTopUp"]; got != false {
+		t.Errorf("recorded isTopUp %v on a first purchase", got)
+	}
+}
+
+// The row has to be inside the transaction, not after it. Written afterwards it
+// is a row that goes missing exactly when the process dies between the two — and
+// the card survives, which is the case somebody would later have to explain.
+func TestAFailedSettlementRecordsNothing(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+	ctx := context.Background()
+	user := newUser(t, f)
+
+	o := paidOrder(t, f, s, user, false)
+	if err := s.SetOrderStatus(ctx, o.ID, "pending"); err != nil { // not paid
+		t.Fatal(err)
+	}
+
+	if _, err := s.IssueCard(ctx, issueFor(o, f.pkg)); err == nil {
+		t.Fatal("issued a card for an order that was not paid")
+	}
+
+	if n := countAudit(t, f.pool, o.ID, "order.settled"); n != 0 {
+		t.Errorf("recorded %d rows for a settlement that did not happen", n)
+	}
+}
+
+// A top-up says so, and says which card it replaced. "A card was issued" is not
+// enough to tell a purchase from a top-up, and only one of those is new money.
+func TestATopUpRecordsWhatItReplaced(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+	ctx := context.Background()
+	user := newUser(t, f)
+
+	first := paidOrder(t, f, s, user, false)
+	oldID, err := s.IssueCard(ctx, issueFor(first, f.pkg))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second := paidOrder(t, f, s, user, true)
+	in := issueFor(second, f.pkg)
+	in.Replaces = &oldID
+	in.Vanity = ""
+	if _, err := s.IssueCard(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+
+	var after map[string]any
+	err = f.pool.QueryRow(ctx, `
+		SELECT after FROM audit_log
+		WHERE target_id = $1 AND action = 'order.settled'`, second.ID).Scan(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := after["isTopUp"]; got != true {
+		t.Errorf("recorded isTopUp %v on a top-up", got)
+	}
+	if got := after["replacesCardId"]; got != oldID.String() {
+		t.Errorf("recorded replacesCardId %v, want %s", got, oldID)
+	}
+}
+
+// audit_log is read by reports, exported for disputes, and looked at by more
+// people than cards is. A code in there is a code given away.
+//
+// Its own vault rather than the shared helper's, so the real code can be
+// decrypted and looked for by value instead of by guessing at its shape.
+func TestTheAuditRowNeverCarriesTheCode(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+
+	var hk, vk [32]byte
+	if _, err := io.ReadFull(rand.Reader, hk[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(rand.Reader, vk[:]); err != nil {
+		t.Fatal(err)
+	}
+	hasher, _ := code.NewHasher(hk[:])
+	vault, _ := code.NewVault(vk[:])
+	s := store.NewOrdersStore(f.pg, hasher, vault)
+
+	user := newUser(t, f)
+	o := paidOrder(t, f, s, user, false)
+	cardID, err := s.IssueCard(ctx, issueFor(o, f.pkg))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var sealed []byte
+	if err := f.pool.QueryRow(ctx,
+		`SELECT code_encrypted FROM cards WHERE id = $1`, cardID).Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := vault.Open(cardID.String(), sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The whole row as text, not just `after`: a secret in any column is a
+	// secret in the table.
+	var row string
+	err = f.pool.QueryRow(ctx, `
+		SELECT audit_log::text FROM audit_log
+		WHERE target_id = $1 AND action = 'order.settled'`, o.ID).Scan(&row)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(row, plain) {
+		t.Error("the audit row contains the card's code")
+	}
+	// The vanity part on its own is not a secret, but the hashes are: with
+	// code_lookup a reader of this table could find any card by code.
+	if strings.Contains(row, base64.StdEncoding.EncodeToString(hasher.Lookup(plain))) {
+		t.Error("the audit row contains the code's lookup hash")
+	}
 }
 
 // A top-up must move the old card to 'replaced' and link both directions, in the
