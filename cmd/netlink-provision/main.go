@@ -280,7 +280,6 @@ func cmdEnrol(ctx context.Context, args []string) error {
 	e.ServerPublicKey = os.Getenv("WG_SERVER_PUBLIC_KEY")
 	e.ServerEndpoint = os.Getenv("WG_SERVER_ENDPOINT")
 	e.ServerTunnelIP = netip.MustParseAddr("10.77.0.1")
-	e.HotspotProfile = *hotspot
 
 	// The walled garden: what a customer may reach before he has paid.
 	//
@@ -310,6 +309,7 @@ func cmdEnrol(ctx context.Context, args []string) error {
 		RouterOSVersion: *version,
 		BoardModel:      *board,
 		ListenPort:      *port,
+		HotspotProfile:  *hotspot,
 	})
 	if err != nil {
 		return err
