@@ -319,6 +319,95 @@
         - netlink-provision
         - netlink-admin
 
+    # ─── The timer that makes the admin API enough ────────────────────────
+    #
+    # Enrolling a router is now done over HTTPS by somebody with no login on this
+    # machine. But the two files the API's work produces — wg-netlink.conf and
+    # clients.conf — are read by WireGuard and FreeRADIUS as root, and no API
+    # process can write them. Letting it would mean NET_ADMIN and the Docker
+    # socket, which together are root on this server.
+    #
+    # So the API changes the database and this brings the server side into line.
+    # Without it, every `confirm` would still need somebody to SSH in and run
+    # sync by hand — which is the thing the admin API exists to stop.
+    #
+    # sync-if-changed compares before it applies. Running sync unconditionally
+    # every minute would restart FreeRADIUS 1440 times a day.
+    - name: The sync service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/netlink-sync.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible. Edits here are overwritten.
+          [Unit]
+          Description=Bring wg-netlink.conf and clients.conf into line with the database
+          Documentation=file://{{ app_dir }}/scripts/netlink-provision
+          After=docker.service wg-quick@wg-netlink.service
+          Wants=docker.service
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/bin/netlink-provision sync-if-changed
+
+          # Already root, so no sudo re-exec happens and nothing prompts.
+          User=root
+
+          # A run that cannot finish must not pile up behind the next one. The
+          # timer's Persistent=false means a missed run is simply skipped, and
+          # the next minute tries again — which is the right behaviour for
+          # something idempotent.
+          TimeoutStartSec=120
+      notify: reload systemd
+
+    - name: The sync timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/netlink-sync.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible. Edits here are overwritten.
+          [Unit]
+          Description=Check every minute whether the server side needs rewriting
+
+          [Timer]
+          # A minute is the promise the admin API makes to the caller: "the
+          # server side is rewritten within a minute, then call golive".
+          OnBootSec=2min
+          OnUnitActiveSec=1min
+
+          # Not Persistent. A missed run has nothing to catch up on — the next
+          # one reads the current state of the database and is equally correct.
+          Persistent=false
+
+          # systemd may delay a timer by up to a minute by default, to batch
+          # wakeups. On a server that is pointless, and here it would turn "within
+          # a minute" into "within two".
+          #
+          # Two runs cannot overlap regardless: the timer will not trigger a unit
+          # that is still active, so a slow render delays the next check rather
+          # than racing it.
+          AccuracySec=5s
+
+          [Install]
+          WantedBy=timers.target
+      notify: reload systemd
+
+    # flush_handlers, because the timer cannot be enabled before systemd has been
+    # told the unit files exist. A notified handler is a note for later, not a
+    # step in the sequence — and `systemctl enable` on a unit systemd has not
+    # reloaded fails with "Unit netlink-sync.timer not found".
+    - name: Reload systemd before enabling the timer
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable the sync timer
+      ansible.builtin.systemd_service:
+        name: netlink-sync.timer
+        enabled: true
+        state: started
+
     - name: Compose file
       ansible.builtin.template:
         src: templates/docker-compose.yml.j2
@@ -710,3 +799,7 @@
       ansible.builtin.service:
         name: nginx
         state: reloaded
+
+    - name: reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true

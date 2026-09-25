@@ -47,6 +47,17 @@ ssh -i ~/.ssh/hetzner mohammedmogeab@100.111.51.51
 
 ## Phase 1 — Something to sell
 
+First an **admin** account. This is the only one that has to be made on the
+server — creating a login through the API needs a login.
+
+```bash
+netlink-admin staff add \
+  -phone +967771000001 -name "Mohammed" -password "choose-something-long" \
+  -role admin
+```
+
+Then the package. You can do this on the server:
+
 ```bash
 netlink-admin package add \
   -name-ar "١ غيغا" -name-en "1 GB" \
@@ -55,14 +66,23 @@ netlink-admin package add \
 netlink-admin package list
 ```
 
-**Keep the package id it prints.** Call it `PKG`.
-
-Then a staff account, because settling an order needs one:
+…or from your laptop, which is how the team will actually do it — see
+`ADMIN-GUIDE.md`:
 
 ```bash
-netlink-admin staff add \
-  -phone +967771000001 -name "Mohammed" -password "choose-something-long"
+export NETLINK_API=https://api-staging.netlinks.dev
+netlinkctl login -phone +967771000001 -password "choose-something-long"
+netlinkctl package add -name-ar "١ غيغا" -name-en "1 GB" \
+                       -price 150000 -data-gb 1 -days 30
+netlinkctl package list
 ```
+
+**Keep the package id it prints.** Call it `PKG`.
+
+> An admin account can also settle orders, so one account covers this whole
+> guide. In real use most of the team gets `staff` instead: it can run sites,
+> routers and orders, and cannot change an operator's revenue share or create
+> logins.
 
 > **Why staff at all.** No payment provider is chosen, so nothing can mark an
 > order paid. `POST /v1/orders/{id}/settle` stands in for it and is staff-only —
@@ -316,6 +336,19 @@ netlink-provision golive -router <ROUTER>
 netlink-provision list
 ```
 
+> **From a laptop instead**, with no server login at all:
+>
+> ```bash
+> netlinkctl router confirm -id <ROUTER> -key "<PUBLIC-KEY>"
+> # wait a minute — a timer on the server rewrites the two config files
+> netlinkctl router golive -id <ROUTER>
+> netlinkctl router list
+> ```
+>
+> There is no `sync` step. `netlink-sync.timer` runs every minute and applies
+> the change only if the rendered files actually differ. Check it with
+> `systemctl list-timers netlink-sync.timer`.
+
 ### 5.4 Is the tunnel really up?
 
 This is the first thing only real hardware can prove:
@@ -397,3 +430,6 @@ Being clear, so nothing is assumed:
 - **Two routers at once.** Roaming between hotspots on one code is the point of
   the product and needs a second router.
 - **The dashboards.** Not built.
+- **That `golive` means working.** It checks only that a public key was
+  recorded — not the tunnel, not RADIUS, not the walled garden. Phase 5 above
+  is still the only thing that proves a router works.
