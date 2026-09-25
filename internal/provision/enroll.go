@@ -14,6 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 )
 
 // Enrolment: turning a router somebody owns into one of ours.
@@ -67,6 +69,14 @@ var (
 	ErrAlreadyLive      = errors.New("router is already live")
 	ErrNotEnrolled      = errors.New("router has not been enrolled")
 	ErrServerIncomplete = errors.New("server details are incomplete")
+
+	// ErrBadActor means nobody was recorded as doing this.
+	//
+	// A hard refusal, not a default to "system". Enrolling a router against the
+	// wrong operator pays the wrong person, so an enrolment with no attributable
+	// actor is the one thing this package must not allow — and silently
+	// recording it as a system job would hide exactly the case that matters.
+	ErrBadActor = errors.New("who is enrolling this router was not recorded")
 )
 
 // Enroller creates routers and the settings they need.
@@ -150,7 +160,26 @@ type Enrolment struct {
 //
 // The router is left in status 'enrolling'. It cannot authenticate anybody
 // until Confirm records its public key and something syncs the server side.
-func (e *Enroller) Enrol(ctx context.Context, req Request) (Enrolment, error) {
+//
+// ─── Why the audit row is written last, and not in a transaction ─────────
+//
+// Everywhere else in this system the audit row commits with the change it
+// records. Enrolment cannot: it is deliberately several transactions, because
+// IPAM.Assign takes an advisory lock in its own, and holding that across the
+// whole of enrolment would serialise every enrolment behind the slowest one.
+//
+// So one row is written at the end describing the enrolment as a whole. That is
+// the honest record of what happened — an operator asked for a router and got
+// one — rather than five fragments of a process, four of which mean nothing on
+// their own. The cost is that a crash mid-way leaves rows with no audit entry;
+// Enrol is idempotent on nas_identifier, so the retry that follows records it.
+func (e *Enroller) Enrol(ctx context.Context, actor audit.Actor, req Request) (Enrolment, error) {
+	// Checked before anything is created. An enrolment that cannot be recorded
+	// must not happen at all, and finding that out after the router row, the
+	// address and two secrets exist is too late to undo cleanly.
+	if !actor.Valid() {
+		return Enrolment{}, ErrBadActor
+	}
 	if err := e.validate(req); err != nil {
 		return Enrolment{}, err
 	}
@@ -248,6 +277,33 @@ func (e *Enroller) Enrol(ctx context.Context, req Request) (Enrolment, error) {
 		return Enrolment{}, fmt.Errorf("record revision: %w", err)
 	}
 
+	// Nothing secret in here. The config contains the RADIUS secret and the
+	// preshared key in the clear and this table is read by reports and exported
+	// for disputes, so what goes in is the facts a reader needs: which operator,
+	// which NAS identifier, which address.
+	//
+	// The NAS identifier especially. It is what decides which operator is paid
+	// for a session, so "who filed this router under this operator" is the one
+	// question this row has to be able to answer.
+	entry := actor.Entry(audit.RouterEnrolled)
+	entry.TargetType = "router"
+	entry.TargetID = &routerID
+	entry.After = map[string]any{
+		"operatorId":      req.OperatorID.String(),
+		"siteId":          req.SiteID.String(),
+		"name":            req.Name,
+		"nasIdentifier":   req.NASIdentifier,
+		"tunnelIp":        tunnelIP.String(),
+		"routerosVersion": req.RouterOSVersion,
+		"revision":        revision,
+	}
+	if err := audit.Log(ctx, e.db, entry); err != nil {
+		// Reported, not swallowed. The router exists either way, but an
+		// enrolment nobody can attribute is the exact situation this package was
+		// changed to end — so the caller is told, and a retry records it.
+		return Enrolment{}, fmt.Errorf("record enrolment in the audit log: %w", err)
+	}
+
 	return Enrolment{
 		RouterID: routerID,
 		TunnelIP: tunnelIP,
@@ -260,7 +316,13 @@ func (e *Enroller) Enrol(ctx context.Context, req Request) (Enrolment, error) {
 //
 // Until this is called the router holds an address and cannot connect: there
 // is no peer for it on our side, because we do not know what key to trust.
-func (e *Enroller) Confirm(ctx context.Context, routerID uuid.UUID, publicKey string) error {
+func (e *Enroller) Confirm(ctx context.Context, actor audit.Actor,
+	routerID uuid.UUID, publicKey string) error {
+
+	if !actor.Valid() {
+		return ErrBadActor
+	}
+
 	// 44 characters of base64 decoding to 32 bytes. Checked here rather than
 	// left to the CHECK constraint so the error says what is wrong with the
 	// value, instead of naming a constraint.
@@ -270,18 +332,52 @@ func (e *Enroller) Confirm(ctx context.Context, routerID uuid.UUID, publicKey st
 			ErrBadPublicKey, len(publicKey))
 	}
 
-	const q = `
-		UPDATE wg_peers SET public_key = $2
-		WHERE router_id = $1`
+	return e.inTx(ctx, func(tx pgx.Tx) error {
+		// The old key is read so the audit row can say what it replaced. A
+		// second Confirm with a different key silently re-points the tunnel at
+		// different hardware, and without the previous value there is no way to
+		// tell afterwards that it ever happened.
+		var previous *string
+		const read = `SELECT public_key FROM wg_peers WHERE router_id = $1 FOR UPDATE`
+		if err := tx.QueryRow(ctx, read, routerID).Scan(&previous); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("%w: %s", ErrNotEnrolled, routerID)
+			}
+			return err
+		}
 
-	tag, err := e.db.Exec(ctx, q, routerID, publicKey)
+		if _, err := tx.Exec(ctx,
+			`UPDATE wg_peers SET public_key = $2 WHERE router_id = $1`,
+			routerID, publicKey); err != nil {
+			return fmt.Errorf("record public key: %w", err)
+		}
+
+		entry := actor.Entry(audit.RouterConfirmed)
+		entry.TargetType = "router"
+		entry.TargetID = &routerID
+		if previous != nil {
+			entry.Before = map[string]any{"publicKey": *previous}
+		}
+		// The public key is not a secret — that is what public means. It is the
+		// one value in enrolment that can safely be written down, and it is the
+		// value somebody needs when a router stops handshaking.
+		entry.After = map[string]any{"publicKey": publicKey}
+		return audit.Log(ctx, tx, entry)
+	})
+}
+
+// inTx runs fn in a transaction and commits only if it returns nil.
+func (e *Enroller) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
+	tx, err := e.db.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("record public key: %w", err)
+		return fmt.Errorf("begin: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%w: %s", ErrNotEnrolled, routerID)
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := fn(tx); err != nil {
+		return err
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 // GoLive marks a router as serving customers.
@@ -291,45 +387,57 @@ func (e *Enroller) Confirm(ctx context.Context, routerID uuid.UUID, publicKey st
 // tested and the operator was paid. The schema's own comment says it: "A router
 // only becomes live after every check passes. Green means verified, not
 // asserted."
-func (e *Enroller) GoLive(ctx context.Context, routerID uuid.UUID) error {
-	const q = `
-		UPDATE routers SET status = 'live'
-		WHERE id = $1
-		  AND status = 'enrolling'
-		  AND EXISTS (
-		      SELECT 1 FROM wg_peers
-		      WHERE router_id = $1 AND public_key IS NOT NULL
-		  )`
+func (e *Enroller) GoLive(ctx context.Context, actor audit.Actor, routerID uuid.UUID) error {
+	if !actor.Valid() {
+		return ErrBadActor
+	}
 
-	tag, err := e.db.Exec(ctx, q, routerID)
-	if err != nil {
-		return fmt.Errorf("go live: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		// Say which of the three it was, rather than "0 rows".
-		var status string
-		var hasKey bool
-		const check = `
-			SELECT r.status, (p.public_key IS NOT NULL)
-			FROM routers r LEFT JOIN wg_peers p ON p.router_id = r.id
-			WHERE r.id = $1`
-		if err := e.db.QueryRow(ctx, check, routerID).Scan(&status, &hasKey); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("%w: %s", ErrNoRouter, routerID)
+	return e.inTx(ctx, func(tx pgx.Tx) error {
+		const q = `
+			UPDATE routers SET status = 'live'
+			WHERE id = $1
+			  AND status = 'enrolling'
+			  AND EXISTS (
+			      SELECT 1 FROM wg_peers
+			      WHERE router_id = $1 AND public_key IS NOT NULL
+			  )`
+
+		tag, err := tx.Exec(ctx, q, routerID)
+		if err != nil {
+			return fmt.Errorf("go live: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			// Say which of the three it was, rather than "0 rows".
+			var status string
+			var hasKey bool
+			const check = `
+				SELECT r.status, (p.public_key IS NOT NULL)
+				FROM routers r LEFT JOIN wg_peers p ON p.router_id = r.id
+				WHERE r.id = $1`
+			if err := tx.QueryRow(ctx, check, routerID).Scan(&status, &hasKey); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return fmt.Errorf("%w: %s", ErrNoRouter, routerID)
+				}
+				return err
 			}
-			return err
+			switch {
+			case status == "live":
+				return fmt.Errorf("%w: %s", ErrAlreadyLive, routerID)
+			case !hasKey:
+				return fmt.Errorf("%w: no public key recorded yet, run confirm first",
+					ErrNotEnrolled)
+			default:
+				return fmt.Errorf("router %s is %s, not enrolling", routerID, status)
+			}
 		}
-		switch {
-		case status == "live":
-			return fmt.Errorf("%w: %s", ErrAlreadyLive, routerID)
-		case !hasKey:
-			return fmt.Errorf("%w: no public key recorded yet, run confirm first",
-				ErrNotEnrolled)
-		default:
-			return fmt.Errorf("router %s is %s, not enrolling", routerID, status)
-		}
-	}
-	return nil
+
+		entry := actor.Entry(audit.RouterWentLive)
+		entry.TargetType = "router"
+		entry.TargetID = &routerID
+		entry.Before = map[string]any{"status": "enrolling"}
+		entry.After = map[string]any{"status": "live"}
+		return audit.Log(ctx, tx, entry)
+	})
 }
 
 // upsertRouter finds or creates the router row, keyed on nas_identifier.

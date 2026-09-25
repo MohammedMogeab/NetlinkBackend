@@ -1,25 +1,32 @@
-// netlink-admin does the two things nothing else can do yet.
+// netlink-admin creates packages and the logins the team signs in with.
 //
 //	netlink-admin package add   -name-en "1 GB" -name-ar "١ غيغا" \
 //	                            -price 150000 -data-gb 1 -days 30
-//	netlink-admin staff add     -phone +967771234567 -name "Mohammed" -password ...
 //	netlink-admin package list
+//	netlink-admin package retire -id <package id>
+//	netlink-admin staff add     -phone +967771234567 -name "Mohammed" \
+//	                            -password ... [-role admin]
 //
-// Both exist because orders cannot be used without them. There is no package to
-// sell until one is created, and no way to settle an order until a staff account
-// exists — settle is staff-only, and it stands in for the payment provider that
-// has not been chosen.
+// ─── What this is for now ────────────────────────────────────────────────
 //
-// This is not a permanent home for either. Packages belong in the operator
-// dashboard and staff accounts in a proper admin flow. Until those exist, doing
-// it here is better than doing it with hand-written SQL, which is how the old
-// server ended up with four sources of truth that disagree.
+// It used to be the only way to do any of this. It is now the way to do the
+// first of it: the API needs an admin login to authenticate against, and that
+// login cannot be created through the API without an admin login. Something has
+// to break that circle, and it is this.
+//
+// After the first admin exists, everything here can be done over HTTP with
+// netlinkctl, by somebody with no server access at all. This stays as the
+// break-glass path for the day the API will not start.
+//
+// Every command writes to audit_log, the same as the API does — through the same
+// code, so the two cannot drift apart. Rows created here carry a system actor
+// naming the shell user, because there is no token at a command line and
+// inventing a user id would put a name on a row that may not have done it.
 package main
 
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -31,7 +38,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
 
 func main() {
@@ -52,6 +61,8 @@ func main() {
 		err = addPackage(ctx, args)
 	case "package list":
 		err = listPackages(ctx, args)
+	case "package retire":
+		err = retirePackage(ctx, args)
 	case "staff add":
 		err = addStaff(ctx, args)
 	default:
@@ -67,18 +78,23 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `netlink-admin — the things nothing else can do yet
+	fmt.Fprint(os.Stderr, `netlink-admin — packages, and the first login
 
-  package add   -name-en -name-ar -price [-data-gb] [-hours] -days
-                [-up-mbps] [-down-mbps] [-region]
-  package list
-  staff add     -phone -name -password
+  package add    -name-en -name-ar -price [-data-gb] [-hours] -days
+                 [-up-mbps] [-down-mbps] [-region]
+  package list   [-all]
+  package retire -id
+  staff add      -phone -name -password [-role staff|admin]
 
 Environment:
   DATABASE_URL  required
 
 -data-gb and -hours may both be omitted, which means unlimited. Zero is not
 the same as unlimited and the database refuses it.
+
+-role admin is needed for the first account: setting an operator's revenue
+share and creating other logins both require it. Everything operational is
+staff. Create one admin, then use netlinkctl over HTTP for the rest.
 `)
 }
 
@@ -89,6 +105,31 @@ func connect(ctx context.Context) (*pgxpool.Pool, error) {
 	}
 	return pgxpool.New(ctx, url)
 }
+
+// cliActor records that this came from the command line, and who was at the
+// shell. See the same function in netlink-provision for why it is a system
+// actor rather than a staff one.
+func cliActor(what string) audit.Actor {
+	who := os.Getenv("SUDO_USER")
+	if who == "" {
+		who = os.Getenv("USER")
+	}
+	if who == "" {
+		who = "an unidentified shell"
+	}
+	return audit.System(fmt.Sprintf(
+		"netlink-admin %s, run on the server by %s", what, who))
+}
+
+func admin(ctx context.Context) (*store.Admin, func(), error) {
+	db, err := connect(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return store.New(db).Admin(), db.Close, nil
+}
+
+// ─── Packages ────────────────────────────────────────────────────────────
 
 func addPackage(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("package add", flag.ExitOnError)
@@ -105,154 +146,145 @@ func addPackage(ctx context.Context, args []string) error {
 	idleMin := fs.Int64("idle-minutes", 0, "close an idle session; omit for none")
 	_ = fs.Parse(args)
 
-	switch {
-	case *nameAR == "":
-		// Arabic is not optional. Most customers cannot read the English name,
-		// and a package they cannot read is a package they will not buy.
-		return errors.New("-name-ar is required")
-	case *days <= 0:
+	if *days <= 0 {
 		return errors.New("-days is required: a card must expire eventually")
-	case *price < 0:
-		return errors.New("-price cannot be negative")
-	}
-
-	name := map[string]string{"ar": *nameAR}
-	if *nameEN != "" {
-		name["en"] = *nameEN
-	}
-	nameJSON, err := json.Marshal(name)
-	if err != nil {
-		return err
 	}
 
 	// nil, not zero. The database refuses a limit of zero and nil means
 	// unlimited — they are different answers and this is the one place the
 	// difference is typed by a person.
-	var dataBytes, timeSeconds *int64
-	if *dataGB > 0 {
-		v := int64(*dataGB * 1024 * 1024 * 1024)
-		dataBytes = &v
-	}
-	if *hours > 0 {
-		v := int64(*hours * 3600)
-		timeSeconds = &v
-	}
-
-	var sessionSecs, idleSecs *int64
-	if *sessionMin > 0 {
-		v := *sessionMin * 60
-		sessionSecs = &v
-	}
-	if *idleMin > 0 {
-		v := *idleMin * 60
-		idleSecs = &v
+	in := store.NewPackage{
+		NameAR:          *nameAR,
+		NameEN:          *nameEN,
+		Price:           *price,
+		Region:          *region,
+		ValiditySeconds: *days * 86400,
+		UploadBPS:       int64(*upMbps * 1_000_000),
+		DownloadBPS:     int64(*downMbps * 1_000_000),
+		DataBytes:       optionalBytes(*dataGB),
+		TimeSeconds:     optionalSeconds(*hours * 3600),
+		SessionTimeoutSeconds: optionalSeconds(
+			float64(*sessionMin) * 60),
+		IdleTimeoutSeconds: optionalSeconds(float64(*idleMin) * 60),
 	}
 
-	var regionVal *string
-	if *region != "" {
-		regionVal = region
-	}
-
-	db, err := connect(ctx)
+	a, closeDB, err := admin(ctx)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer closeDB()
 
-	id := uuid.New()
-	const q = `
-		INSERT INTO packages
-			(id, name, price_minor, currency, region,
-			 data_limit_bytes, time_limit_seconds, validity_seconds,
-			 upload_bps, download_bps,
-			 session_timeout_seconds, idle_timeout_seconds, is_active)
-		VALUES ($1, $2, $3, 'YER', $4, $5, $6, $7, $8, $9, $10, $11, true)`
-
-	_, err = db.Exec(ctx, q, id, nameJSON, *price, regionVal,
-		dataBytes, timeSeconds, *days*86400,
-		int64(*upMbps*1_000_000), int64(*downMbps*1_000_000),
-		sessionSecs, idleSecs)
+	p, err := a.CreatePackage(ctx, cliActor("package add"), in)
 	if err != nil {
-		return fmt.Errorf("insert package: %w", err)
+		return err
 	}
 
-	fmt.Println(id)
+	fmt.Println(p.ID)
 	fmt.Fprintf(os.Stderr, "%s — %d YER, %s, %d days\n",
-		*nameAR, *price, describeLimit(dataBytes, timeSeconds), *days)
+		p.NameAR, p.Price, describeLimit(p.DataBytes, p.TimeSeconds),
+		p.ValiditySeconds/86400)
 	return nil
 }
 
+func optionalBytes(gb float64) *int64 {
+	if gb <= 0 {
+		return nil
+	}
+	v := int64(gb * 1024 * 1024 * 1024)
+	return &v
+}
+
+func optionalSeconds(secs float64) *int64 {
+	if secs <= 0 {
+		return nil
+	}
+	v := int64(secs)
+	return &v
+}
+
+func retirePackage(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("package retire", flag.ExitOnError)
+	id := fs.String("id", "", "package id")
+	_ = fs.Parse(args)
+
+	pkgID, err := uuid.Parse(*id)
+	if err != nil {
+		return fmt.Errorf("-id must be a uuid: %w", err)
+	}
+
+	a, closeDB, err := admin(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+
+	if err := a.RetirePackage(ctx, cliActor("package retire"), pkgID); err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "off sale. Cards already sold are unaffected.")
+	return nil
+}
+
+func listPackages(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("package list", flag.ExitOnError)
+	all := fs.Bool("all", false, "include packages that are no longer on sale")
+	_ = fs.Parse(args)
+
+	a, closeDB, err := admin(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+
+	list, err := a.ListPackages(ctx, *all)
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		fmt.Fprintln(os.Stderr, "no packages yet; nothing can be bought")
+		return nil
+	}
+
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tNAME\tPRICE\tLIMIT\tDAYS\tON SALE")
+	for _, p := range list {
+		name := p.NameAR
+		if name == "" {
+			name = p.NameEN
+		}
+		if name == "" {
+			name = "(unnamed)"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%d\t%v\n",
+			p.ID, name, p.Price, describeLimit(p.DataBytes, p.TimeSeconds),
+			p.ValiditySeconds/86400, p.Active)
+	}
+	return w.Flush()
+}
+
 func describeLimit(dataBytes, timeSeconds *int64) string {
+	const gb = 1024 * 1024 * 1024
 	switch {
 	case dataBytes == nil && timeSeconds == nil:
 		return "unlimited"
 	case dataBytes == nil:
 		return fmt.Sprintf("%.0f hours, unlimited data", float64(*timeSeconds)/3600)
 	case timeSeconds == nil:
-		return fmt.Sprintf("%.2f GB", float64(*dataBytes)/(1024*1024*1024))
+		return fmt.Sprintf("%.2f GB", float64(*dataBytes)/gb)
 	default:
 		return fmt.Sprintf("%.2f GB or %.0f hours",
-			float64(*dataBytes)/(1024*1024*1024), float64(*timeSeconds)/3600)
+			float64(*dataBytes)/gb, float64(*timeSeconds)/3600)
 	}
 }
 
-func listPackages(ctx context.Context, _ []string) error {
-	db, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-
-	// COALESCE, because name is jsonb and nothing forces an "ar" key to be
-	// there. `package add` requires one, but rows created by anything else may
-	// not have it — the first run of this command hit exactly that and failed
-	// with "cannot scan NULL into *string". A listing that crashes on data it
-	// did not create is not a listing.
-	const q = `
-		SELECT id,
-		       COALESCE(name->>'ar', name->>'en', '(unnamed)'),
-		       price_minor, data_limit_bytes, time_limit_seconds,
-		       validity_seconds, is_active
-		FROM packages ORDER BY sort_order, price_minor`
-
-	rows, err := db.Query(ctx, q)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tNAME\tPRICE\tLIMIT\tDAYS\tON SALE")
-
-	n := 0
-	for rows.Next() {
-		var id uuid.UUID
-		var name string
-		var price, validity int64
-		var data, timeSecs *int64
-		var active bool
-		if err := rows.Scan(&id, &name, &price, &data, &timeSecs, &validity, &active); err != nil {
-			return err
-		}
-		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%d\t%v\n",
-			id, name, price, describeLimit(data, timeSecs), validity/86400, active)
-		n++
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if n == 0 {
-		fmt.Fprintln(os.Stderr, "no packages yet; nothing can be bought")
-		return nil
-	}
-	return w.Flush()
-}
+// ─── The first login ─────────────────────────────────────────────────────
 
 func addStaff(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("staff add", flag.ExitOnError)
 	phone := fs.String("phone", "", "E.164, e.g. +967771234567")
 	name := fs.String("name", "", "full name")
 	password := fs.String("password", "", "at least 8 characters")
+	role := fs.String("role", "staff", "staff or admin")
 	_ = fs.Parse(args)
 
 	switch {
@@ -260,8 +292,6 @@ func addStaff(ctx context.Context, args []string) error {
 		return errors.New("-phone is required")
 	case !strings.HasPrefix(*phone, "+"):
 		return errors.New("-phone must be E.164 and start with +")
-	case *name == "":
-		return errors.New("-name is required")
 	case len(*password) < 8:
 		return errors.New("-password must be at least 8 characters")
 	}
@@ -273,34 +303,33 @@ func addStaff(ctx context.Context, args []string) error {
 		return fmt.Errorf("hash password: %w", err)
 	}
 
-	db, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-
 	// phone_hash exactly as the registration path computes it: SHA-256 of the
 	// E.164 number, unkeyed. internal/store/auth.go says why it is a plain hash
 	// — "so a supplier can match their contacts without ever uploading an
 	// address book".
 	//
-	// Computing it the same way matters. I first wrote the raw number here and
-	// noted in a comment that the account would not be able to sign in, which
-	// would have made this tool produce a staff user that cannot do the one
-	// thing it exists for: settle is staff-only and needs a token.
+	// Computing it the same way matters. Written as the raw number here, the
+	// account would be created and then be unable to sign in, which is the one
+	// thing it exists to do.
 	sum := sha256.Sum256([]byte(*phone))
 
-	id := uuid.New()
-	const q = `
-		INSERT INTO users (id, phone_e164, phone_hash, full_name, role, status,
-		                   password_hash, locale)
-		VALUES ($1, $2, $3, $4, 'staff', 'active', $5, 'ar')`
+	a, closeDB, err := admin(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
 
-	if _, err := db.Exec(ctx, q, id, *phone, sum[:], *name, hash); err != nil {
-		return fmt.Errorf("insert staff user: %w", err)
+	id, err := a.CreateStaff(ctx, cliActor("staff add"), store.NewStaff{
+		Phone:        *phone,
+		FullName:     *name,
+		PasswordHash: hash,
+		Role:         *role,
+	}, sum[:])
+	if err != nil {
+		return err
 	}
 
 	fmt.Println(id)
-	fmt.Fprintf(os.Stderr, "staff account for %s created\n", *phone)
+	fmt.Fprintf(os.Stderr, "%s account for %s created\n", *role, *phone)
 	return nil
 }

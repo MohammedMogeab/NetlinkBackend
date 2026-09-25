@@ -187,13 +187,33 @@ func withUser(ctx context.Context, userID uuid.UUID, role string) context.Contex
 // object being read belongs to the caller — API.md section 12.5. Returning
 // another customer's card is handing a stranger a working voucher.
 func RequireRole(role string) func(http.Handler) http.Handler {
+	return RequireAnyRole(role)
+}
+
+// RequireAnyRole allows a token carrying any one of the roles listed.
+//
+// Deliberately a list and not a hierarchy. "admin implies staff" reads as
+// obvious and then the one place it is not — an admin-only route that staff
+// must never reach — is the place somebody relies on the implication. Listing
+// both roles at every route is two more words and no inference to get wrong.
+//
+// Called with no roles it refuses everything. A route that lost its role list
+// to a bad edit must close, not open.
+func RequireAnyRole(roles ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if RoleOf(r.Context()) != role {
-				Fail(w, r, Forbidden, "This account cannot do that.")
-				return
+			// With no token at all RoleOf returns "", which matches nothing
+			// here, so this fails closed even if Authenticated was forgotten.
+			// That is a weaker guarantee than running Authenticated and should
+			// not be relied on — but it is the safe direction to fail in.
+			got := RoleOf(r.Context())
+			for _, want := range roles {
+				if got == want && got != "" {
+					next.ServeHTTP(w, r)
+					return
+				}
 			}
-			next.ServeHTTP(w, r)
+			Fail(w, r, Forbidden, "This account cannot do that.")
 		})
 	}
 }

@@ -1,0 +1,855 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
+)
+
+// Admin is the write side of everything the team does.
+//
+// Until now these rows were created by two command-line tools that each held
+// their own SQL, which meant every person doing this work needed a login on the
+// server that holds every RADIUS secret in the country — and nothing recorded
+// who did what. Both tools now call this, and so does the HTTP API, so there is
+// one implementation and one audit trail rather than two of each.
+//
+// ─── Why every method takes an audit.Actor ───────────────────────────────
+//
+// Not a context value. An actor read from the context is an actor that can be
+// absent, and the compiler cannot tell you which of thirty call sites forgot
+// it. As a parameter it cannot be left out, and Valid() refuses the zero value
+// before any work is done rather than after.
+//
+// ─── Why every write is a transaction ────────────────────────────────────
+//
+// The audit row commits with the change it records. Written separately, a crash
+// between the two leaves either a change nobody can account for or a record of
+// something that did not happen — and afterwards there is no way to tell which
+// of the two you are looking at.
+type Admin struct{ p *Postgres }
+
+func (p *Postgres) Admin() *Admin { return &Admin{p: p} }
+
+var (
+	ErrNoOperator   = errors.New("operator does not exist")
+	ErrNoSite       = errors.New("site does not exist")
+	ErrNoPackage    = errors.New("package does not exist")
+	ErrPhoneTaken   = errors.New("an account with that phone number already exists")
+	ErrBadActor     = errors.New("who is doing this was not recorded")
+	ErrNothingToSet = errors.New("nothing to change")
+)
+
+// inTx runs fn in a transaction and commits only if it returns nil.
+//
+// The deferred Rollback is not belt and braces: fn can return an error at any
+// of several points, and without it each of those paths has to remember. A
+// rollback after a successful commit is a no-op, which is why this is safe.
+func (a *Admin) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
+	tx, err := a.p.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// ─── Operators ───────────────────────────────────────────────────────────
+
+// Operator is a business that owns routers and is paid for the traffic on them.
+type Operator struct {
+	ID              uuid.UUID
+	LegalName       string
+	Status          string
+	RevenueShareBPS int
+	OnboardedAt     *time.Time
+	CreatedAt       time.Time
+
+	// Sites and Routers are counts, not lists. The one question anybody asks
+	// of a list of operators is whether each has anything running yet.
+	Sites   int
+	Routers int
+}
+
+// NewOperator is what the caller supplies.
+type NewOperator struct {
+	LegalName string
+
+	// RevenueShareBPS is basis points: 1500 is 15%. An integer, never a float,
+	// because a share stored as 0.15 is a share that becomes 0.1499999 on some
+	// machine and then a payout that does not reconcile.
+	RevenueShareBPS int
+}
+
+func (a *Admin) CreateOperator(ctx context.Context, actor audit.Actor,
+	in NewOperator) (Operator, error) {
+
+	if !actor.Valid() {
+		return Operator{}, ErrBadActor
+	}
+	if in.LegalName == "" {
+		return Operator{}, errors.New("legal name is required")
+	}
+	if in.RevenueShareBPS < 0 || in.RevenueShareBPS > 10000 {
+		return Operator{}, fmt.Errorf(
+			"revenue share %d is not between 0 and 10000 basis points", in.RevenueShareBPS)
+	}
+
+	var op Operator
+	err := a.inTx(ctx, func(tx pgx.Tx) error {
+		const q = `
+			INSERT INTO operators (id, legal_name, revenue_share_bps, status)
+			VALUES ($1, $2, $3, 'active')
+			RETURNING id, legal_name, status, revenue_share_bps, onboarded_at, created_at`
+
+		if err := tx.QueryRow(ctx, q, uuid.New(), in.LegalName, in.RevenueShareBPS).
+			Scan(&op.ID, &op.LegalName, &op.Status, &op.RevenueShareBPS,
+				&op.OnboardedAt, &op.CreatedAt); err != nil {
+			return fmt.Errorf("insert operator: %w", err)
+		}
+
+		e := actor.Entry(audit.OperatorCreated)
+		e.TargetType = "operator"
+		e.TargetID = &op.ID
+		e.After = map[string]any{
+			"legalName":       op.LegalName,
+			"revenueShareBps": op.RevenueShareBPS,
+			"status":          op.Status,
+		}
+		return audit.Log(ctx, tx, e)
+	})
+	return op, err
+}
+
+// OperatorPatch is a change to an operator. A nil field is left alone.
+//
+// Pointers rather than values, because zero is a real revenue share — it is
+// what every operator starts on — and a struct of values cannot distinguish
+// "set the share to nothing" from "do not touch the share".
+type OperatorPatch struct {
+	LegalName       *string
+	Status          *string
+	RevenueShareBPS *int
+}
+
+func (a *Admin) UpdateOperator(ctx context.Context, actor audit.Actor,
+	id uuid.UUID, patch OperatorPatch) (Operator, error) {
+
+	if !actor.Valid() {
+		return Operator{}, ErrBadActor
+	}
+	if patch.LegalName == nil && patch.Status == nil && patch.RevenueShareBPS == nil {
+		return Operator{}, ErrNothingToSet
+	}
+	if patch.RevenueShareBPS != nil &&
+		(*patch.RevenueShareBPS < 0 || *patch.RevenueShareBPS > 10000) {
+		return Operator{}, fmt.Errorf(
+			"revenue share %d is not between 0 and 10000 basis points", *patch.RevenueShareBPS)
+	}
+
+	var op Operator
+	err := a.inTx(ctx, func(tx pgx.Tx) error {
+		// Read the old values first, inside the transaction. The audit row has
+		// to say what the share was as well as what it became: "changed to 25%"
+		// is not evidence of anything without the number it replaced.
+		var before Operator
+		const read = `
+			SELECT id, legal_name, status, revenue_share_bps, onboarded_at, created_at
+			FROM operators WHERE id = $1 FOR UPDATE`
+
+		if err := tx.QueryRow(ctx, read, id).Scan(&before.ID, &before.LegalName,
+			&before.Status, &before.RevenueShareBPS, &before.OnboardedAt,
+			&before.CreatedAt); err != nil {
+
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("%w: %s", ErrNoOperator, id)
+			}
+			return err
+		}
+
+		// COALESCE against typed nulls, so one statement handles any combination
+		// of fields instead of assembling SQL from strings.
+		const q = `
+			UPDATE operators
+			SET legal_name        = COALESCE($2, legal_name),
+			    status            = COALESCE($3, status),
+			    revenue_share_bps = COALESCE($4, revenue_share_bps)
+			WHERE id = $1
+			RETURNING id, legal_name, status, revenue_share_bps, onboarded_at, created_at`
+
+		if err := tx.QueryRow(ctx, q, id, patch.LegalName, patch.Status,
+			patch.RevenueShareBPS).Scan(&op.ID, &op.LegalName, &op.Status,
+			&op.RevenueShareBPS, &op.OnboardedAt, &op.CreatedAt); err != nil {
+			return fmt.Errorf("update operator: %w", err)
+		}
+
+		e := actor.Entry(audit.OperatorUpdated)
+		e.TargetType = "operator"
+		e.TargetID = &op.ID
+		e.Before = map[string]any{
+			"legalName":       before.LegalName,
+			"status":          before.Status,
+			"revenueShareBps": before.RevenueShareBPS,
+		}
+		e.After = map[string]any{
+			"legalName":       op.LegalName,
+			"status":          op.Status,
+			"revenueShareBps": op.RevenueShareBPS,
+		}
+		return audit.Log(ctx, tx, e)
+	})
+	return op, err
+}
+
+func (a *Admin) ListOperators(ctx context.Context) ([]Operator, error) {
+	// The counts come from the same query. Two round trips per operator is what
+	// turns a list of forty into a page that takes a second to open.
+	const q = `
+		SELECT o.id, o.legal_name, o.status, o.revenue_share_bps,
+		       o.onboarded_at, o.created_at,
+		       (SELECT count(*) FROM sites   s WHERE s.operator_id = o.id),
+		       (SELECT count(*) FROM routers r WHERE r.operator_id = o.id
+		                                         AND r.status <> 'removed')
+		FROM operators o
+		ORDER BY o.legal_name`
+
+	rows, err := a.p.db.Query(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []Operator{}
+	for rows.Next() {
+		var o Operator
+		if err := rows.Scan(&o.ID, &o.LegalName, &o.Status, &o.RevenueShareBPS,
+			&o.OnboardedAt, &o.CreatedAt, &o.Sites, &o.Routers); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+func (a *Admin) GetOperator(ctx context.Context, id uuid.UUID) (Operator, error) {
+	const q = `
+		SELECT o.id, o.legal_name, o.status, o.revenue_share_bps,
+		       o.onboarded_at, o.created_at,
+		       (SELECT count(*) FROM sites   s WHERE s.operator_id = o.id),
+		       (SELECT count(*) FROM routers r WHERE r.operator_id = o.id
+		                                         AND r.status <> 'removed')
+		FROM operators o WHERE o.id = $1`
+
+	var o Operator
+	err := a.p.db.QueryRow(ctx, q, id).Scan(&o.ID, &o.LegalName, &o.Status,
+		&o.RevenueShareBPS, &o.OnboardedAt, &o.CreatedAt, &o.Sites, &o.Routers)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Operator{}, fmt.Errorf("%w: %s", ErrNoOperator, id)
+	}
+	return o, err
+}
+
+// ─── Sites ───────────────────────────────────────────────────────────────
+
+// Site is one shop, cafe or building.
+type Site struct {
+	ID         uuid.UUID
+	OperatorID uuid.UUID
+	Name       string
+	City       string
+	District   *string
+	Status     string
+	CreatedAt  time.Time
+
+	// OperatorName so a list of sites is readable without a second request.
+	OperatorName string
+	Routers      int
+}
+
+type NewSite struct {
+	OperatorID uuid.UUID
+	Name       string
+	City       string
+	District   string
+}
+
+func (a *Admin) CreateSite(ctx context.Context, actor audit.Actor,
+	in NewSite) (Site, error) {
+
+	if !actor.Valid() {
+		return Site{}, ErrBadActor
+	}
+	if in.Name == "" || in.City == "" {
+		return Site{}, errors.New("name and city are required")
+	}
+
+	var s Site
+	err := a.inTx(ctx, func(tx pgx.Tx) error {
+		// Checked here so the error names the operator instead of quoting a
+		// foreign key constraint at somebody who typed one wrong character.
+		if err := tx.QueryRow(ctx,
+			`SELECT legal_name FROM operators WHERE id = $1`,
+			in.OperatorID).Scan(&s.OperatorName); err != nil {
+
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("%w: %s", ErrNoOperator, in.OperatorID)
+			}
+			return err
+		}
+
+		const q = `
+			INSERT INTO sites (id, operator_id, name, city, district, status)
+			VALUES ($1, $2, $3, $4, NULLIF($5, ''), 'active')
+			RETURNING id, operator_id, name, city, district, status, created_at`
+
+		if err := tx.QueryRow(ctx, q, uuid.New(), in.OperatorID, in.Name,
+			in.City, in.District).Scan(&s.ID, &s.OperatorID, &s.Name, &s.City,
+			&s.District, &s.Status, &s.CreatedAt); err != nil {
+			return fmt.Errorf("insert site: %w", err)
+		}
+
+		e := actor.Entry(audit.SiteCreated)
+		e.TargetType = "site"
+		e.TargetID = &s.ID
+		e.After = map[string]any{
+			"operatorId": s.OperatorID.String(),
+			"name":       s.Name,
+			"city":       s.City,
+		}
+		return audit.Log(ctx, tx, e)
+	})
+	return s, err
+}
+
+// ListSites returns every site, or only one operator's when operatorID is set.
+func (a *Admin) ListSites(ctx context.Context, operatorID *uuid.UUID) ([]Site, error) {
+	// $1 IS NULL OR ... rather than two queries. One statement cannot drift
+	// away from the other when a column is added to the list.
+	const q = `
+		SELECT s.id, s.operator_id, s.name, s.city, s.district, s.status,
+		       s.created_at, o.legal_name,
+		       (SELECT count(*) FROM routers r WHERE r.site_id = s.id
+		                                         AND r.status <> 'removed')
+		FROM sites s
+		JOIN operators o ON o.id = s.operator_id
+		WHERE ($1::uuid IS NULL OR s.operator_id = $1)
+		ORDER BY o.legal_name, s.city, s.name`
+
+	rows, err := a.p.db.Query(ctx, q, operatorID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []Site{}
+	for rows.Next() {
+		var s Site
+		if err := rows.Scan(&s.ID, &s.OperatorID, &s.Name, &s.City, &s.District,
+			&s.Status, &s.CreatedAt, &s.OperatorName, &s.Routers); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// ─── Routers ─────────────────────────────────────────────────────────────
+
+// Router is one MikroTik, with everything a person asks about it.
+//
+// Reads only. Creating a router means minting secrets and rendering a config,
+// which is internal/provision's job — this reports on what that produced.
+type Router struct {
+	ID         uuid.UUID
+	SiteID     uuid.UUID
+	OperatorID uuid.UUID
+	Name       string
+	NAS        string
+	Status     string
+	Version    *string
+	Board      *string
+	LastSeenAt *time.Time
+	CreatedAt  time.Time
+
+	SiteName     string
+	OperatorName string
+
+	// TunnelIP is empty until an address is assigned, which is never in
+	// practice — Enrol assigns one — but the LEFT JOIN makes it possible and a
+	// listing must not fail on it.
+	TunnelIP string
+
+	// HasKey is the difference between a router that can connect and one that
+	// is still waiting for its operator to run the config.
+	HasKey bool
+
+	// Revision is the highest config revision recorded for this router.
+	Revision int
+}
+
+type RouterFilter struct {
+	OperatorID *uuid.UUID
+	SiteID     *uuid.UUID
+	Status     string
+}
+
+func (a *Admin) ListRouters(ctx context.Context, f RouterFilter) ([]Router, error) {
+	const q = `
+		SELECT r.id, r.site_id, r.operator_id, r.name, r.nas_identifier,
+		       r.status, r.routeros_version, r.board_model, r.last_seen_at,
+		       r.created_at, s.name, o.legal_name,
+		       COALESCE(host(p.allowed_ip), ''),
+		       (p.public_key IS NOT NULL),
+		       COALESCE((SELECT max(revision) FROM config_revisions c
+		                 WHERE c.router_id = r.id), 0)
+		FROM routers r
+		JOIN sites     s ON s.id = r.site_id
+		JOIN operators o ON o.id = r.operator_id
+		LEFT JOIN wg_peers p ON p.router_id = r.id
+		WHERE r.status <> 'removed'
+		  AND ($1::uuid IS NULL OR r.operator_id = $1)
+		  AND ($2::uuid IS NULL OR r.site_id     = $2)
+		  AND ($3 = ''         OR r.status       = $3)
+		ORDER BY o.legal_name, s.name, r.name`
+
+	rows, err := a.p.db.Query(ctx, q, f.OperatorID, f.SiteID, f.Status)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	return scanRouters(rows)
+}
+
+func (a *Admin) GetRouter(ctx context.Context, id uuid.UUID) (Router, error) {
+	const q = `
+		SELECT r.id, r.site_id, r.operator_id, r.name, r.nas_identifier,
+		       r.status, r.routeros_version, r.board_model, r.last_seen_at,
+		       r.created_at, s.name, o.legal_name,
+		       COALESCE(host(p.allowed_ip), ''),
+		       (p.public_key IS NOT NULL),
+		       COALESCE((SELECT max(revision) FROM config_revisions c
+		                 WHERE c.router_id = r.id), 0)
+		FROM routers r
+		JOIN sites     s ON s.id = r.site_id
+		JOIN operators o ON o.id = r.operator_id
+		LEFT JOIN wg_peers p ON p.router_id = r.id
+		WHERE r.id = $1`
+
+	rows, err := a.p.db.Query(ctx, q, id)
+	if err != nil {
+		return Router{}, err
+	}
+	defer rows.Close()
+
+	list, err := scanRouters(rows)
+	if err != nil {
+		return Router{}, err
+	}
+	if len(list) == 0 {
+		return Router{}, fmt.Errorf("%w: %s", ErrNoRouterRow, id)
+	}
+	return list[0], nil
+}
+
+// ErrNoRouterRow is separate from provision.ErrNoRouter on purpose: this
+// package must not import provision, which imports nothing from here either.
+var ErrNoRouterRow = errors.New("router does not exist")
+
+func scanRouters(rows pgx.Rows) ([]Router, error) {
+	out := []Router{}
+	for rows.Next() {
+		var r Router
+		if err := rows.Scan(&r.ID, &r.SiteID, &r.OperatorID, &r.Name, &r.NAS,
+			&r.Status, &r.Version, &r.Board, &r.LastSeenAt, &r.CreatedAt,
+			&r.SiteName, &r.OperatorName, &r.TunnelIP, &r.HasKey,
+			&r.Revision); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ─── Packages ────────────────────────────────────────────────────────────
+
+// Package is one thing a customer can buy.
+type Package struct {
+	ID       uuid.UUID
+	NameAR   string
+	NameEN   string
+	Price    int64
+	Currency string
+	Region   *string
+
+	// DataBytes and TimeSeconds are nil for unlimited. Zero is not unlimited
+	// and the database refuses it — see migration 0003.
+	DataBytes   *int64
+	TimeSeconds *int64
+
+	ValiditySeconds int64
+	UploadBPS       int64
+	DownloadBPS     int64
+
+	SessionTimeoutSeconds *int64
+	IdleTimeoutSeconds    *int64
+
+	Active    bool
+	SortOrder int
+	CreatedAt time.Time
+}
+
+// NewPackage is what a person types. The nil-means-unlimited rule is the
+// caller's to get right, and it is the one thing about packages that is easy to
+// get wrong: a package created with a zero data limit is a package that sells
+// and then lets nobody online.
+type NewPackage struct {
+	NameAR string
+	NameEN string
+	Price  int64
+	Region string
+
+	DataBytes   *int64
+	TimeSeconds *int64
+
+	ValiditySeconds int64
+	UploadBPS       int64
+	DownloadBPS     int64
+
+	SessionTimeoutSeconds *int64
+	IdleTimeoutSeconds    *int64
+}
+
+func (a *Admin) CreatePackage(ctx context.Context, actor audit.Actor,
+	in NewPackage) (Package, error) {
+
+	if !actor.Valid() {
+		return Package{}, ErrBadActor
+	}
+	switch {
+	case in.NameAR == "":
+		// Arabic is not optional. Most customers cannot read the English name,
+		// and a package they cannot read is a package they will not buy.
+		return Package{}, errors.New("an Arabic name is required")
+	case in.ValiditySeconds <= 0:
+		return Package{}, errors.New("validity is required: a card must expire eventually")
+	case in.Price < 0:
+		return Package{}, errors.New("price cannot be negative")
+	case in.UploadBPS <= 0 || in.DownloadBPS <= 0:
+		return Package{}, errors.New("upload and download speeds are required")
+	case in.DataBytes != nil && *in.DataBytes <= 0:
+		return Package{}, errors.New(
+			"a data limit of zero is not unlimited; leave it unset for unlimited")
+	case in.TimeSeconds != nil && *in.TimeSeconds <= 0:
+		return Package{}, errors.New(
+			"a time limit of zero is not unlimited; leave it unset for unlimited")
+	}
+
+	name := map[string]string{"ar": in.NameAR}
+	if in.NameEN != "" {
+		name["en"] = in.NameEN
+	}
+	nameJSON, err := json.Marshal(name)
+	if err != nil {
+		return Package{}, err
+	}
+
+	var p Package
+	err = a.inTx(ctx, func(tx pgx.Tx) error {
+		const q = `
+			INSERT INTO packages
+				(id, name, price_minor, currency, region,
+				 data_limit_bytes, time_limit_seconds, validity_seconds,
+				 upload_bps, download_bps,
+				 session_timeout_seconds, idle_timeout_seconds, is_active)
+			VALUES ($1, $2, $3, 'YER', NULLIF($4, ''), $5, $6, $7, $8, $9,
+			        $10, $11, true)
+			RETURNING id, price_minor, currency, region, data_limit_bytes,
+			          time_limit_seconds, validity_seconds, upload_bps,
+			          download_bps, session_timeout_seconds,
+			          idle_timeout_seconds, is_active, sort_order, created_at`
+
+		if err := tx.QueryRow(ctx, q, uuid.New(), nameJSON, in.Price, in.Region,
+			in.DataBytes, in.TimeSeconds, in.ValiditySeconds,
+			in.UploadBPS, in.DownloadBPS,
+			in.SessionTimeoutSeconds, in.IdleTimeoutSeconds).
+			Scan(&p.ID, &p.Price, &p.Currency, &p.Region, &p.DataBytes,
+				&p.TimeSeconds, &p.ValiditySeconds, &p.UploadBPS, &p.DownloadBPS,
+				&p.SessionTimeoutSeconds, &p.IdleTimeoutSeconds, &p.Active,
+				&p.SortOrder, &p.CreatedAt); err != nil {
+			return fmt.Errorf("insert package: %w", err)
+		}
+		p.NameAR, p.NameEN = in.NameAR, in.NameEN
+
+		e := actor.Entry(audit.PackageCreated)
+		e.TargetType = "package"
+		e.TargetID = &p.ID
+		e.After = map[string]any{
+			"nameAr":     p.NameAR,
+			"priceMinor": p.Price,
+			// Recorded as the words, not the numbers, because "unlimited" is
+			// the fact that matters and a nil in a jsonb field reads as absent
+			// rather than as a decision somebody made.
+			"limit":    describePackageLimit(p.DataBytes, p.TimeSeconds),
+			"validity": p.ValiditySeconds,
+		}
+		return audit.Log(ctx, tx, e)
+	})
+	return p, err
+}
+
+// RetirePackage takes a package off sale.
+//
+// It is never deleted. Cards already sold reference it for their speed limits
+// and validity, and a card whose package vanished is a card that cannot be
+// authenticated.
+func (a *Admin) RetirePackage(ctx context.Context, actor audit.Actor, id uuid.UUID) error {
+	if !actor.Valid() {
+		return ErrBadActor
+	}
+
+	return a.inTx(ctx, func(tx pgx.Tx) error {
+		var wasActive bool
+		var nameAR *string
+		if err := tx.QueryRow(ctx,
+			`SELECT is_active, name->>'ar' FROM packages WHERE id = $1 FOR UPDATE`,
+			id).Scan(&wasActive, &nameAR); err != nil {
+
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("%w: %s", ErrNoPackage, id)
+			}
+			return err
+		}
+		if !wasActive {
+			// Not an error. Retiring a retired package is the state the caller
+			// wanted, and failing would make a retry look like a problem.
+			return nil
+		}
+
+		if _, err := tx.Exec(ctx,
+			`UPDATE packages SET is_active = false WHERE id = $1`, id); err != nil {
+			return fmt.Errorf("retire package: %w", err)
+		}
+
+		e := actor.Entry(audit.PackageRetired)
+		e.TargetType = "package"
+		e.TargetID = &id
+		e.Before = map[string]any{"isActive": true, "nameAr": nameAR}
+		e.After = map[string]any{"isActive": false}
+		return audit.Log(ctx, tx, e)
+	})
+}
+
+// ListPackages returns the catalogue. Retired ones are included only when asked
+// for, because the common question is what is on sale now.
+func (a *Admin) ListPackages(ctx context.Context, includeRetired bool) ([]Package, error) {
+	const q = `
+		SELECT id,
+		       COALESCE(name->>'ar', ''), COALESCE(name->>'en', ''),
+		       price_minor, currency, region,
+		       data_limit_bytes, time_limit_seconds, validity_seconds,
+		       upload_bps, download_bps,
+		       session_timeout_seconds, idle_timeout_seconds,
+		       is_active, sort_order, created_at
+		FROM packages
+		WHERE ($1 OR is_active)
+		ORDER BY sort_order, price_minor`
+
+	rows, err := a.p.db.Query(ctx, q, includeRetired)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []Package{}
+	for rows.Next() {
+		var p Package
+		if err := rows.Scan(&p.ID, &p.NameAR, &p.NameEN, &p.Price, &p.Currency,
+			&p.Region, &p.DataBytes, &p.TimeSeconds, &p.ValiditySeconds,
+			&p.UploadBPS, &p.DownloadBPS, &p.SessionTimeoutSeconds,
+			&p.IdleTimeoutSeconds, &p.Active, &p.SortOrder,
+			&p.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// describePackageLimit says what a package gives, in words.
+func describePackageLimit(dataBytes, timeSeconds *int64) string {
+	const gb = 1024 * 1024 * 1024
+	switch {
+	case dataBytes == nil && timeSeconds == nil:
+		return "unlimited"
+	case dataBytes == nil:
+		return fmt.Sprintf("%.0f hours, unlimited data", float64(*timeSeconds)/3600)
+	case timeSeconds == nil:
+		return fmt.Sprintf("%.2f GB", float64(*dataBytes)/gb)
+	default:
+		return fmt.Sprintf("%.2f GB or %.0f hours",
+			float64(*dataBytes)/gb, float64(*timeSeconds)/3600)
+	}
+}
+
+// ─── Staff and admin logins ──────────────────────────────────────────────
+
+// NewStaff creates a login for somebody on the team.
+//
+// PasswordHash, not a password: hashing belongs to internal/auth and this
+// package must not be able to choose a weaker one. A staff account with a
+// weaker hash than a customer's would be the easiest way in.
+type NewStaff struct {
+	Phone        string
+	FullName     string
+	PasswordHash string
+
+	// Role is 'staff' or 'admin'. Nothing here may create a customer or a
+	// supplier: those come from registration, which clamps the role itself.
+	Role string
+}
+
+func (a *Admin) CreateStaff(ctx context.Context, actor audit.Actor,
+	in NewStaff, phoneHash []byte) (uuid.UUID, error) {
+
+	if !actor.Valid() {
+		return uuid.Nil, ErrBadActor
+	}
+	switch {
+	case in.Phone == "":
+		return uuid.Nil, errors.New("a phone number is required")
+	case in.FullName == "":
+		return uuid.Nil, errors.New("a name is required")
+	case in.PasswordHash == "":
+		return uuid.Nil, errors.New("a password hash is required")
+	case in.Role != "staff" && in.Role != "admin":
+		// Refused rather than defaulted to staff. A typo'd role that quietly
+		// became the lower privilege would be a puzzling permission failure
+		// later; one that quietly became the higher would be much worse.
+		return uuid.Nil, fmt.Errorf("role must be staff or admin, not %q", in.Role)
+	case len(phoneHash) != 32:
+		return uuid.Nil, errors.New("phone hash must be 32 bytes (sha-256)")
+	}
+
+	id := uuid.New()
+	err := a.inTx(ctx, func(tx pgx.Tx) error {
+		const q = `
+			INSERT INTO users (id, phone_e164, phone_hash, full_name, role,
+			                   status, password_hash, locale)
+			VALUES ($1, $2, $3, $4, $5, 'active', $6, 'ar')`
+
+		if _, err := tx.Exec(ctx, q, id, in.Phone, phoneHash, in.FullName,
+			in.Role, in.PasswordHash); err != nil {
+
+			// 23505 is unique_violation. Reported as the thing that happened,
+			// because "insert failed" sends somebody to the logs to find out
+			// that a colleague already has an account.
+			var pge *pgconn.PgError
+			if errors.As(err, &pge) && pge.Code == "23505" {
+				return fmt.Errorf("%w: %s", ErrPhoneTaken, in.Phone)
+			}
+			return fmt.Errorf("insert user: %w", err)
+		}
+
+		e := actor.Entry(audit.StaffCreated)
+		e.TargetType = "user"
+		e.TargetID = &id
+		// The phone number is in the row already and this table is read by
+		// reports and exported for disputes. The name and role are what a
+		// reader needs; the number adds nothing and spreads it further.
+		e.After = map[string]any{"fullName": in.FullName, "role": in.Role}
+		return audit.Log(ctx, tx, e)
+	})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
+}
+
+// ─── Reading the audit log ───────────────────────────────────────────────
+
+// AuditRow is one recorded action, ready to display.
+type AuditRow struct {
+	ID         uuid.UUID
+	At         time.Time
+	ActorID    *uuid.UUID
+	ActorType  string
+	ActorName  string
+	Action     string
+	TargetType *string
+	TargetID   *uuid.UUID
+	Before     json.RawMessage
+	After      json.RawMessage
+	Reason     *string
+}
+
+type AuditFilter struct {
+	ActorID    *uuid.UUID
+	Action     string
+	TargetID   *uuid.UUID
+	Since      *time.Time
+	Until      *time.Time
+	Limit      int
+	BeforeTime *time.Time // keyset paging: rows older than this
+}
+
+// ListAudit reads the log newest first.
+//
+// Paged by timestamp rather than OFFSET. This table only grows, and an OFFSET
+// deep into it re-reads everything before it — so the further back somebody
+// looks, the slower it gets, which is exactly backwards for a table whose
+// oldest rows are the ones a dispute is about.
+func (a *Admin) ListAudit(ctx context.Context, f AuditFilter) ([]AuditRow, error) {
+	limit := f.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+
+	const q = `
+		SELECT l.id, l.at, l.actor_id, l.actor_type,
+		       COALESCE(u.full_name, ''),
+		       l.action, l.target_type, l.target_id,
+		       l.before, l.after, l.reason
+		FROM audit_log l
+		LEFT JOIN users u ON u.id = l.actor_id
+		WHERE ($1::uuid IS NULL        OR l.actor_id  = $1)
+		  AND ($2 = ''                 OR l.action    = $2)
+		  AND ($3::uuid IS NULL        OR l.target_id = $3)
+		  AND ($4::timestamptz IS NULL OR l.at >= $4)
+		  AND ($5::timestamptz IS NULL OR l.at <= $5)
+		  AND ($6::timestamptz IS NULL OR l.at <  $6)
+		ORDER BY l.at DESC, l.id DESC
+		LIMIT $7`
+
+	rows, err := a.p.db.Query(ctx, q, f.ActorID, f.Action, f.TargetID,
+		f.Since, f.Until, f.BeforeTime, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []AuditRow{}
+	for rows.Next() {
+		var r AuditRow
+		if err := rows.Scan(&r.ID, &r.At, &r.ActorID, &r.ActorType, &r.ActorName,
+			&r.Action, &r.TargetType, &r.TargetID, &r.Before, &r.After,
+			&r.Reason); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

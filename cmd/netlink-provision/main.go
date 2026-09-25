@@ -37,8 +37,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/provision"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
 
 func main() {
@@ -136,11 +138,45 @@ func ipamFor(db *pgxpool.Pool) (*provision.IPAM, error) {
 		netip.MustParseAddr("10.77.0.1"))
 }
 
+// cliActor records that an action came from this tool, and who was at the shell.
+//
+// A system actor, not a staff one, because there is no token here and no user id
+// to put in the row. Inventing one would be worse than leaving it null: the
+// audit log would name a person who did not necessarily do it.
+//
+// The shell user goes in the reason instead. It is weaker evidence than a token
+// — anybody who can run this can set USER — but it is what is available, and it
+// is the difference between "a command-line tool did this" and nothing at all.
+//
+// SUDO_USER first: the wrapper on the server re-execs under sudo, so USER is
+// root by the time this runs and SUDO_USER is the person who typed the command.
+func cliActor(what string) audit.Actor {
+	who := os.Getenv("SUDO_USER")
+	if who == "" {
+		who = os.Getenv("USER")
+	}
+	if who == "" {
+		who = "an unidentified shell"
+	}
+	return audit.System(fmt.Sprintf(
+		"netlink-provision %s, run on the server by %s", what, who))
+}
+
 // ─── Commands ────────────────────────────────────────────────────────────
 
+// cmdOperator and cmdSite go through store.Admin rather than holding their own
+// INSERT.
+//
+// They used to have one each, which meant the HTTP API and this tool were two
+// implementations of the same rule — and only one of them would have got the
+// audit row, the revenue-share range check, and the "this site belongs to a
+// different operator" refusal. Two implementations of a money rule is the shape
+// of bug that takes months to find.
 func cmdOperator(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("operator", flag.ExitOnError)
 	name := fs.String("name", "", "legal name")
+	share := fs.Int("revenue-share-bps", 0,
+		"the operator's share in basis points; 1500 is 15%")
 	_ = fs.Parse(args)
 
 	if *name == "" {
@@ -153,13 +189,12 @@ func cmdOperator(ctx context.Context, args []string) error {
 	}
 	defer db.Close()
 
-	id := uuid.New()
-	if _, err := db.Exec(ctx,
-		`INSERT INTO operators (id, legal_name, status) VALUES ($1, $2, 'active')`,
-		id, *name); err != nil {
+	op, err := store.New(db).Admin().CreateOperator(ctx, cliActor("operator add"),
+		store.NewOperator{LegalName: *name, RevenueShareBPS: *share})
+	if err != nil {
 		return err
 	}
-	fmt.Println(id)
+	fmt.Println(op.ID)
 	return nil
 }
 
@@ -168,6 +203,7 @@ func cmdSite(ctx context.Context, args []string) error {
 	operator := fs.String("operator", "", "operator id")
 	name := fs.String("name", "", "site name")
 	city := fs.String("city", "", "city")
+	district := fs.String("district", "", "district, optional")
 	_ = fs.Parse(args)
 
 	op, err := uuid.Parse(*operator)
@@ -184,13 +220,12 @@ func cmdSite(ctx context.Context, args []string) error {
 	}
 	defer db.Close()
 
-	id := uuid.New()
-	if _, err := db.Exec(ctx,
-		`INSERT INTO sites (id, operator_id, name, city) VALUES ($1, $2, $3, $4)`,
-		id, op, *name, *city); err != nil {
+	s, err := store.New(db).Admin().CreateSite(ctx, cliActor("site add"),
+		store.NewSite{OperatorID: op, Name: *name, City: *city, District: *district})
+	if err != nil {
 		return err
 	}
-	fmt.Println(id)
+	fmt.Println(s.ID)
 	return nil
 }
 
@@ -267,7 +302,7 @@ func cmdEnrol(ctx context.Context, args []string) error {
 		nil,
 	)
 
-	got, err := e.Enrol(ctx, provision.Request{
+	got, err := e.Enrol(ctx, cliActor("enrol"), provision.Request{
 		OperatorID:      operatorID,
 		SiteID:          siteID,
 		Name:            *name,
@@ -323,7 +358,7 @@ func cmdConfirm(ctx context.Context, args []string) error {
 	}
 
 	if err := provision.NewEnroller(db, ipam, v).
-		Confirm(ctx, id, strings.TrimSpace(*key)); err != nil {
+		Confirm(ctx, cliActor("confirm"), id, strings.TrimSpace(*key)); err != nil {
 		return err
 	}
 
@@ -356,7 +391,7 @@ func cmdGoLive(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if err := provision.NewEnroller(db, ipam, v).GoLive(ctx, id); err != nil {
+	if err := provision.NewEnroller(db, ipam, v).GoLive(ctx, cliActor("golive"), id); err != nil {
 		return err
 	}
 	fmt.Fprintln(os.Stderr, "live.")
@@ -451,6 +486,20 @@ func cmdSync(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "wrote %d peers and %d clients\n", len(peers), len(clients))
+
+	// Recorded only once the files are actually on disk. A sync that printed or
+	// dry-ran changed nothing, and a row saying otherwise would make the log
+	// less trustworthy than no row.
+	//
+	// Counts, not contents. clients.conf is every router's RADIUS secret.
+	entry := cliActor("sync").Entry(audit.ConfigSynced)
+	entry.After = map[string]any{"peers": len(peers), "clients": len(clients)}
+	if err := audit.Log(ctx, db, entry); err != nil {
+		// Not fatal. The files are written and the tunnel is about to be
+		// reloaded; refusing to continue now would leave the server half
+		// updated to protect a log entry.
+		fmt.Fprintf(os.Stderr, "warning: could not record this sync in the audit log: %v\n", err)
+	}
 
 	if !*reload {
 		fmt.Fprintln(os.Stderr, "not reloaded; run again with -reload to apply")
