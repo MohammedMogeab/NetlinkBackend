@@ -145,6 +145,8 @@ func TestEveryAdminWriteRecordsExactlyOneAuditRow(t *testing.T) {
 
 func intPtr(v int) *int { return &v }
 
+func strPtr(v string) *string { return &v }
+
 // "changed to 20%" is not evidence of anything without the number it replaced.
 func TestUpdatingAnOperatorRecordsWhatTheShareWas(t *testing.T) {
 	a, pool := admin(t)
@@ -387,6 +389,15 @@ func TestWhatIsRefused(t *testing.T) {
 				store.OperatorPatch{RevenueShareBPS: intPtr(500)})
 			return err
 		}, store.ErrNoOperator},
+
+		// Caught here rather than by the table's CHECK constraint, which arrives
+		// as an opaque driver error and reaches the caller as "something went
+		// wrong" — no use at all to the person who typed one letter too few.
+		{"a status that is not one of the four", func() error {
+			_, err := a.UpdateOperator(ctx, actor, op.ID,
+				store.OperatorPatch{Status: strPtr("suspend")})
+			return err
+		}, store.ErrInvalid},
 	}
 
 	for _, c := range cases {
@@ -396,6 +407,32 @@ func TestWhatIsRefused(t *testing.T) {
 				t.Errorf("got %v, want %v", err, c.want)
 			}
 		})
+	}
+}
+
+// The allowed statuses are written down twice: in 0002_identity.sql, where the
+// database enforces them, and in admin.go, where the friendlier message is. This
+// walks all four through a real update so the two cannot drift apart — if the
+// migration drops one, the write fails here rather than in somebody's hands.
+func TestEveryStatusTheCodeAllowsIsOneTheDatabaseAllows(t *testing.T) {
+	a, _ := admin(t)
+	ctx := context.Background()
+	actor := staffActor(t)
+
+	op, err := a.CreateOperator(ctx, actor, store.NewOperator{LegalName: "Statuses"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, s := range []string{"pending", "active", "suspended", "ended"} {
+		got, err := a.UpdateOperator(ctx, actor, op.ID,
+			store.OperatorPatch{Status: strPtr(s)})
+		if err != nil {
+			t.Fatalf("the code accepts status %q and the database refused it: %v", s, err)
+		}
+		if got.Status != s {
+			t.Errorf("set status to %q, read back %q", s, got.Status)
+		}
 	}
 }
 
