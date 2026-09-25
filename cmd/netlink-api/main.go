@@ -203,14 +203,21 @@ func run() error {
 //
 // ─── What this gives the API process access to ────────────────────────────
 //
-// PROVISION_VAULT_KEY opens every router's RADIUS secret and preshared key. That
-// is a real widening of what a compromise of this process reaches, and it is
-// worth being explicit about rather than discovering later.
+// PROVISION_VAULT_KEY opens every router's RADIUS secret and preshared key.
 //
-// It is accepted because this process already holds CODE_VAULT_KEY — every
-// access code ever issued — and TOKEN_KEY, which signs every session. It is
-// already the highest-value process we run; the alternative is that enrolment
-// stays something only an SSH login can do, which is the thing being fixed.
+// It does not widen what a compromise of this process reaches: every service on
+// the server shares one env_file, so this key was already in the API container's
+// environment — it was simply unused. What changes is that the code now reads
+// it.
+//
+// The shared env file is the thing actually worth fixing, and it is not fixed
+// here: one file per service, each holding only the keys that service needs,
+// would mean the AAA service could not read a card's code and the API could not
+// read a router's secret. That is a deployment change, and doing it in the same
+// commit as this would make both harder to review.
+//
+// Until then this process holds CODE_VAULT_KEY, TOKEN_KEY and now uses
+// PROVISION_VAULT_KEY, which makes it the highest-value process we run.
 func newEnroller(db *pgxpool.Pool, log *slog.Logger) (api.AdminEnroller, error) {
 	raw := os.Getenv("PROVISION_VAULT_KEY")
 	if raw == "" {

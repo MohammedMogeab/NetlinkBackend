@@ -61,8 +61,10 @@ tool() {
 	docker compose -f "$COMPOSE" run --rm --no-TTY provision "$@"
 }
 
-# apply makes the running services read what sync just wrote.
-apply() {
+CLIENTS_CONF=/opt/netlink/freeradius/clients.conf
+
+# apply_tunnel makes WireGuard read what was just written.
+apply_tunnel() {
 	# syncconf, not `wg-quick down && up`. syncconf applies only the difference,
 	# so peers that did not change keep their handshake — enrolling one router
 	# does not drop every other shop for a few seconds.
@@ -75,12 +77,55 @@ apply() {
 	fi
 	wg-quick strip "$WG_CONF" | wg syncconf "$IFACE" /dev/stdin
 	echo "tunnel updated; existing peers kept their handshake" >&2
+}
 
-	# FreeRADIUS is restarted rather than reloaded: HUP does not reliably
-	# re-read the client list. RADIUS is built for this — a request that goes
-	# unanswered is retried, the same path as a lost packet.
+# apply_radius makes FreeRADIUS read the new client list.
+apply_radius() {
+	# Restarted rather than reloaded: HUP does not reliably re-read the client
+	# list. RADIUS is built for this — a request that goes unanswered is retried,
+	# the same path as a lost packet.
+	#
+	# It is still an interruption of every login for a second or two, which is
+	# why sync-if-changed below will not do it unless clients.conf actually
+	# changed.
 	docker compose -f "$COMPOSE" restart freeradius >/dev/null
 	echo "freeradius restarted" >&2
+}
+
+apply() {
+	apply_tunnel
+	apply_radius
+}
+
+# render writes both files into $1, and refuses to produce anything unusable.
+render() {
+	local dir="$1"
+
+	# The container prints; this writes.
+	#
+	# It used to mount /etc/wireguard writable and let the container do it, which
+	# failed because the image is distroless nonroot and those files are root's.
+	# Running the container as root would have fixed the symptom; printing fixes
+	# the design. The container now needs no write access to this machine at all.
+	tool sync -print wg >"$dir/wg.conf"
+	tool sync -print clients >"$dir/clients.conf"
+
+	# Refuse an empty file. If the tool failed after the redirect had already
+	# created the target, installing the result would take every router offline —
+	# and `set -e` cannot see a zero-length success.
+	for f in "$dir/wg.conf" "$dir/clients.conf"; do
+		if [ ! -s "$f" ]; then
+			echo "netlink-provision: $(basename "$f") came back empty; nothing installed" >&2
+			exit 1
+		fi
+	done
+
+	# [Interface] must be there, or this is not a tunnel config and installing it
+	# stops WireGuard from starting on the next reboot.
+	if ! grep -q '^\[Interface\]' "$dir/wg.conf"; then
+		echo "netlink-provision: no [Interface] section; nothing installed" >&2
+		exit 1
+	fi
 }
 
 case "${1:-}" in
@@ -107,13 +152,6 @@ sync)
 		fi
 	done
 
-	# The container prints; this writes.
-	#
-	# It used to mount /etc/wireguard writable and let the container do it, which
-	# failed because the image is distroless nonroot and those files are root's.
-	# Running the container as root would have fixed the symptom; printing fixes
-	# the design. The container now needs no write access to this machine at all.
-	#
 	# Written to a temporary file and installed, so a failure part-way through
 	# leaves the old config rather than half of a new one. A truncated
 	# wg-netlink.conf is every router offline at once.
@@ -121,31 +159,65 @@ sync)
 	tmp=$(mktemp -d /tmp/netlink-sync.XXXXXX)
 	trap 'rm -rf "$tmp"' EXIT
 
-	tool sync -print wg >"$tmp/wg.conf"
-	tool sync -print clients >"$tmp/clients.conf"
-
-	# Refuse to install an empty file. If the tool failed after the redirect had
-	# already truncated the target, installing the result would take every
-	# router offline — and `set -e` cannot see a zero-length success.
-	for f in "$tmp/wg.conf" "$tmp/clients.conf"; do
-		if [ ! -s "$f" ]; then
-			echo "netlink-provision: $(basename "$f") came back empty; nothing installed" >&2
-			exit 1
-		fi
-	done
-
-	# [Interface] must be there, or this is not a tunnel config and installing it
-	# stops WireGuard from starting on the next reboot.
-	if ! grep -q '^\[Interface\]' "$tmp/wg.conf"; then
-		echo "netlink-provision: no [Interface] section; nothing installed" >&2
-		exit 1
-	fi
+	render "$tmp"
 
 	install -o root -g root -m 0600 "$tmp/wg.conf" "$WG_CONF"
-	install -o root -g netlink -m 0640 "$tmp/clients.conf" \
-		/opt/netlink/freeradius/clients.conf
+	install -o root -g netlink -m 0640 "$tmp/clients.conf" "$CLIENTS_CONF"
 
 	apply
+	;;
+
+sync-if-changed)
+	# What the timer runs, once a minute.
+	#
+	# ─── Why a timer at all ──────────────────────────────────────────────
+	#
+	# Enrolling a router is now done over HTTPS, by somebody with no login on
+	# this machine. But the two files below are read by WireGuard and FreeRADIUS
+	# as root, and an API process cannot write them — giving it the ability to
+	# would mean giving it NET_ADMIN and the Docker socket, which together are
+	# root on this server.
+	#
+	# So the API only changes the database, and this notices. That is the piece
+	# that actually removes the need for SSH: without it, every `confirm` would
+	# still need somebody to log in and run sync by hand.
+	#
+	# ─── Why it compares before applying ─────────────────────────────────
+	#
+	# apply_radius restarts FreeRADIUS, which interrupts every login for a second
+	# or two. Run unconditionally every minute, that is 1440 restarts a day and a
+	# service that is never up for long — far worse than the problem it solves.
+	#
+	# The two files are compared separately, so each is applied only when it
+	# changed. That matters for `confirm`: it records a public key, which changes
+	# wg.conf and not clients.conf, so a router coming online no longer
+	# interrupts RADIUS for every other shop.
+	umask 077
+	tmp=$(mktemp -d /tmp/netlink-sync.XXXXXX)
+	trap 'rm -rf "$tmp"' EXIT
+
+	render "$tmp"
+
+	changed=0
+
+	if ! cmp -s "$tmp/wg.conf" "$WG_CONF"; then
+		install -o root -g root -m 0600 "$tmp/wg.conf" "$WG_CONF"
+		apply_tunnel
+		changed=1
+	fi
+
+	if ! cmp -s "$tmp/clients.conf" "$CLIENTS_CONF"; then
+		install -o root -g netlink -m 0640 "$tmp/clients.conf" "$CLIENTS_CONF"
+		apply_radius
+		changed=1
+	fi
+
+	# Silent when there is nothing to do. This runs every minute, and a line of
+	# output each time would bury the one run that mattered in a day of noise.
+	if [ "$changed" -eq 0 ]; then
+		exit 0
+	fi
+	echo "netlink-provision: the server side was brought up to date" >&2
 	;;
 
 apply)
