@@ -70,6 +70,15 @@ var (
 	ErrNotEnrolled      = errors.New("router has not been enrolled")
 	ErrServerIncomplete = errors.New("server details are incomplete")
 
+	// ErrInvalid marks a refusal caused by what the caller asked for, as
+	// opposed to a fault on our side or a missing piece of server config.
+	//
+	// It lets the HTTP layer answer VALIDATION_FAILED with the reason rather
+	// than INTERNAL with nothing. See store.ErrInvalid, which does the same job
+	// for the same reason; a caller who left the name blank should be told that,
+	// not sent to read the server log.
+	ErrInvalid = errors.New("invalid")
+
 	// ErrBadActor means nobody was recorded as doing this.
 	//
 	// A hard refusal, not a default to "system". Enrolling a router against the
@@ -78,6 +87,17 @@ var (
 	// recording it as a system job would hide exactly the case that matters.
 	ErrBadActor = errors.New("who is enrolling this router was not recorded")
 )
+
+// invalidErr carries its own message and still matches ErrInvalid. Wrapping
+// with %w would prefix every message with "invalid: ".
+type invalidErr struct{ msg string }
+
+func (e invalidErr) Error() string        { return e.msg }
+func (e invalidErr) Is(target error) bool { return target == ErrInvalid }
+
+func invalid(format string, a ...any) error {
+	return invalidErr{msg: fmt.Sprintf(format, a...)}
+}
 
 // Enroller creates routers and the settings they need.
 type Enroller struct {
@@ -142,6 +162,15 @@ type Request struct {
 	RouterOSVersion string
 	BoardModel      string
 	ListenPort      int // the router's WireGuard port
+
+	// HotspotProfile overrides the Enroller's default for this one router.
+	//
+	// Per-router because it is a fact about the operator's hardware, not about
+	// us: hsprof1 is what `/ip hotspot setup` creates and is right on most
+	// routers, and wrong on any where somebody renamed it. The Enroller holds
+	// the default, but it is shared by every request, so a caller that needs a
+	// different one has to say so here rather than by changing shared state.
+	HotspotProfile string
 }
 
 // Enrolment is the result. Config is the only part the operator needs.
@@ -255,7 +284,7 @@ func (e *Enroller) Enrol(ctx context.Context, actor audit.Actor, req Request) (E
 		Realm:           e.Realm,
 		RADIUSTimeout:   e.RADIUSTimeout,
 		InterimInterval: e.InterimInterval,
-		HotspotProfile:  e.HotspotProfile,
+		HotspotProfile:  hotspotProfile(req.HotspotProfile, e.HotspotProfile),
 		Garden:          e.Garden,
 		Revision:        revision,
 	})
@@ -526,13 +555,26 @@ func (e *Enroller) validate(req Request) error {
 	case !e.ServerTunnelIP.IsValid():
 		return fmt.Errorf("%w: ServerTunnelIP", ErrServerIncomplete)
 	case req.NASIdentifier == "":
-		return errors.New("NASIdentifier is required: it is how a session is credited")
+		return invalid("a NAS identifier is required: it is how a session is credited")
 	case req.Name == "":
-		return errors.New("Name is required")
+		return invalid("a name is required")
 	case req.ListenPort <= 0 || req.ListenPort > 65535:
-		return fmt.Errorf("ListenPort %d is not a port", req.ListenPort)
+		return invalid("%d is not a port", req.ListenPort)
 	}
 	return supportsWireGuard(req.RouterOSVersion)
+}
+
+// hotspotProfile picks the per-router override, or the Enroller's default.
+//
+// Not just `if req != "" { req }` inline at the call site, because the fallback
+// is the interesting part: a caller who omits it must get hsprof1 rather than an
+// empty profile name, and an empty one would render a config whose hotspot
+// section matches nothing on the router and silently never uses RADIUS.
+func hotspotProfile(perRouter, def string) string {
+	if perRouter != "" {
+		return perRouter
+	}
+	return def
 }
 
 // randomBase64Key makes a 32-byte key in the form WireGuard expects.

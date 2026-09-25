@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strconv"
@@ -27,6 +28,7 @@ import (
 	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/orders"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/provision"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
 
@@ -168,7 +170,144 @@ func run() error {
 		orders.NewService(ordersStore, catalog.NewService(pg.Catalog())), log).
 		Register(srv.Mux(), issuer)
 
+	// ─── The team's routes ───────────────────────────────────────────────
+	//
+	// So that adding an operator or enrolling a router no longer needs an SSH
+	// login on the machine that holds every RADIUS secret and every code key in
+	// the country. Every write here is recorded in audit_log.
+	enroller, err := newEnroller(db, log)
+	if err != nil {
+		return err
+	}
+	api.NewAdminHandler(pg.Admin(), enroller, log).
+		Register(srv.Mux(), issuer, pg.Idempotency(), srv.Metrics())
+
+	// Idempotency keys are kept for a week and then removed. Purge has existed
+	// since the table did and was called by nothing, so the rows would have
+	// accumulated for ever.
+	go purgeIdempotencyKeys(ctx, pg, log)
+
 	return srv.Listen(ctx, env("LISTEN", ":4000"))
+}
+
+// ─── Enrolment over HTTP ─────────────────────────────────────────────────
+
+// newEnroller builds the Enroller the admin routes use, or nil if this server
+// was not given the provisioning configuration.
+//
+// nil rather than an error: a deployment that has not been given these values
+// has not asked for enrolment over HTTP, and refusing to start would take the
+// customer-facing API down over a feature only the team uses. The handler does
+// not register those routes, and says so in the log — an absent route is easier
+// to diagnose than one that exists and always fails.
+//
+// ─── What this gives the API process access to ────────────────────────────
+//
+// PROVISION_VAULT_KEY opens every router's RADIUS secret and preshared key. That
+// is a real widening of what a compromise of this process reaches, and it is
+// worth being explicit about rather than discovering later.
+//
+// It is accepted because this process already holds CODE_VAULT_KEY — every
+// access code ever issued — and TOKEN_KEY, which signs every session. It is
+// already the highest-value process we run; the alternative is that enrolment
+// stays something only an SSH login can do, which is the thing being fixed.
+func newEnroller(db *pgxpool.Pool, log *slog.Logger) (api.AdminEnroller, error) {
+	raw := os.Getenv("PROVISION_VAULT_KEY")
+	if raw == "" {
+		log.Warn("PROVISION_VAULT_KEY is not set; router enrolment over HTTP is off")
+		return nil, nil
+	}
+
+	key, err := hex.DecodeString(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, fmt.Errorf("PROVISION_VAULT_KEY is not hex: %w", err)
+	}
+	provisionVault, err := code.NewVault(key)
+	if err != nil {
+		return nil, fmt.Errorf("PROVISION_VAULT_KEY: %w", err)
+	}
+
+	// The same pool and the same self address as netlink-provision. Two tools
+	// handing out addresses from different pools would eventually give two
+	// routers the same one, and the second would simply never connect.
+	ipam, err := provision.NewIPAM(db,
+		netip.MustParsePrefix("10.77.0.0/24"),
+		netip.MustParseAddr("10.77.0.1"))
+	if err != nil {
+		return nil, err
+	}
+
+	e := provision.NewEnroller(db, ipam, provisionVault)
+	e.ServerPublicKey = os.Getenv("WG_SERVER_PUBLIC_KEY")
+	e.ServerEndpoint = os.Getenv("WG_SERVER_ENDPOINT")
+	e.ServerTunnelIP = netip.MustParseAddr("10.77.0.1")
+
+	// The walled garden: what a customer may reach before he has paid. Enrol
+	// refuses without one, because a customer with no data would open the app,
+	// reach nothing, see no error, and the site would look like a bad location
+	// rather than a broken router.
+	e.Garden = provision.BuildGarden(
+		os.Getenv("API_DOMAIN"),
+		os.Getenv("CDN_DOMAIN"),
+		splitList(os.Getenv("PAYMENT_HOSTS")),
+		nil,
+	)
+
+	// Checked here, at startup, rather than on the first enrolment. A missing
+	// endpoint would otherwise surface as a failed enrolment in a shop, with
+	// somebody standing next to a router waiting.
+	switch {
+	case e.ServerPublicKey == "":
+		return nil, errors.New("WG_SERVER_PUBLIC_KEY is not set, but PROVISION_VAULT_KEY is")
+	case e.ServerEndpoint == "":
+		return nil, errors.New("WG_SERVER_ENDPOINT is not set, but PROVISION_VAULT_KEY is")
+	case e.Garden.Empty():
+		return nil, errors.New("API_DOMAIN is not set, so every enrolled router " +
+			"would have an empty walled garden")
+	}
+
+	log.Info("router enrolment over HTTP is on",
+		slog.String("endpoint", e.ServerEndpoint))
+	return e, nil
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// purgeIdempotencyKeys removes keys past their retention, once a day.
+//
+// A week is kept: a customer whose phone was off for a day should still not be
+// charged twice when it comes back and retries. Nothing called this before, so
+// the table only ever grew.
+func purgeIdempotencyKeys(ctx context.Context, pg *store.Postgres, log *slog.Logger) {
+	// Not immediately on boot. A deployment that restarts the process repeatedly
+	// would otherwise run this on every start, and a DELETE over a large table is
+	// not what a struggling server needs more of.
+	t := time.NewTicker(24 * time.Hour)
+	defer t.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := pg.Idempotency().Purge(ctx, time.Now())
+			if err != nil {
+				log.Error("could not purge idempotency keys", slog.Any("err", err))
+				continue
+			}
+			if n > 0 {
+				log.Info("purged idempotency keys", slog.Int64("rows", n))
+			}
+		}
+	}
 }
 
 // ─── OTP delivery ────────────────────────────────────────────────────────

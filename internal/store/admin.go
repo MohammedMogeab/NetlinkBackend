@@ -46,7 +46,35 @@ var (
 	ErrPhoneTaken   = errors.New("an account with that phone number already exists")
 	ErrBadActor     = errors.New("who is doing this was not recorded")
 	ErrNothingToSet = errors.New("nothing to change")
+
+	// ErrInvalid marks a refusal caused by what the caller sent, as opposed to
+	// a fault on our side.
+	//
+	// It exists so the HTTP layer can answer VALIDATION_FAILED with the reason
+	// instead of INTERNAL with nothing. Every one of these is a different
+	// sentence — "an Arabic name is required", "revenue share 12000 is not
+	// between 0 and 10000 basis points" — and a sentinel per sentence would be
+	// thirty variables nobody ever matches on. One sentinel and the sentence as
+	// the message says both things.
+	//
+	// The alternative, which this replaced, was the HTTP layer looking for
+	// substrings like "is required" in the error text. That works until somebody
+	// rewords a message, and then a validation error silently becomes a 500.
+	ErrInvalid = errors.New("invalid")
 )
+
+// invalidErr carries its own message and still matches ErrInvalid.
+//
+// Wrapping with %w would put "invalid: " in front of every message; this keeps
+// the sentence clean and errors.Is working.
+type invalidErr struct{ msg string }
+
+func (e invalidErr) Error() string        { return e.msg }
+func (e invalidErr) Is(target error) bool { return target == ErrInvalid }
+
+func invalid(format string, a ...any) error {
+	return invalidErr{msg: fmt.Sprintf(format, a...)}
+}
 
 // inTx runs fn in a transaction and commits only if it returns nil.
 //
@@ -100,10 +128,10 @@ func (a *Admin) CreateOperator(ctx context.Context, actor audit.Actor,
 		return Operator{}, ErrBadActor
 	}
 	if in.LegalName == "" {
-		return Operator{}, errors.New("legal name is required")
+		return Operator{}, invalid("a legal name is required")
 	}
 	if in.RevenueShareBPS < 0 || in.RevenueShareBPS > 10000 {
-		return Operator{}, fmt.Errorf(
+		return Operator{}, invalid(
 			"revenue share %d is not between 0 and 10000 basis points", in.RevenueShareBPS)
 	}
 
@@ -155,7 +183,7 @@ func (a *Admin) UpdateOperator(ctx context.Context, actor audit.Actor,
 	}
 	if patch.RevenueShareBPS != nil &&
 		(*patch.RevenueShareBPS < 0 || *patch.RevenueShareBPS > 10000) {
-		return Operator{}, fmt.Errorf(
+		return Operator{}, invalid(
 			"revenue share %d is not between 0 and 10000 basis points", *patch.RevenueShareBPS)
 	}
 
@@ -293,7 +321,7 @@ func (a *Admin) CreateSite(ctx context.Context, actor audit.Actor,
 		return Site{}, ErrBadActor
 	}
 	if in.Name == "" || in.City == "" {
-		return Site{}, errors.New("name and city are required")
+		return Site{}, invalid("a name and a city are required")
 	}
 
 	var s Site
@@ -332,6 +360,22 @@ func (a *Admin) CreateSite(ctx context.Context, actor audit.Actor,
 		return audit.Log(ctx, tx, e)
 	})
 	return s, err
+}
+
+// OperatorOfSite answers the one question enrolment needs about a site.
+//
+// A router's operator is always taken from its site, never from the request.
+// Accepting both is accepting that they can disagree, and a router filed under
+// the wrong operator credits its sessions — and its money — to the wrong person.
+func (a *Admin) OperatorOfSite(ctx context.Context, siteID uuid.UUID) (uuid.UUID, error) {
+	var operatorID uuid.UUID
+	err := a.p.db.QueryRow(ctx,
+		`SELECT operator_id FROM sites WHERE id = $1`, siteID).Scan(&operatorID)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, fmt.Errorf("%w: %s", ErrNoSite, siteID)
+	}
+	return operatorID, err
 }
 
 // ListSites returns every site, or only one operator's when operatorID is set.
@@ -543,18 +587,18 @@ func (a *Admin) CreatePackage(ctx context.Context, actor audit.Actor,
 	case in.NameAR == "":
 		// Arabic is not optional. Most customers cannot read the English name,
 		// and a package they cannot read is a package they will not buy.
-		return Package{}, errors.New("an Arabic name is required")
+		return Package{}, invalid("an Arabic name is required")
 	case in.ValiditySeconds <= 0:
-		return Package{}, errors.New("validity is required: a card must expire eventually")
+		return Package{}, invalid("validity is required: a card must expire eventually")
 	case in.Price < 0:
-		return Package{}, errors.New("price cannot be negative")
+		return Package{}, invalid("a price cannot be negative")
 	case in.UploadBPS <= 0 || in.DownloadBPS <= 0:
-		return Package{}, errors.New("upload and download speeds are required")
+		return Package{}, invalid("upload and download speeds are required")
 	case in.DataBytes != nil && *in.DataBytes <= 0:
-		return Package{}, errors.New(
+		return Package{}, invalid(
 			"a data limit of zero is not unlimited; leave it unset for unlimited")
 	case in.TimeSeconds != nil && *in.TimeSeconds <= 0:
-		return Package{}, errors.New(
+		return Package{}, invalid(
 			"a time limit of zero is not unlimited; leave it unset for unlimited")
 	}
 
@@ -730,18 +774,18 @@ func (a *Admin) CreateStaff(ctx context.Context, actor audit.Actor,
 	}
 	switch {
 	case in.Phone == "":
-		return uuid.Nil, errors.New("a phone number is required")
+		return uuid.Nil, invalid("a phone number is required")
 	case in.FullName == "":
-		return uuid.Nil, errors.New("a name is required")
+		return uuid.Nil, invalid("a name is required")
 	case in.PasswordHash == "":
-		return uuid.Nil, errors.New("a password hash is required")
+		return uuid.Nil, invalid("a password hash is required")
 	case in.Role != "staff" && in.Role != "admin":
 		// Refused rather than defaulted to staff. A typo'd role that quietly
 		// became the lower privilege would be a puzzling permission failure
 		// later; one that quietly became the higher would be much worse.
-		return uuid.Nil, fmt.Errorf("role must be staff or admin, not %q", in.Role)
+		return uuid.Nil, invalid("role must be staff or admin, not %q", in.Role)
 	case len(phoneHash) != 32:
-		return uuid.Nil, errors.New("phone hash must be 32 bytes (sha-256)")
+		return uuid.Nil, invalid("a phone hash must be 32 bytes (sha-256)")
 	}
 
 	id := uuid.New()
@@ -804,6 +848,16 @@ type AuditFilter struct {
 	Until      *time.Time
 	Limit      int
 	BeforeTime *time.Time // keyset paging: rows older than this
+}
+
+// VerifyAudit walks the hash chain and reports the first row that does not
+// follow from the one before it. nil means intact.
+//
+// A thin pass-through, so the HTTP layer does not have to hold a *pgxpool.Pool
+// of its own just to reach internal/audit. The reasoning for the chain, and for
+// hashing in PostgreSQL rather than in Go, is in that package.
+func (a *Admin) VerifyAudit(ctx context.Context) (*audit.Break, error) {
+	return audit.Verify(ctx, a.p.db)
 }
 
 // ListAudit reads the log newest first.
