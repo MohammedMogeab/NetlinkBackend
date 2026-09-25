@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/catalog"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/domain"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/orders"
@@ -17,6 +18,12 @@ import (
 // follow what, and what must never happen twice. The SQL that writes a card and
 // its entitlement in one transaction is tested against a real PostgreSQL
 // separately — a fake cannot prove a transaction.
+
+// testActor is a staff member with a stable enough identity to assert on.
+func testActor(t *testing.T) audit.Actor {
+	t.Helper()
+	return audit.Staff(uuid.MustParse("11111111-1111-1111-1111-111111111111"))
+}
 
 type fakeStore struct {
 	orders   map[uuid.UUID]orders.Order
@@ -181,11 +188,11 @@ func TestOnePaymentCannotBecomeTwoCards(t *testing.T) {
 	if err := s.MarkPaid(ctx, o.ID, "jaib", "ref-1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Fulfil(ctx, o.ID); err != nil {
+	if _, err := s.Fulfil(ctx, testActor(t), o.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	_, err = s.Fulfil(ctx, o.ID)
+	_, err = s.Fulfil(ctx, testActor(t), o.ID)
 	if !errors.Is(err, orders.ErrAlreadyDone) {
 		t.Fatalf("second fulfilment gave %v, want ErrAlreadyDone", err)
 	}
@@ -207,11 +214,97 @@ func TestAnUnpaidOrderGetsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := s.Fulfil(ctx, o.ID); !errors.Is(err, orders.ErrNotPaid) {
+	if _, err := s.Fulfil(ctx, testActor(t), o.ID); !errors.Is(err, orders.ErrNotPaid) {
 		t.Fatalf("fulfilled an unpaid order: %v", err)
 	}
 	if len(f.issued) != 0 {
 		t.Error("a card was issued without payment")
+	}
+}
+
+// A card is the only thing in this system that is worth money the moment it
+// exists, so one that nobody can be held responsible for must not be creatable.
+func TestACardCannotBeIssuedWithNobodyNamed(t *testing.T) {
+	pkg := onePackage()
+	s, f := newService(t, pkg)
+	ctx := context.Background()
+
+	o, _ := s.Create(ctx, orders.Request{
+		UserID: uuid.New(), PackageID: pkg.ID, PaymentMethod: "jaib",
+	})
+	if err := s.MarkPaid(ctx, o.ID, "jaib", "ref-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.Fulfil(ctx, audit.Actor{}, o.ID); !errors.Is(err, orders.ErrBadActor) {
+		t.Fatalf("issued a card with no actor: %v", err)
+	}
+	if len(f.issued) != 0 {
+		t.Error("a card was issued with nobody recorded as issuing it")
+	}
+
+	// And the order is untouched, so the real caller can still settle it. A
+	// refusal that consumed the order would turn a programming mistake into a
+	// customer who paid and can never be given a card.
+	if got := f.orders[o.ID].Status; got != "paid" {
+		t.Errorf("the order is now %q; the refusal should have changed nothing", got)
+	}
+}
+
+// A system actor is not a person, and a payment provider's webhook is exactly
+// that. It has to work, or the route that replaces `settle` cannot be built.
+func TestAWebhookCanIssueACardAsTheSystem(t *testing.T) {
+	pkg := onePackage()
+	s, f := newService(t, pkg)
+	ctx := context.Background()
+
+	o, _ := s.Create(ctx, orders.Request{
+		UserID: uuid.New(), PackageID: pkg.ID, PaymentMethod: "jaib",
+	})
+	if err := s.MarkPaid(ctx, o.ID, "jaib", "ref-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.Fulfil(ctx, audit.System("jaib webhook"), o.ID); err != nil {
+		t.Fatalf("a webhook could not issue a card: %v", err)
+	}
+	if len(f.issued) != 1 {
+		t.Fatalf("issued %d cards, want 1", len(f.issued))
+	}
+	if got := f.issued[0].Actor.Type; got != audit.ActorSystem {
+		t.Errorf("recorded actor type %q, want %q", got, audit.ActorSystem)
+	}
+}
+
+// The actor has to reach the store, because the store is where the audit row is
+// written — inside the transaction that writes the card. If it stopped at the
+// service, the row would be written by nobody or not at all.
+func TestTheActorReachesTheStore(t *testing.T) {
+	pkg := onePackage()
+	s, f := newService(t, pkg)
+	ctx := context.Background()
+
+	o, _ := s.Create(ctx, orders.Request{
+		UserID: uuid.New(), PackageID: pkg.ID, PaymentMethod: "jaib",
+	})
+	if err := s.MarkPaid(ctx, o.ID, "jaib", "ref-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	want := testActor(t)
+	if _, err := s.Fulfil(ctx, want, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.issued) != 1 {
+		t.Fatalf("issued %d cards, want 1", len(f.issued))
+	}
+
+	got := f.issued[0].Actor
+	if got.ID == nil || *got.ID != *want.ID {
+		t.Errorf("the store was given actor %v, want %v", got.ID, want.ID)
+	}
+	if got.Type != want.Type {
+		t.Errorf("actor type %q, want %q", got.Type, want.Type)
 	}
 }
 
@@ -249,7 +342,7 @@ func TestAFirstPurchaseIsAnUnusedCard(t *testing.T) {
 		UserID: uuid.New(), PackageID: pkg.ID, PaymentMethod: "jaib",
 	})
 	_ = s.MarkPaid(ctx, o.ID, "jaib", "r")
-	if _, err := s.Fulfil(ctx, o.ID); err != nil {
+	if _, err := s.Fulfil(ctx, testActor(t), o.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -298,7 +391,7 @@ func TestATopUpCarriesTheRemainderAndReplacesTheOldCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = s.MarkPaid(ctx, o.ID, "jaib", "r")
-	if _, err := s.Fulfil(ctx, o.ID); err != nil {
+	if _, err := s.Fulfil(ctx, testActor(t), o.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -343,7 +436,7 @@ func TestToppingUpAnUnusedCardDoesNotStartTheClock(t *testing.T) {
 		UserID: user, PackageID: pkg.ID, PaymentMethod: "jaib", TopUp: true,
 	})
 	_ = s.MarkPaid(ctx, o.ID, "jaib", "r")
-	if _, err := s.Fulfil(ctx, o.ID); err != nil {
+	if _, err := s.Fulfil(ctx, testActor(t), o.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -380,7 +473,7 @@ func TestAPackageWithdrawnAfterPaymentIsStillDelivered(t *testing.T) {
 
 	cat.pkg.IsActive = false // withdrawn from sale after he paid
 
-	if _, err := s.Fulfil(ctx, o.ID); err != nil {
+	if _, err := s.Fulfil(ctx, testActor(t), o.ID); err != nil {
 		t.Fatalf("a paid order was not delivered because the package was withdrawn: %v", err)
 	}
 	if len(f.issued) != 1 {

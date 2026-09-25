@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/catalog"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/domain"
 )
@@ -35,6 +36,13 @@ var (
 	ErrAlreadyDone    = errors.New("order is already fulfilled")
 	ErrNothingToTopUp = errors.New("no card to top up")
 	ErrWrongOwner     = errors.New("that card belongs to somebody else")
+
+	// ErrBadActor means nobody was named for a card that is about to exist.
+	//
+	// Refused rather than recorded as unknown. A card is worth money, so "who
+	// issued this" has to have an answer — and a payment webhook has one too:
+	// audit.System("jaib webhook").
+	ErrBadActor = errors.New("no actor for the audit record")
 )
 
 // Order is one purchase.
@@ -90,6 +98,16 @@ type CardRecord struct {
 type Issue struct {
 	OrderID uuid.UUID
 	UserID  uuid.UUID
+
+	// Actor is who caused this card to exist, recorded in audit_log inside the
+	// same transaction that writes the card.
+	//
+	// It is here rather than logged by the caller afterwards because a card is
+	// the only thing in this system that is worth money the moment it exists. A
+	// row written after the commit is a row that goes missing exactly when the
+	// process dies between the two — which is the case somebody would later be
+	// asked to explain.
+	Actor audit.Actor
 
 	// PackageID is what was bought, kept on the card for reporting and so that
 	// a mis-sold package can be stopped.
@@ -229,7 +247,21 @@ func (s *Service) MarkPaid(ctx context.Context, orderID uuid.UUID,
 //
 // Safe to call again. An order already fulfilled returns ErrAlreadyDone rather
 // than issuing a second card from one payment.
-func (s *Service) Fulfil(ctx context.Context, orderID uuid.UUID) (uuid.UUID, error) {
+//
+// actor is who to record. A staff member using the settle route is
+// audit.Staff(their id); a payment provider's webhook is audit.System with the
+// provider's name. Either way the row is written in the same transaction as the
+// card.
+func (s *Service) Fulfil(ctx context.Context, actor audit.Actor,
+	orderID uuid.UUID) (uuid.UUID, error) {
+
+	// Checked before the order is even read, so a call with nobody named cannot
+	// have a side effect. This is the same order as every other write in the
+	// system: refuse an unattributable action first, then do the work.
+	if !actor.Valid() {
+		return uuid.Nil, ErrBadActor
+	}
+
 	o, err := s.store.OrderByID(ctx, orderID)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("%w: %s", ErrNoOrder, orderID)
@@ -257,6 +289,7 @@ func (s *Service) Fulfil(ctx context.Context, orderID uuid.UUID) (uuid.UUID, err
 	in := Issue{
 		OrderID:   o.ID,
 		UserID:    o.UserID,
+		Actor:     actor,
 		PackageID: pkg.ID,
 		Grant:     bought,
 		Realm:     "nl",

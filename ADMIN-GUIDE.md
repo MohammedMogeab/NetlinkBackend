@@ -404,6 +404,7 @@ The actions you will see:
 | `router.enrolled`, `router.confirmed`, `router.went_live` | |
 | `package.created`, `package.retired` | |
 | `staff.created` | |
+| `order.settled` | a card was issued; the target is the order |
 | `config.synced` | the timer on the server, not a person |
 
 That is the whole list. If an action is not there, it is not recorded.
@@ -412,12 +413,23 @@ That is the whole list. If an action is not there, it is not recorded.
 but not printed by the tool — reading those needs the API directly or database
 access.
 
-> **One hole worth knowing about: settling an order is not recorded.**
-> `POST /v1/orders/{id}/settle` is the staff-only stand-in for a payment
-> provider — it marks an order paid and hands out a card with a real code — and
-> it writes no audit row. So the one action that creates something worth money
-> is the one action with no record of who did it. Do not treat the audit log as
-> a complete account of staff activity until that is fixed.
+### `order.settled`, the one to watch
+
+`POST /v1/orders/{id}/settle` is the staff-only stand-in for a payment provider.
+It marks an order paid and hands out a card with a real code — so it is the one
+place in the whole system where somebody creates something worth money by typing.
+
+```bash
+netlinkctl audit tail -action order.settled
+```
+
+The row names the staff member, the order, and the card that came out of it, and
+says whether it was a top-up. It is written **inside the same transaction as the
+card**, so a card that exists always has a row saying who caused it to exist —
+there is no window where one is there and the other is not.
+
+It never contains the code. Nobody can read a customer's code out of the audit
+log, and a test checks the whole row for it.
 
 > Not exposed by the tool yet: filtering by time. The API takes `since` and
 > `until`, so `-limit` is the only way to go further back for now.
@@ -623,7 +635,6 @@ Being clear, so nothing is assumed:
 - **No dashboard.** This tool is the interface.
 - **No operator reports.** The data is all there and nothing reads it.
 - **Nothing verifies the audit chain on a schedule.** Run it yourself.
-- **Settling an order is not recorded** in the audit log. See above.
 - **No way to stop one router,** or to turn off a suspended operator's routers.
   It needs database access today.
 - **Nothing can be deleted.** No `operator remove`, no `site remove`, no

@@ -158,7 +158,9 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 // The role from the token, not a guess: a staff token and an admin token are
 // different actors doing the same action, and a report that cannot tell them
 // apart cannot answer "who was allowed to do this".
-func (h *AdminHandler) actorOf(r *http.Request) audit.Actor {
+// Not a method: the order handler needs the same actor, and a copy of this in
+// two files is how the two drift apart.
+func actorOf(r *http.Request) audit.Actor {
 	id := UserIDOf(r.Context())
 	a := audit.Actor{ID: &id, Type: audit.ActorStaff}
 
@@ -236,7 +238,7 @@ func (h *AdminHandler) createOperator(w http.ResponseWriter, r *http.Request) {
 		in.RevenueShareBPS = *req.RevenueShareBps
 	}
 
-	op, err := h.store.CreateOperator(r.Context(), h.actorOf(r), in)
+	op, err := h.store.CreateOperator(r.Context(), actorOf(r), in)
 	if err != nil {
 		h.failAdmin(w, r, err)
 		return
@@ -260,7 +262,7 @@ func (h *AdminHandler) updateOperator(w http.ResponseWriter, r *http.Request) {
 		patch.LegalName = &req.LegalName
 	}
 
-	op, err := h.store.UpdateOperator(r.Context(), h.actorOf(r), id, patch)
+	op, err := h.store.UpdateOperator(r.Context(), actorOf(r), id, patch)
 	if err != nil {
 		h.failAdmin(w, r, err)
 		return
@@ -346,7 +348,7 @@ func (h *AdminHandler) createSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s, err := h.store.CreateSite(r.Context(), h.actorOf(r), store.NewSite{
+	s, err := h.store.CreateSite(r.Context(), actorOf(r), store.NewSite{
 		OperatorID: opID,
 		Name:       req.Name,
 		City:       req.City,
@@ -472,7 +474,7 @@ func (h *AdminHandler) enrolRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	got, err := h.enrol.Enrol(r.Context(), h.actorOf(r), provision.Request{
+	got, err := h.enrol.Enrol(r.Context(), actorOf(r), provision.Request{
 		OperatorID:      operatorID,
 		SiteID:          siteID,
 		Name:            req.Name,
@@ -510,7 +512,7 @@ func (h *AdminHandler) confirmRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.enrol.Confirm(r.Context(), h.actorOf(r), id,
+	if err := h.enrol.Confirm(r.Context(), actorOf(r), id,
 		strings.TrimSpace(req.PublicKey)); err != nil {
 		h.failEnrol(w, r, err)
 		return
@@ -530,7 +532,7 @@ func (h *AdminHandler) goLiveRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.enrol.GoLive(r.Context(), h.actorOf(r), id); err != nil {
+	if err := h.enrol.GoLive(r.Context(), actorOf(r), id); err != nil {
 		h.failEnrol(w, r, err)
 		return
 	}
@@ -675,7 +677,7 @@ func (h *AdminHandler) createPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p, err := h.store.CreatePackage(r.Context(), h.actorOf(r), store.NewPackage{
+	p, err := h.store.CreatePackage(r.Context(), actorOf(r), store.NewPackage{
 		NameAR:                req.NameAR,
 		NameEN:                req.NameEN,
 		Price:                 req.Price,
@@ -717,7 +719,7 @@ func (h *AdminHandler) retirePackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.store.RetirePackage(r.Context(), h.actorOf(r), id); err != nil {
+	if err := h.store.RetirePackage(r.Context(), actorOf(r), id); err != nil {
 		h.failAdmin(w, r, err)
 		return
 	}
@@ -764,7 +766,7 @@ func (h *AdminHandler) createStaff(w http.ResponseWriter, r *http.Request) {
 	// cannot sign in — which is the one thing it exists to do.
 	sum := sha256.Sum256([]byte(req.Phone))
 
-	id, err := h.store.CreateStaff(r.Context(), h.actorOf(r), store.NewStaff{
+	id, err := h.store.CreateStaff(r.Context(), actorOf(r), store.NewStaff{
 		Phone:        req.Phone,
 		FullName:     req.FullName,
 		PasswordHash: hash,
