@@ -22,7 +22,8 @@
 //	netlinkctl router show    -id <id>
 //
 //	netlinkctl package add    -name-ar "١ غيغا" [-name-en ...] -price 150000 \
-//	                          -days 30 [-data-gb 1] [-hours 5]
+//	                          -days 30 [-data-gb 1] [-hours 5] \
+//	                          [-up-mbps 2] [-down-mbps 4] [-idle-minutes 30]
 //	netlinkctl package list   [-all]
 //	netlinkctl package retire -id <id>
 //
@@ -76,7 +77,26 @@ func main() {
 		args = os.Args[3:]
 	}
 
-	cmds := map[string]func([]string) error{
+	run, ok := commands()[key]
+	if !ok {
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", key)
+		usage()
+		os.Exit(2)
+	}
+
+	if err := run(args); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// commands is every command there is.
+//
+// A function rather than a literal inside main so the test can walk it and
+// insist that usage() mentions each one. A command that exists and is not
+// printed anywhere is a command nobody finds.
+func commands() map[string]func([]string) error {
+	return map[string]func([]string) error{
 		"login": cmdLogin,
 
 		"operator add":  cmdOperatorAdd,
@@ -101,22 +121,9 @@ func main() {
 		"audit tail":   cmdAuditTail,
 		"audit verify": cmdAuditVerify,
 	}
-
-	run, ok := cmds[key]
-	if !ok {
-		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", key)
-		usage()
-		os.Exit(2)
-	}
-
-	if err := run(args); err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
-	}
 }
 
-func usage() {
-	fmt.Fprint(os.Stderr, `netlinkctl — NetLink, from a laptop
+const usageText = `netlinkctl — NetLink, from a laptop
 
   login          -phone -password
 
@@ -135,6 +142,7 @@ func usage() {
 
   package add    -name-ar -price -days [-name-en] [-data-gb] [-hours]
                  [-up-mbps] [-down-mbps] [-region]
+                 [-session-minutes] [-idle-minutes]
   package list   [-all]
   package retire -id
 
@@ -150,8 +158,12 @@ Environment:
 Most commands take -reason "why", which is recorded with the action. In six
 months "the operator asked for the router to be moved" is worth more than
 knowing only that it was moved.
-`)
-}
+
+ADMIN-GUIDE.md has the same list with what each flag does and what it costs to
+get wrong.
+`
+
+func usage() { fmt.Fprint(os.Stderr, usageText) }
 
 // ─── Talking to the server ───────────────────────────────────────────────
 
@@ -718,6 +730,8 @@ func cmdPackageAdd(args []string) error {
 	upMbps := fs.Float64("up-mbps", 2, "upload speed")
 	downMbps := fs.Float64("down-mbps", 4, "download speed")
 	region := fs.String("region", "", "sanaa or aden; omit for everywhere")
+	sessionMin := fs.Int64("session-minutes", 0, "re-login interval; omit for the server default")
+	idleMin := fs.Int64("idle-minutes", 0, "close an idle session; omit for none")
 	reason := fs.String("reason", "", "why, recorded with the action")
 	_ = fs.Parse(args)
 
@@ -735,6 +749,15 @@ func cmdPackageAdd(args []string) error {
 	}
 	if *hours > 0 {
 		body["timeLimitSeconds"] = int64(*hours * 3600)
+	}
+	if *sessionMin > 0 {
+		body["sessionTimeoutSeconds"] = *sessionMin * 60
+	}
+	// Worth setting on a time-based package. Without it a customer who connects
+	// and walks out of the cafe leaves the session open, and the hours he paid
+	// for keep draining while nothing is being downloaded.
+	if *idleMin > 0 {
+		body["idleTimeoutSeconds"] = *idleMin * 60
 	}
 
 	var out pkg

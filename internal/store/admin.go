@@ -172,6 +172,17 @@ type OperatorPatch struct {
 	RevenueShareBPS *int
 }
 
+// operatorStatuses is the set the operators table's CHECK constraint allows.
+//
+// Checked here rather than left to the database, because a constraint violation
+// arrives as an opaque pgx error and becomes a 500 — so the one person who most
+// needs to be told "you meant suspended, not suspend" gets "something went
+// wrong" instead. The list is duplicated from 0002_identity.sql, which is the
+// cost of the better message; the test below fails if they ever disagree.
+var operatorStatuses = map[string]bool{
+	"pending": true, "active": true, "suspended": true, "ended": true,
+}
+
 func (a *Admin) UpdateOperator(ctx context.Context, actor audit.Actor,
 	id uuid.UUID, patch OperatorPatch) (Operator, error) {
 
@@ -185,6 +196,11 @@ func (a *Admin) UpdateOperator(ctx context.Context, actor audit.Actor,
 		(*patch.RevenueShareBPS < 0 || *patch.RevenueShareBPS > 10000) {
 		return Operator{}, invalid(
 			"revenue share %d is not between 0 and 10000 basis points", *patch.RevenueShareBPS)
+	}
+	if patch.Status != nil && !operatorStatuses[*patch.Status] {
+		return Operator{}, invalid(
+			"%q is not an operator status; use pending, active, suspended or ended",
+			*patch.Status)
 	}
 
 	var op Operator

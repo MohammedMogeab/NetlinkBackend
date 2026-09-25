@@ -26,6 +26,9 @@ export NETLINK_API=https://api.netlinks.dev      # production
 export NETLINK_API=https://api-staging.netlinks.dev
 ```
 
+If `NETLINK_API` is not set it uses `https://api.netlinks.dev`. **Check which one
+you are pointed at before creating anything.** Nothing in the output says.
+
 ## Sign in
 
 ```bash
@@ -33,7 +36,23 @@ netlinkctl login -phone +967771234567 -password '...'
 ```
 
 The token is saved in `~/.netlink/token`, readable only by you. Sign in again
-when it expires.
+when it expires — you will know because the next command says `Please sign in.`
+
+For a script or a CI job, set `NETLINK_TOKEN` instead and skip `login`
+altogether. It takes priority over the saved file.
+
+```bash
+NETLINK_TOKEN=$(cat ./ci-token) netlinkctl router list
+```
+
+Two things to know about `login`:
+
+- The password is a flag, so it goes into your shell history. On a shared
+  machine, prefix the command with a space if your shell is set up to skip those,
+  or use `NETLINK_TOKEN`.
+- If the account needs a one-time code, `login` will say so and refuse rather
+  than saving an empty token. `netlinkctl` does not handle SMS codes. Staff and
+  admin accounts do not need one.
 
 ---
 
@@ -95,15 +114,22 @@ netlinkctl operator add -name "Al-Noor Internet" -share-bps 1500 \
 
 `-share-bps` is basis points. **1500 is 15%.** Never a decimal — a share stored
 as `0.15` becomes `0.1499999` somewhere and then a payout that does not
-reconcile.
+reconcile. Leave it out and they get 0, which is what every operator starts on.
 
-It prints the operator id. Keep it.
+It prints the operator id — and only the id, on stdout, so `OP=$(netlinkctl
+operator add -name ...)` works. Keep it.
 
 ### 2. The site — one shop, cafe or building
 
 ```bash
 netlinkctl site add -operator <OPERATOR> -name "Main branch" -city Sanaa
+netlinkctl site add -operator <OPERATOR> -name "Second branch" -city Sanaa \
+                    -district "Hadda"
 ```
+
+`-district` is optional and only for telling two sites in one city apart.
+
+This also prints just the id.
 
 ### 3. The router
 
@@ -112,6 +138,13 @@ netlinkctl router add -site <SITE> -name "Counter" \
                       -nas nl-sanaa-01 -version 7.14.2 -board "hAP ac2" \
                       -out router.rsc
 ```
+
+Without `-out` the script goes to stdout, so `> router.rsc` works too —
+everything else is printed to stderr on purpose, so the file holds only the
+script and the secrets in it never end up mixed into a log.
+
+`-port` sets the router's own WireGuard listen port. Leave it out unless the shop
+has something else on the default already.
 
 > **`-nas` is the one to get right.** A session is credited to an operator by
 > the router's NAS-Identifier. Wrong here means the money goes to the wrong
@@ -181,15 +214,57 @@ Then have somebody connect a phone to the hotspot and log in with a real code.
 ## Every day
 
 ```bash
-netlinkctl router list                     # everything, and where it got to
+netlinkctl router list                      # everything, and where it got to
 netlinkctl router list -status enrolling    # stuck, not yet live
 netlinkctl router list -operator <ID>       # one operator's
+netlinkctl router list -site <ID>           # one shop's
+netlinkctl router show -id <ID>             # one router, in full
+
 netlinkctl operator list                    # with site and router counts
+netlinkctl site list                        # all sites, with router counts
+netlinkctl site list -operator <ID>         # one operator's shops
 netlinkctl package list
 ```
 
 `router list` shows `KEY waiting` for a router whose operator has not run the
 script yet. That is the usual reason a new shop is not live.
+
+Router statuses you will see: **`enrolling`** (created, not yet live),
+**`live`**, **`suspended`**, **`offline`**.
+
+---
+
+## Changing an operator
+
+```bash
+netlinkctl operator set -id <ID> -name "Al-Noor Internet Co."
+netlinkctl operator set -id <ID> -share-bps 2000 -reason "renegotiated"
+netlinkctl operator set -id <ID> -status suspended -reason "not paying"
+```
+
+Admin only, all of it, because all three touch money or whether a business is
+trading. Only the flags you give are changed — the others are left alone, which
+is why `operator set` cannot accidentally reset somebody's revenue share to zero.
+
+| `-status` | Means |
+|---|---|
+| `pending` | signed up, not trading yet |
+| `active` | normal. This is what a new operator gets |
+| `suspended` | temporarily stopped |
+| `ended` | finished, kept for the records |
+
+Anything else is refused by name, so a typo tells you what the four are instead
+of failing strangely.
+
+> **Suspending an operator does not turn their routers off.** It is a business
+> status and nothing else reads it. Authentication only ever asks whether the
+> *router* is live, so customers at a suspended operator's shops stay online and
+> keep spending balance the operator will be credited for.
+>
+> There is **no command at all** for stopping one router — not here and not on the
+> server. Today it needs somebody with database access to set the router's status
+> by hand. If you need this, say so; it is a small thing to add and nobody has
+> needed it yet.
 
 ---
 
@@ -201,21 +276,89 @@ Admin only, because a package is a price.
 netlinkctl package add -name-ar "١ غيغا" -name-en "1 GB" \
                        -price 150000 -days 30 -data-gb 1
 
-netlinkctl package list
+netlinkctl package list          # on sale
+netlinkctl package list -all     # including retired ones
 netlinkctl package retire -id <PACKAGE>
 ```
 
-Two rules the tool enforces:
+`-price` is in minor units with **no decimal point** — `150000` is 150,000
+rials. `-days` is how long the card lives **once it is first used**, not from the
+day it was sold.
 
-- **Arabic is not optional.** Most customers cannot read the English name, and
-  a package they cannot read is a package they will not buy.
-- **Leaving out `-data-gb` means unlimited. Zero is not unlimited** and is
-  refused. A package sold with a zero data limit sells and then lets nobody
-  online.
+### The limit
 
-Retiring never deletes. Cards already sold reference the package for their
-speed limits and validity, and a card whose package vanished cannot be
-authenticated.
+A package is limited by data, by time, by both, or by neither.
+
+```bash
+-data-gb 1        # 1 GB, then it stops
+-hours 5          # 5 hours of connected time
+-data-gb 1 -hours 5   # whichever runs out first
+# neither flag    # unlimited
+```
+
+- **Arabic is not optional.** Most customers cannot read the English name, and a
+  package they cannot read is a package they will not buy.
+- **Leaving a flag out means unlimited. Zero is not unlimited** and is refused. A
+  package sold with a zero data limit sells and then lets nobody online.
+- A package must expire: `-days` is required.
+
+### Speed, and the default that will surprise you
+
+```bash
+-up-mbps 2 -down-mbps 4
+```
+
+**Those are the defaults, and they apply whether or not you type them.** Every
+package you have created so far is 2 Mbps up and 4 Mbps down. If you are selling
+a premium package, you have to say so:
+
+```bash
+netlinkctl package add -name-ar "١٠ غيغا سريع" -name-en "10 GB fast" \
+                       -price 900000 -days 30 -data-gb 10 \
+                       -up-mbps 10 -down-mbps 20
+```
+
+These are the speeds RADIUS hands the router per session, so they take effect on
+the customer's next login and cannot be changed for a card already sold.
+
+### Region
+
+```bash
+-region sanaa     # or aden; leave it out for everywhere
+```
+
+Leave it out unless you are deliberately selling something in one city only.
+
+### Retiring
+
+Retiring never deletes, and it is quiet if the package was already retired — so
+running it twice is safe. Cards already sold keep working: they reference the
+package for their speed limits and validity, and a card whose package vanished
+cannot be authenticated at all.
+
+### Two timeouts, and when they matter
+
+```bash
+-idle-minutes 30       # close a session that stops passing traffic
+-session-minutes 120   # make the customer type the code again
+```
+
+Both are off unless you set them.
+
+**`-idle-minutes` matters on any package sold by the hour.** Without it, a
+customer connects, walks out of the cafe, and his 5 hours keep draining while
+nothing is being downloaded. Thirty minutes is a reasonable value.
+
+**`-session-minutes` is a safety net for one situation:** the tunnel breaks and
+the router keeps serving customers while we can neither see nor reach it. How
+much that costs depends on what the router can enforce alone:
+
+| Package | Suggested |
+|---|---|
+| limited data | the router enforces the data cap itself, so exposure is near zero — 12 hours (`720`) |
+| **unlimited** | the router has nothing to enforce. This is the only control left — 1 to 2 hours (`60`–`120`) |
+
+It does not touch the customer's balance. It only makes them log in again.
 
 ---
 
@@ -242,9 +385,42 @@ netlinkctl audit tail
 netlinkctl audit tail -target <ROUTER>     # one thing's whole history
 netlinkctl audit tail -actor <USER>        # one person's actions
 netlinkctl audit tail -action router.enrolled
+netlinkctl audit tail -limit 200           # default is 30
 ```
 
+Filters combine, so `-actor <USER> -action operator.updated` answers "what did
+this person change about operators".
+
 Every write records **who, what, when, the values before and after, and why**.
+The `WHO` column shows a name for a person and `system` for a timer or a
+command-line tool, which have no login.
+
+The actions you will see:
+
+| | |
+|---|---|
+| `operator.created`, `operator.updated` | |
+| `site.created` | |
+| `router.enrolled`, `router.confirmed`, `router.went_live` | |
+| `package.created`, `package.retired` | |
+| `staff.created` | |
+| `config.synced` | the timer on the server, not a person |
+
+That is the whole list. If an action is not there, it is not recorded.
+
+`audit tail` shows only a summary line. The before-and-after values are recorded
+but not printed by the tool — reading those needs the API directly or database
+access.
+
+> **One hole worth knowing about: settling an order is not recorded.**
+> `POST /v1/orders/{id}/settle` is the staff-only stand-in for a payment
+> provider — it marks an order paid and hands out a card with a real code — and
+> it writes no audit row. So the one action that creates something worth money
+> is the one action with no record of who did it. Do not treat the audit log as
+> a complete account of staff activity until that is fixed.
+
+> Not exposed by the tool yet: filtering by time. The API takes `since` and
+> `until`, so `-limit` is the only way to go further back for now.
 
 ### Checking it has not been tampered with
 
@@ -334,6 +510,102 @@ in the log.
 | `That is not a WireGuard public key` | 44 characters, from `/interface/wireguard print` |
 | `no public key recorded yet, run confirm first` | the operator has not run the script, or you have not confirmed |
 | `That request is still being processed` | your retry arrived before the first finished; wait and retry |
+| `"suspend" is not an operator status` | it lists the four; you probably want `suspended` |
+| `nothing to change: give -name, -status or -share-bps` | `operator set` with no change to make |
+| `no token came back` | that account needs an SMS code, which this tool does not do |
+| `not signed in` | no token yet; run `netlinkctl login` |
+
+---
+
+## Every command, every flag
+
+The complete list. `netlinkctl` with no arguments prints a short version of this.
+
+**Bold** is required. Everything else is optional, with its default shown.
+
+### login
+
+| | |
+|---|---|
+| `netlinkctl login` | **`-phone`** **`-password`** |
+
+### operator — admin, except `list`
+
+| | |
+|---|---|
+| `operator add` | **`-name`** `-share-bps 0` `-reason` |
+| `operator list` | *(staff)* |
+| `operator set` | **`-id`** `-name` `-share-bps` `-status` `-reason` |
+
+`operator set` changes only the flags you give. `-share-bps` accepts 0, which is
+why it is left alone unless named rather than defaulted to zero.
+
+### site — staff
+
+| | |
+|---|---|
+| `site add` | **`-operator`** **`-name`** **`-city`** `-district` `-reason` |
+| `site list` | `-operator` |
+
+### router — staff
+
+| | |
+|---|---|
+| `router add` | **`-site`** **`-name`** **`-nas`** **`-version`** `-board` `-port` `-hotspot-profile` `-out` `-reason` |
+| `router confirm` | **`-id`** **`-key`** `-reason` |
+| `router golive` | **`-id`** `-reason` |
+| `router list` | `-operator` `-site` `-status` |
+| `router show` | **`-id`** |
+
+`-status` takes `enrolling`, `live`, `suspended` or `offline`.
+
+### package — admin, except `list`
+
+| | |
+|---|---|
+| `package add` | **`-name-ar`** **`-price`** **`-days`** `-name-en` `-data-gb` `-hours` `-up-mbps 2` `-down-mbps 4` `-region` `-session-minutes` `-idle-minutes` `-reason` |
+| `package list` | `-all` *(staff)* |
+| `package retire` | **`-id`** `-reason` |
+
+### staff — admin
+
+| | |
+|---|---|
+| `staff add` | **`-phone`** **`-name`** **`-password`** `-role staff` `-reason` |
+
+`-role` takes `staff` or `admin`. A typo is refused rather than defaulted —
+quietly becoming the lower privilege is a confusing permission failure a week
+later, and quietly becoming the higher is much worse.
+
+### audit — admin
+
+| | |
+|---|---|
+| `audit tail` | `-target` `-actor` `-action` `-limit 30` |
+| `audit verify` | |
+
+### Environment
+
+| | |
+|---|---|
+| `NETLINK_API` | default `https://api.netlinks.dev` |
+| `NETLINK_TOKEN` | a token, used instead of `~/.netlink/token` |
+
+### What it prints where
+
+This is worth knowing if you script any of it.
+
+- **stdout** is the answer: an id from `add`, a table from `list`, the config
+  script from `router add` when `-out` is not given.
+- **stderr** is everything else — progress, warnings, the "what to do next"
+  note, and the replay notice.
+
+So `OP=$(netlinkctl operator add -name "X")` gives you the id and nothing else,
+and `netlinkctl router add ... > router.rsc` gives a file holding only the
+script.
+
+**Exit codes:** `0` for success, `1` for a refusal or a broken audit chain, `2`
+for a command or flag that does not exist.
 
 ---
 
@@ -351,3 +623,11 @@ Being clear, so nothing is assumed:
 - **No dashboard.** This tool is the interface.
 - **No operator reports.** The data is all there and nothing reads it.
 - **Nothing verifies the audit chain on a schedule.** Run it yourself.
+- **Settling an order is not recorded** in the audit log. See above.
+- **No way to stop one router,** or to turn off a suspended operator's routers.
+  It needs database access today.
+- **Nothing can be deleted.** No `operator remove`, no `site remove`, no
+  `router remove`. Retiring a package and suspending an operator are as far as it
+  goes, which is deliberate for anything a sold card points at — but it does mean
+  a mistyped site stays in the list for ever.
+- **`audit tail` cannot filter by date.** `-limit` is the only way back.
