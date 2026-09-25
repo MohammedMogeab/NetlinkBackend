@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/provision"
 )
@@ -81,6 +82,13 @@ func request(op, site uuid.UUID, nas string) provision.Request {
 	}
 }
 
+// testActor is a staff member, because that is what enrolment normally is.
+//
+// A fresh id each call rather than a fixed one, so a test that checks an audit
+// row names the right actor cannot pass by accident against a value every row
+// happens to share.
+func testActor() audit.Actor { return audit.Staff(must(uuid.NewV7())) }
+
 func uniqueNAS(t *testing.T) string {
 	t.Helper()
 	// nas_identifier is unique across the whole table and these tests share a
@@ -93,7 +101,7 @@ func TestEnrolGivesTheRouterAnAddressAndAConfig(t *testing.T) {
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 
-	got, err := e.Enrol(ctx, request(op, site, uniqueNAS(t)))
+	got, err := e.Enrol(ctx, testActor(), request(op, site, uniqueNAS(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,11 +145,11 @@ func TestEnrolTwiceIsTheSameRouter(t *testing.T) {
 	op, site := newOperatorAndSite(t, db)
 	nas := uniqueNAS(t)
 
-	first, err := e.Enrol(ctx, request(op, site, nas))
+	first, err := e.Enrol(ctx, testActor(), request(op, site, nas))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := e.Enrol(ctx, request(op, site, nas))
+	second, err := e.Enrol(ctx, testActor(), request(op, site, nas))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +179,7 @@ func TestEnrolAgainStoresTheNewSecret(t *testing.T) {
 	op, site := newOperatorAndSite(t, db)
 	nas := uniqueNAS(t)
 
-	first, err := e.Enrol(ctx, request(op, site, nas))
+	first, err := e.Enrol(ctx, testActor(), request(op, site, nas))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +190,7 @@ func TestEnrolAgainStoresTheNewSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := e.Enrol(ctx, request(op, site, nas)); err != nil {
+	if _, err := e.Enrol(ctx, testActor(), request(op, site, nas)); err != nil {
 		t.Fatal(err)
 	}
 	var after []byte
@@ -206,7 +214,7 @@ func TestEnrolRefusesASiteBelongingToAnotherOperator(t *testing.T) {
 	_, siteA := newOperatorAndSite(t, db)
 	opB, _ := newOperatorAndSite(t, db)
 
-	_, err := e.Enrol(ctx, request(opB, siteA, uniqueNAS(t)))
+	_, err := e.Enrol(ctx, testActor(), request(opB, siteA, uniqueNAS(t)))
 	if err == nil {
 		t.Fatal("enrolled a router at another operator's site; sessions would pay the wrong person")
 	}
@@ -223,11 +231,11 @@ func TestEnrolRefusesToStealANASIdentifier(t *testing.T) {
 	opB, siteB := newOperatorAndSite(t, db)
 	nas := uniqueNAS(t)
 
-	if _, err := e.Enrol(ctx, request(opA, siteA, nas)); err != nil {
+	if _, err := e.Enrol(ctx, testActor(), request(opA, siteA, nas)); err != nil {
 		t.Fatal(err)
 	}
 
-	_, err := e.Enrol(ctx, request(opB, siteB, nas))
+	_, err := e.Enrol(ctx, testActor(), request(opB, siteB, nas))
 	if !errors.Is(err, provision.ErrNASTaken) {
 		t.Fatalf("second operator took the identifier: %v", err)
 	}
@@ -243,7 +251,7 @@ func TestEnrolRefusesRouterOS6(t *testing.T) {
 	req := request(op, site, uniqueNAS(t))
 	req.RouterOSVersion = "6.49.10"
 
-	_, err := e.Enrol(ctx, req)
+	_, err := e.Enrol(ctx, testActor(), req)
 	if !errors.Is(err, provision.ErrNeedsV7) {
 		t.Fatalf("accepted RouterOS 6: %v", err)
 	}
@@ -269,7 +277,7 @@ func TestTheStoredRevisionHasNoSecretsInIt(t *testing.T) {
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 
-	got, err := e.Enrol(ctx, request(op, site, uniqueNAS(t)))
+	got, err := e.Enrol(ctx, testActor(), request(op, site, uniqueNAS(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +316,7 @@ func TestTheDatabaseHoldsCiphertextNotTheSecret(t *testing.T) {
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 
-	got, err := e.Enrol(ctx, request(op, site, uniqueNAS(t)))
+	got, err := e.Enrol(ctx, testActor(), request(op, site, uniqueNAS(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,13 +342,13 @@ func TestConfirmRejectsSomethingThatIsNotAKey(t *testing.T) {
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 
-	got, err := e.Enrol(ctx, request(op, site, uniqueNAS(t)))
+	got, err := e.Enrol(ctx, testActor(), request(op, site, uniqueNAS(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	for _, bad := range []string{"", "KEY1", "not base64 at all!!", base64.StdEncoding.EncodeToString([]byte("too short"))} {
-		if err := e.Confirm(ctx, got.RouterID, bad); !errors.Is(err, provision.ErrBadPublicKey) {
+		if err := e.Confirm(ctx, testActor(), got.RouterID, bad); !errors.Is(err, provision.ErrBadPublicKey) {
 			t.Errorf("accepted %q as a public key: %v", bad, err)
 		}
 	}
@@ -351,21 +359,21 @@ func TestGoLiveNeedsAPublicKeyFirst(t *testing.T) {
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 
-	got, err := e.Enrol(ctx, request(op, site, uniqueNAS(t)))
+	got, err := e.Enrol(ctx, testActor(), request(op, site, uniqueNAS(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// No key recorded yet: a live router with no peer on our side is a router
 	// that says it is working and cannot pass a packet.
-	if err := e.GoLive(ctx, got.RouterID); !errors.Is(err, provision.ErrNotEnrolled) {
+	if err := e.GoLive(ctx, testActor(), got.RouterID); !errors.Is(err, provision.ErrNotEnrolled) {
 		t.Fatalf("went live with no public key: %v", err)
 	}
 
-	if err := e.Confirm(ctx, got.RouterID, pubKey(7)); err != nil {
+	if err := e.Confirm(ctx, testActor(), got.RouterID, pubKey(7)); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.GoLive(ctx, got.RouterID); err != nil {
+	if err := e.GoLive(ctx, testActor(), got.RouterID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -379,7 +387,7 @@ func TestGoLiveNeedsAPublicKeyFirst(t *testing.T) {
 	}
 
 	// Twice should say so plainly rather than silently doing nothing.
-	if err := e.GoLive(ctx, got.RouterID); !errors.Is(err, provision.ErrAlreadyLive) {
+	if err := e.GoLive(ctx, testActor(), got.RouterID); !errors.Is(err, provision.ErrAlreadyLive) {
 		t.Errorf("second GoLive gave %v, want ErrAlreadyLive", err)
 	}
 }
@@ -417,11 +425,11 @@ func TestTheRouterAndTheServerGetTheSameSecret(t *testing.T) {
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 
-	got, err := e.Enrol(ctx, request(op, site, uniqueNAS(t)))
+	got, err := e.Enrol(ctx, testActor(), request(op, site, uniqueNAS(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Confirm(ctx, got.RouterID, pubKey(42)); err != nil {
+	if err := e.Confirm(ctx, testActor(), got.RouterID, pubKey(42)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -485,7 +493,7 @@ func TestEnrolRefusesAnEmptyWalledGarden(t *testing.T) {
 
 	e.Garden = provision.Garden{} // as the tool actually had it
 
-	_, err := e.Enrol(ctx, request(op, site, uniqueNAS(t)))
+	_, err := e.Enrol(ctx, testActor(), request(op, site, uniqueNAS(t)))
 	if err == nil {
 		t.Fatal("enrolled a router whose customers could not reach the app")
 	}
@@ -503,7 +511,7 @@ func TestTheHotspotProfileDefaultsToWhatRouterOSActuallyCreates(t *testing.T) {
 	ctx := context.Background()
 	op, site := newOperatorAndSite(t, db)
 
-	got, err := e.Enrol(ctx, request(op, site, uniqueNAS(t)))
+	got, err := e.Enrol(ctx, testActor(), request(op, site, uniqueNAS(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,5 +521,208 @@ func TestTheHotspotProfileDefaultsToWhatRouterOSActuallyCreates(t *testing.T) {
 	}
 	if strings.Contains(got.Config, `find name="netlink"`) {
 		t.Error("the config targets a profile called netlink, which no router has")
+	}
+}
+
+// ─── Every step is recorded ──────────────────────────────────────────────
+//
+// A session is credited to an operator by the router's NAS-Identifier, so
+// enrolling a router against the wrong operator pays the wrong person. Before
+// this, nothing wrote to audit_log at all: it could be done by anyone with a
+// server login and leave no trace of who did it.
+//
+// These tests exist because wiring an audit call in is easy and keeping it there
+// is not. A refactor that drops the call breaks nothing a normal test would
+// notice — the router is still enrolled, the tunnel still comes up — so the only
+// thing standing between here and going back to no audit trail is a test that
+// counts the rows.
+
+// auditRows reads what was recorded about one target.
+func auditRows(t *testing.T, db *pgxpool.Pool, target uuid.UUID) []struct {
+	Action    string
+	ActorType string
+	ActorID   *uuid.UUID
+} {
+	t.Helper()
+
+	rows, err := db.Query(context.Background(),
+		`SELECT action, actor_type, actor_id FROM audit_log
+		 WHERE target_id = $1 ORDER BY at, id`, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+
+	var out []struct {
+		Action    string
+		ActorType string
+		ActorID   *uuid.UUID
+	}
+	for rows.Next() {
+		var r struct {
+			Action    string
+			ActorType string
+			ActorID   *uuid.UUID
+		}
+		if err := rows.Scan(&r.Action, &r.ActorType, &r.ActorID); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestEachEnrolmentStepWritesExactlyOneAuditRow(t *testing.T) {
+	e, db, _ := newEnroller(t)
+	ctx := context.Background()
+	op, site := newOperatorAndSite(t, db)
+
+	actor := testActor()
+
+	got, err := e.Enrol(ctx, actor, request(op, site, uniqueNAS(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rows := auditRows(t, db, got.RouterID)
+	if len(rows) != 1 {
+		t.Fatalf("enrol wrote %d audit rows, want exactly 1", len(rows))
+	}
+	if rows[0].Action != audit.RouterEnrolled {
+		t.Errorf("action %q, want %q", rows[0].Action, audit.RouterEnrolled)
+	}
+	if rows[0].ActorType != audit.ActorStaff {
+		t.Errorf("actor type %q, want staff", rows[0].ActorType)
+	}
+	// The actor id is the point. A row that records the action but not who did
+	// it answers the easy question and not the one a dispute turns on.
+	if rows[0].ActorID == nil || *rows[0].ActorID != *actor.ID {
+		t.Errorf("actor id %v, want %v", rows[0].ActorID, actor.ID)
+	}
+
+	if err := e.Confirm(ctx, actor, got.RouterID, pubKey(11)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.GoLive(ctx, actor, got.RouterID); err != nil {
+		t.Fatal(err)
+	}
+
+	rows = auditRows(t, db, got.RouterID)
+	want := []string{audit.RouterEnrolled, audit.RouterConfirmed, audit.RouterWentLive}
+	if len(rows) != len(want) {
+		t.Fatalf("%d audit rows after the full sequence, want %d", len(rows), len(want))
+	}
+	for i := range want {
+		if rows[i].Action != want[i] {
+			t.Errorf("row %d is %q, want %q", i, rows[i].Action, want[i])
+		}
+	}
+}
+
+// A second Confirm with a different key silently re-points the tunnel at
+// different hardware. The row has to say what the key was before, or there is no
+// way to tell afterwards that it ever happened.
+func TestConfirmRecordsTheKeyItReplaced(t *testing.T) {
+	e, db, _ := newEnroller(t)
+	ctx := context.Background()
+	op, site := newOperatorAndSite(t, db)
+
+	got, err := e.Enrol(ctx, testActor(), request(op, site, uniqueNAS(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, second := pubKey(21), pubKey(22)
+	if err := e.Confirm(ctx, testActor(), got.RouterID, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Confirm(ctx, testActor(), got.RouterID, second); err != nil {
+		t.Fatal(err)
+	}
+
+	var before, after *string
+	err = db.QueryRow(ctx,
+		`SELECT before->>'publicKey', after->>'publicKey' FROM audit_log
+		 WHERE target_id = $1 AND action = $2
+		 ORDER BY at DESC, id DESC LIMIT 1`,
+		got.RouterID, audit.RouterConfirmed).Scan(&before, &after)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if before == nil || *before != first {
+		t.Errorf("before = %v, want the key it replaced %q", before, first)
+	}
+	if after == nil || *after != second {
+		t.Errorf("after = %v, want %q", after, second)
+	}
+}
+
+// A failed GoLive must leave nothing behind. Both the status change and the
+// audit row are in one transaction, so if the router had no key the row must not
+// be there either — otherwise the log says a router went live and it did not.
+func TestAFailedGoLiveRecordsNothing(t *testing.T) {
+	e, db, _ := newEnroller(t)
+	ctx := context.Background()
+	op, site := newOperatorAndSite(t, db)
+
+	got, err := e.Enrol(ctx, testActor(), request(op, site, uniqueNAS(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// No Confirm, so this must fail.
+	if err := e.GoLive(ctx, testActor(), got.RouterID); !errors.Is(err, provision.ErrNotEnrolled) {
+		t.Fatalf("GoLive without a key: %v", err)
+	}
+
+	for _, r := range auditRows(t, db, got.RouterID) {
+		if r.Action == audit.RouterWentLive {
+			t.Fatal("a router that did not go live has a row saying it did")
+		}
+	}
+}
+
+// Refused, not defaulted to a system actor. Enrolling a router against the wrong
+// operator pays the wrong person, so an enrolment nobody is accountable for is
+// the one case this must not quietly accept — and recording it as "system" would
+// hide exactly that case.
+func TestEnrolmentWithNoActorIsRefusedBeforeAnythingIsCreated(t *testing.T) {
+	e, db, _ := newEnroller(t)
+	ctx := context.Background()
+	op, site := newOperatorAndSite(t, db)
+
+	nas := uniqueNAS(t)
+	if _, err := e.Enrol(ctx, audit.Actor{}, request(op, site, nas)); !errors.Is(err, provision.ErrBadActor) {
+		t.Fatalf("enrol with no actor: %v", err)
+	}
+
+	// And nothing was created. The check is before the first write for exactly
+	// this reason: a router row with two secrets and an address, created and
+	// then abandoned, consumes a tunnel address for ever.
+	var n int
+	if err := db.QueryRow(ctx,
+		`SELECT count(*) FROM routers WHERE nas_identifier = $1`, nas).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("%d router rows created by a refused enrolment, want 0", n)
+	}
+
+	// A staff actor with no id is not a staff actor. It is an unattributable row
+	// wearing a label, which is worse than being told no.
+	if _, err := e.Enrol(ctx, audit.Actor{Type: audit.ActorStaff},
+		request(op, site, uniqueNAS(t))); !errors.Is(err, provision.ErrBadActor) {
+		t.Errorf("staff actor with no id: %v", err)
+	}
+
+	// And a system actor that claims to be a person.
+	id := must(uuid.NewV7())
+	if _, err := e.Enrol(ctx, audit.Actor{Type: audit.ActorSystem, ID: &id},
+		request(op, site, uniqueNAS(t))); !errors.Is(err, provision.ErrBadActor) {
+		t.Errorf("system actor with a user id: %v", err)
 	}
 }
