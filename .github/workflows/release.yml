@@ -1,0 +1,218 @@
+name: Release netlinkctl
+
+# Publishing the tool the team installs.
+#
+# The services ship as container images (deploy.yml). netlinkctl is different:
+# it has to end up on a laptop that has never had Go installed, so it is built
+# for five platforms and served from get.netlinks.dev.
+#
+# Tag-triggered, not push-triggered. A release is a deliberate act — the version
+# in `netlinkctl -version` is what somebody quotes in a bug report, and a number
+# that moves on every commit to main is a number that identifies nothing.
+#
+#   git tag -a v1.0.0 -m "what changed"
+#   git push origin v1.0.0
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (e.g. v1.0.0). Must be an existing tag.'
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  # Must match ci.yml, go.mod's toolchain line and deploy/Dockerfile. ci.yml has
+  # a job that fails if those drift apart; this one is checked by the build
+  # itself, which will not compile against the wrong toolchain.
+  GO_VERSION: '1.26.8'
+
+jobs:
+  build:
+    name: Build for every platform
+    runs-on: ubuntu-latest
+
+    steps:
+      # fetch-depth: 0, because the version comes from `git describe`. With the
+      # default shallow clone there are no tags, describe returns nothing, and
+      # every binary would report itself as "dev" — which is exactly the problem
+      # stamping a version is meant to solve.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.version || github.ref }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      # The tests are not repeated here — ci.yml runs them on the commit this tag
+      # points at. But a tag on a commit that never passed CI would slip through,
+      # so the tag has to be on main's history.
+      - name: The tag must be on a commit that is in main
+        run: |
+          set -euo pipefail
+          git fetch origin main --depth=0 2>/dev/null || git fetch origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "This tag is not an ancestor of main."
+            echo "Releasing a commit that is not on main means releasing something"
+            echo "that was never reviewed or tested there."
+            exit 1
+          fi
+          echo "tag is on main"
+
+      - name: Build
+        run: make release
+
+      # Proof the binaries run, before any of them reaches a laptop. A
+      # cross-compiled binary that does not start is a possible outcome of a
+      # wrong build flag, and finding out from the team is the expensive way.
+      - name: The Linux build must actually run
+        run: |
+          set -euo pipefail
+          chmod +x dist/netlinkctl-linux-amd64
+          got=$(./dist/netlinkctl-linux-amd64 -version)
+          echo "$got"
+          # It must report the tag, not "dev". If -ldflags stopped working this
+          # is the only place it would be noticed.
+          case "$got" in
+            *dev*) echo "the version was not stamped in"; exit 1 ;;
+          esac
+
+      - name: Keep the artifacts even if publishing fails
+        uses: actions/upload-artifact@v4
+        with:
+          name: netlinkctl-${{ github.ref_name }}
+          path: dist/
+          retention-days: 90
+
+  publish:
+    name: Publish to get.netlinks.dev
+    needs: build
+    runs-on: ubuntu-latest
+
+    # A human approves it, the same as deploying the services. Publishing is
+    # what puts a binary on other people's machines.
+    environment:
+      name: production
+      url: https://get.netlinks.dev
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: netlinkctl-${{ github.ref_name }}
+          path: dist
+
+      # The server has no public SSH port — base.yml closed it. The runner joins
+      # the private network instead, the same as deploy.yml.
+      - name: Join the private network
+        uses: tailscale/github-action@v2
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: SSH key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H ${{ secrets.DEPLOY_HOST }} >> ~/.ssh/known_hosts 2>/dev/null
+
+      # ─── The ordering here is the whole point ─────────────────────────────
+      #
+      # The binaries go up first, under /<version>/. VERSION is written last, in
+      # a separate step, after everything else has landed.
+      #
+      # VERSION is what an install with no NETLINK_VERSION reads to decide what
+      # to fetch. Written first, or written in the same step as a copy that fails
+      # halfway, it would advertise a release whose files are not all there — and
+      # every `curl … | sh` in the next minutes would fail on a 404 for a version
+      # the server itself had just named as current.
+      - name: Upload the binaries
+        env:
+          HOST: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
+          DIR: /var/www/netlink-downloads
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          # scp cannot sudo, and the download directory is root-owned 0755 so
+          # that nginx can read it and nothing else can write it. So: copy to a
+          # staging area the deploy user owns, then install with sudo.
+          ssh "$HOST" "rm -rf /tmp/nl-release && mkdir -p /tmp/nl-release"
+          scp dist/netlinkctl-* dist/SHA256SUMS "$HOST:/tmp/nl-release/"
+
+          ssh "$HOST" "set -eu
+            sudo mkdir -p '$DIR/$TAG'
+            sudo install -o root -g root -m 0644 /tmp/nl-release/* '$DIR/$TAG/'
+            rm -rf /tmp/nl-release
+            ls -la '$DIR/$TAG'"
+
+      # The scripts come from the repository via app.yml, not from here — they
+      # are configuration, and app.yml rewrites their default host. But a release
+      # must not sit behind a deploy, so if they are missing this says so rather
+      # than publishing a version nobody can install.
+      - name: The install scripts must already be there
+        env:
+          HOST: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
+          DIR: /var/www/netlink-downloads
+        run: |
+          set -euo pipefail
+          for f in install.sh install.ps1; do
+            ssh "$HOST" "test -f '$DIR/$f'" || {
+              echo "$f is not on the server."
+              echo "Run app.yml — it installs both scripts and points them at"
+              echo "the right host. Nothing can be installed without them."
+              exit 1
+            }
+          done
+          echo "both install scripts present"
+
+      # Only now, and atomically. A rename is one operation; a redirect of
+      # writes into the live file is not, and a reader arriving mid-write gets
+      # half a version string.
+      - name: Make it the current version
+        env:
+          HOST: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
+          DIR: /var/www/netlink-downloads
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ssh "$HOST" "set -eu
+            printf '%s\n' '$TAG' > /tmp/nl-VERSION
+            sudo install -o root -g root -m 0644 /tmp/nl-VERSION '$DIR/VERSION'
+            rm -f /tmp/nl-VERSION
+            cat '$DIR/VERSION'"
+
+      # A release is not finished when the files are on disk. It is finished when
+      # a stranger on the internet can install it — which is what the team will
+      # actually do, through nginx, over TLS, from outside the tailnet.
+      - name: Install it the way the team will
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          echo "--- VERSION says: ---"
+          published=$(curl -fsSL https://get.netlinks.dev/VERSION | tr -d '\r\n ')
+          echo "$published"
+          if [ "$published" != "$TAG" ]; then
+            echo "VERSION says $published, expected $TAG"
+            exit 1
+          fi
+
+          echo "--- running the real install script ---"
+          curl -fsSL https://get.netlinks.dev | NETLINK_BIN="$HOME/.local/bin" sh
+
+          echo "--- and the installed binary ---"
+          got=$("$HOME/.local/bin/netlinkctl" -version)
+          echo "$got"
+          case "$got" in
+            *"$TAG"*) echo "published and installable" ;;
+            *) echo "installed binary reports '$got', expected $TAG"; exit 1 ;;
+          esac

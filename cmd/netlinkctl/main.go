@@ -53,15 +53,38 @@ import (
 	neturl "net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"text/tabwriter"
 	"time"
 )
 
+// version is stamped in at build time:
+//
+//	go build -ldflags "-X main.version=v1.2.3" ./cmd/netlinkctl
+//
+// "dev" when somebody built it themselves, which is the honest answer. The
+// installed builds all carry a real tag, and `netlinkctl -version` is the first
+// thing to ask for when a report says "it did not work" — a year-old binary
+// against a current API produces failures that look like server bugs.
+var version = "dev"
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
+	}
+
+	// Before the command dispatch, because these are not commands. Without this
+	// `netlinkctl -version` is read as a noun with no verb and answers with the
+	// help text, which is a confusing way to say "yes, that flag exists".
+	switch os.Args[1] {
+	case "-version", "--version", "version":
+		fmt.Printf("netlinkctl %s %s/%s\n", version, runtime.GOOS, runtime.GOARCH)
+		return
+	case "-h", "--help", "help":
+		usage()
+		return
 	}
 
 	// "login" is one word; everything else is a noun and a verb, so that the
@@ -150,6 +173,8 @@ const usageText = `netlinkctl — NetLink, from a laptop
 
   audit tail     [-target] [-action] [-actor] [-limit]
   audit verify
+
+  -version       which build this is
 
 Environment:
   NETLINK_API    default https://api.netlinks.dev
