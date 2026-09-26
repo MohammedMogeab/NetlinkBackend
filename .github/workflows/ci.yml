@@ -238,10 +238,15 @@ jobs:
       - name: install.sh parses as POSIX sh
         run: sh -n deploy/install.sh
 
-      - name: shellcheck install.sh
+      - name: shellcheck
         run: |
           sudo apt-get update -qq && sudo apt-get install -y shellcheck
-          shellcheck --shell=sh deploy/install.sh
+          # install.sh as sh, publish-release.sh as bash — they are written for
+          # different shells on purpose, and checking either one as the other
+          # produces noise that trains people to ignore this step.
+          shellcheck --shell=sh   deploy/install.sh
+          shellcheck --shell=bash deploy/publish-release.sh
+          shellcheck --shell=bash deploy/scripts/netlink-provision
 
       # PowerShell is on the Ubuntu runner already. Parsing without executing,
       # because executing it would install netlinkctl on the runner.
