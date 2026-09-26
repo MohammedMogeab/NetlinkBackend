@@ -1,0 +1,189 @@
+@import 'tailwindcss';
+
+/* NetLink design tokens.
+ *
+ * Copied from the phone app's src/theme/colors.ts, layout.ts and typography.ts
+ * so staff and customers see one brand. That file carries a rule worth keeping
+ * here: never use a raw hex in a component — reference a token.
+ *
+ * If the app's palette changes, change it here too. They are two codebases and
+ * nothing enforces agreement, which is why the values are written in one place
+ * in each rather than scattered.
+ */
+
+@theme {
+  /* ─── Brand ───────────────────────────────────────────────────────────
+   *
+   * The gradient is the brand: gold to flame to ember, in that order. It is
+   * the logo mark, the primary button and the balance card in the app.
+   */
+  --color-gold: #ffb627;
+  --color-flame: #ff6b2c;
+  --color-ember: #f0400e;
+
+  /* ─── Surfaces ────────────────────────────────────────────────────────
+   *
+   * Dark first, and not a dark variant of a light theme — the app has no light
+   * mode. Depth comes from these four steps, not from borders.
+   */
+  --color-base: #000000;
+  --color-surface: #121212;
+  --color-raised: #1c1c1e;
+  --color-elevated: #242426;
+
+  /* ─── Text ────────────────────────────────────────────────────────────── */
+  --color-ink: #ffffff;
+  --color-ink-muted: #9e9e9e;
+  --color-ink-faint: #6b6b6b;
+
+  /* ─── Status ──────────────────────────────────────────────────────────── */
+  --color-success: #22c55e;
+  --color-warning: #f59e0b;
+  --color-danger: #ef4444;
+  --color-info: #3b82f6;
+
+  /* ─── Type ────────────────────────────────────────────────────────────
+   *
+   * Inter for Latin, IBM Plex Sans Arabic for Arabic — the same two faces the
+   * app loads. The Arabic face is listed second in the Latin stack and first
+   * when the document is RTL (see the [dir='rtl'] rule below), so a mixed
+   * sentence never falls back to a system font mid-word.
+   */
+  --font-sans: 'Inter', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --font-arabic: 'IBM Plex Sans Arabic', 'Inter', system-ui, sans-serif;
+
+  --text-display: 3rem; /* 48 */
+  --text-display--line-height: 3.25rem; /* 52 */
+  --text-h1: 1.75rem; /* 28 */
+  --text-h1--line-height: 2.125rem; /* 34 */
+  --text-h2: 1.375rem; /* 22 */
+  --text-h2--line-height: 1.75rem; /* 28 */
+  --text-h3: 1.125rem; /* 18 */
+  --text-h3--line-height: 1.5rem; /* 24 */
+  --text-body: 1rem; /* 16 */
+  --text-body--line-height: 1.5rem; /* 24 */
+  --text-caption: 0.875rem; /* 14 */
+  --text-caption--line-height: 1.25rem; /* 20 */
+  --text-micro: 0.75rem; /* 12 */
+  --text-micro--line-height: 1rem; /* 16 */
+
+  /* ─── Radius ──────────────────────────────────────────────────────────── */
+  --radius-sm: 0.75rem; /* 12 */
+  --radius-md: 1rem; /* 16 */
+  --radius-lg: 1.25rem; /* 20 */
+  --radius-xl: 1.5rem; /* 24 */
+
+  /* ─── Motion ──────────────────────────────────────────────────────────
+   *
+   * Three durations and one curve, as the app has. More than that and two
+   * screens start feeling like two products.
+   */
+  --ease-brand: cubic-bezier(0.4, 0, 0.2, 1);
+  --duration-micro: 150ms;
+  --duration-standard: 250ms;
+  --duration-screen: 350ms;
+}
+
+/* Tokens Tailwind does not generate utilities for, kept here so components can
+ * still reach them without writing a hex. */
+:root {
+  --gradient-brand: linear-gradient(
+    135deg,
+    var(--color-gold) 0%,
+    var(--color-flame) 50%,
+    var(--color-ember) 100%
+  );
+  --gradient-brand-soft: linear-gradient(135deg, var(--color-flame) 0%, var(--color-ember) 100%);
+
+  /* Translucent tints for status pills and icon chips. */
+  --tint-success: rgb(34 197 94 / 0.15);
+  --tint-warning: rgb(245 158 11 / 0.15);
+  --tint-danger: rgb(239 68 68 / 0.15);
+  --tint-info: rgb(59 130 246 / 0.15);
+  --tint-brand: rgb(255 107 44 / 0.15);
+
+  /* The app's note: "Dark theme has no grey shadows." Depth on black comes
+   * from the brand glow, never from a black shadow nobody can see. */
+  --glow-brand: 0 0 32px rgb(255 107 44 / 0.24);
+  --glow-brand-strong: 0 0 48px rgb(255 107 44 / 0.4);
+
+  --border-subtle: rgb(255 255 255 / 0.08);
+  --border-medium: rgb(255 255 255 / 0.14);
+
+  /* The control height is the accessibility minimum target, not a style
+   * choice. 56 for primary controls, 44 for compact ones. */
+  --control-height: 3.5rem;
+  --control-height-sm: 2.75rem;
+}
+
+@layer base {
+  html {
+    background-color: var(--color-base);
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: var(--color-base);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Arabic first when the document is RTL, so a mixed Arabic/Latin string
+   * renders in one type family rather than two. */
+  [dir='rtl'] body {
+    font-family: var(--font-arabic);
+  }
+
+  /* Tabular figures everywhere a number must not jitter: access codes, prices,
+   * basis points, byte counts. The app sets the same for exactly this. */
+  .tabular,
+  table td,
+  table th,
+  code,
+  kbd {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* A visible focus ring in the brand colour. Removing outlines is how a
+   * dashboard becomes unusable by keyboard, and this one is used all day by
+   * people who live on the keyboard. */
+  :focus-visible {
+    outline: 2px solid var(--color-flame);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--tint-brand);
+  }
+
+  /* Respect the system setting. The brand has motion; somebody who asked for
+   * less should not get it anyway. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer components {
+  /* The brand gradient as a fill, and as text. */
+  .bg-brand-gradient {
+    background-image: var(--gradient-brand);
+  }
+
+  .text-brand-gradient {
+    background-image: var(--gradient-brand);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .glow-brand {
+    box-shadow: var(--glow-brand);
+  }
+}

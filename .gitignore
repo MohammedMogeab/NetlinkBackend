@@ -52,6 +52,12 @@ radiusd.conf
 # ──────────────────────────────────────────────────────────────
 /bin/
 /dist/
+
+# The dashboard's build output. `/dist/` above is root-anchored and does not
+# match this one — checked with `git check-ignore`, which said nothing, meaning
+# 450 kB of generated JavaScript and a 2 MB source map were about to be
+# committed on every build.
+web/dist/
 *.exe
 *.test
 *.out
