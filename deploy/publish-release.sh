@@ -52,6 +52,7 @@ set -euo pipefail
 
 HOST=""
 VERSION=""
+SSH_KEY=""
 DRY_RUN=0
 BUILD_ONLY=0
 UPLOAD_ONLY=0
@@ -65,6 +66,10 @@ while [ $# -gt 0 ]; do
 		;;
 	-version | --version)
 		VERSION="${2:-}"
+		shift 2
+		;;
+	-key | --key)
+		SSH_KEY="${2:-}"
 		shift 2
 		;;
 	-dry-run | --dry-run)
@@ -99,6 +104,58 @@ die() {
 }
 
 say() { printf '%s\n' "$*" >&2; }
+
+# ─── Reaching the server ─────────────────────────────────────────────────
+
+# remote runs one command there. scp_up copies files.
+#
+# Both go through here so the key is applied in exactly one place. The first
+# version called ssh directly and had no way to pass a key at all, which is how
+# the failure below happened.
+remote() {
+	if [ -n "$SSH_KEY" ]; then
+		ssh -i "$SSH_KEY" -o ConnectTimeout=15 "$HOST" "$@"
+	else
+		ssh -o ConnectTimeout=15 "$HOST" "$@"
+	fi
+}
+
+scp_up() {
+	if [ -n "$SSH_KEY" ]; then
+		scp -q -i "$SSH_KEY" -o ConnectTimeout=15 "$@"
+	else
+		scp -q -o ConnectTimeout=15 "$@"
+	fi
+}
+
+# find_key reads the key out of the Ansible inventory when -key was not given.
+#
+# One source of truth for how this server is reached. The inventory already says
+#
+#   ansible_ssh_private_key_file=~/.ssh/the hosting provider
+#
+# and there is no ~/.ssh/config, so plain `ssh` tries the default names, finds
+# nothing, and fails with "Permission denied (publickey)" — on a machine where
+# ansible connects perfectly. Reading it from the same file removes the puzzle.
+find_key() {
+	inv=deploy/ansible/inventory.ini
+	[ -f "$inv" ] || return 0
+
+	k=$(sed -n 's/.*ansible_ssh_private_key_file=\([^ ]*\).*/\1/p' "$inv" | head -1)
+	[ -n "$k" ] || return 0
+
+	# The inventory writes ~, which ansible expands and sh does not.
+	#
+	# shellcheck disable=SC2088  # not an expansion: this matches a literal "~/"
+	# at the start of a string read out of a file, which is exactly the case that
+	# needs handling.
+	case "$k" in
+	"~/"*) k="$HOME/${k#\~/}" ;;
+	esac
+
+	[ -f "$k" ] || return 0
+	printf '%s\n' "$k"
+}
 
 # ─── Building ────────────────────────────────────────────────────────────
 
@@ -362,25 +419,60 @@ fi
 # ─── Upload ──────────────────────────────────────────────────────────────
 
 say ""
+
+# ─── Can we get there at all ─────────────────────────────────────────────
+#
+# Checked on its own, and the real error shown.
+#
+# This used to be folded into the install.sh check below, with ssh's stderr sent
+# to /dev/null — so an authentication failure was reported as "install.sh is not
+# on the server", which was false and sent the reader to the wrong machine
+# entirely. netlink-provision has a comment about this exact mistake: a test that
+# cannot tell "missing" from "not allowed to look" is worse than no test.
+if [ -z "$SSH_KEY" ]; then
+	SSH_KEY=$(find_key)
+	[ -z "$SSH_KEY" ] || say "using the key from the inventory: $SSH_KEY"
+fi
+
+say "connecting to $HOST…"
+if ! sshout=$(remote 'echo ok' 2>&1); then
+	die "cannot reach $HOST over ssh. What ssh said:
+
+  $sshout
+
+  If that is \"Permission denied (publickey)\", ssh has no key for this
+  host. The inventory names the one ansible uses, and there is no
+  ~/.ssh/config to tell plain ssh about it, so pass it:
+
+    $0 -upload-only -host $HOST -key ~/.ssh/the hosting provider
+
+  If it is a timeout, this shell is not on the tailnet. WSL is; Git Bash
+  is not."
+fi
+
+say ""
 say "uploading…"
 
+# Now a real question, asked separately, with its answer trusted.
 # shellcheck disable=SC2029  # $DIR expanding here is the point: it becomes a
 # literal path in the remote command rather than a variable the server has to have.
-ssh "$HOST" "test -f '$DIR/install.sh'" 2>/dev/null || die "install.sh is not on the server.
+if ! remote "test -f '$DIR/install.sh'"; then
+	die "install.sh is not on the server at $DIR.
 
-  Run app.yml first — it creates $DIR, installs both install
-  scripts and points them at the right host. Publishing binaries without
-  them gives a download host nobody can install from."
+  Run app.yml — it creates that directory, installs both install scripts
+  and points them at the right host. Publishing binaries without them
+  gives a download host nobody can install from."
+fi
 
 # scp cannot sudo, and the download directory is root-owned 0755 so nginx can
 # read it and nothing else can write it. So: copy to a staging area the deploy
 # user owns, then install with sudo.
-ssh "$HOST" "rm -rf /tmp/nl-release && mkdir -p /tmp/nl-release"
-scp -q dist/netlinkctl-* dist/SHA256SUMS "$HOST:/tmp/nl-release/"
+remote "rm -rf /tmp/nl-release && mkdir -p /tmp/nl-release"
+scp_up dist/netlinkctl-* dist/SHA256SUMS "$HOST:/tmp/nl-release/"
 
 # shellcheck disable=SC2029  # deliberate: $DIR and $VERSION are local and must
 # arrive as literals. The server knows neither.
-ssh "$HOST" "set -eu
+remote "set -eu
 	sudo mkdir -p '$DIR/$VERSION'
 	sudo install -o root -g root -m 0644 /tmp/nl-release/* '$DIR/$VERSION/'
 	rm -rf /tmp/nl-release"
@@ -392,7 +484,7 @@ say "  binaries in place"
 # Installed rather than redirected into, so the replacement is one operation. A
 # reader arriving mid-write of the live file gets half a version string.
 # shellcheck disable=SC2029  # as above: the version has to be a literal here.
-ssh "$HOST" "set -eu
+remote "set -eu
 	printf '%s\n' '$VERSION' > /tmp/nl-VERSION
 	sudo install -o root -g root -m 0644 /tmp/nl-VERSION '$DIR/VERSION'
 	rm -f /tmp/nl-VERSION"
