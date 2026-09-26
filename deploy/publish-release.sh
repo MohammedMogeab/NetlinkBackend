@@ -121,10 +121,16 @@ remote() {
 }
 
 scp_up() {
+	# Not -q. The five binaries are about 30 MB and the tunnel is not fast — the
+	# first real run took nearly two minutes, during which a quiet scp looks
+	# exactly like a hung one. It was reported as stuck, and it was not.
+	#
+	# scp only draws its progress meter on a terminal, so this stays silent when
+	# the output is a log or a pipe.
 	if [ -n "$SSH_KEY" ]; then
-		scp -q -i "$SSH_KEY" -o ConnectTimeout=15 "$@"
+		scp -i "$SSH_KEY" -o ConnectTimeout=15 "$@"
 	else
-		scp -q -o ConnectTimeout=15 "$@"
+		scp -o ConnectTimeout=15 "$@"
 	fi
 }
 
@@ -451,7 +457,7 @@ if ! sshout=$(remote 'echo ok' 2>&1); then
 fi
 
 say ""
-say "uploading…"
+say "uploading $(du -sh dist 2>/dev/null | cut -f1 || echo '~30M') over the tunnel — this takes a minute or two…"
 
 # Now a real question, asked separately, with its answer trusted.
 # shellcheck disable=SC2029  # $DIR expanding here is the point: it becomes a
