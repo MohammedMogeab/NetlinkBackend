@@ -23,7 +23,21 @@ export default defineConfig({
     // a name would leave browsers running last week's dashboard against this
     // week's API.
     assetsDir: 'assets',
-    sourcemap: true,
+
+    // 'hidden', not true.
+    //
+    // Both write the .map files. The difference is the `//# sourceMappingURL=`
+    // comment at the end of the bundle, and `true` writes it.
+    //
+    // We do not ship the maps — app.yml excludes them and the vhost returns 404
+    // for them — so that comment points at a file that is not there. Every
+    // colleague with devtools open then gets a failed request on every page
+    // load, which is the kind of noise that teaches people to ignore the
+    // console.
+    //
+    // 'hidden' keeps the maps on disk, where they are still useful: drop one
+    // into devtools by hand and a minified stack trace becomes readable again.
+    sourcemap: 'hidden',
   },
 
   server: {
