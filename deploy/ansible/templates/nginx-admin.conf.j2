@@ -1,0 +1,136 @@
+# Managed by Ansible. Edits here are overwritten.
+#
+# admin.netlinks.dev — the team dashboard.
+#
+# ─── Why the API is proxied instead of called directly ───────────────────
+#
+# This block serves static files AND proxies /v1 to the API on 127.0.0.1:4000.
+# That makes the browser see one origin for both.
+#
+# It is not a convenience. internal/api has no CORS handling at all, and rather
+# than add an allowlist somebody will widen for a staging host and forget, the
+# request never becomes cross-origin. An access token that never crosses an
+# origin boundary cannot leak through a misconfigured one.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{ admin_domain }};
+
+    location /.well-known/acme-challenge/ { root /var/www/html; }
+
+    # Refused, not redirected — the same rule as the API and for the same
+    # reason. The first request to this host carries an Authorization header,
+    # and a redirect means it already crossed the network in the clear.
+    location / { return 403 "HTTPS required"; }
+}
+
+{% if tls_ready | default(false) | bool %}
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name {{ admin_domain }};
+
+    ssl_certificate     /etc/letsencrypt/live/{{ admin_domain }}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{ admin_domain }}/privkey.pem;
+
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+
+    root {{ admin_dir }};
+    index index.html;
+
+    server_tokens off;
+
+    access_log /var/log/nginx/netlink-admin.access.log;
+    error_log  /var/log/nginx/netlink-admin.error.log warn;
+
+    # ─── Content-Security-Policy ─────────────────────────────────────────
+    #
+    # This one earns its keep rather than being a checklist item.
+    #
+    # The dashboard keeps its refresh token in sessionStorage. That is a real
+    # trade-off, written down in web/src/lib/api.ts: making it httpOnly needs a
+    # server to set the cookie, and this is a static build. An XSS could read it.
+    #
+    # So the mitigation is to make an XSS as hard as possible:
+    #
+    #   script-src 'self'   no inline scripts, no CDN, no eval. The dashboard
+    #                       loads no third-party JavaScript at all, so this
+    #                       costs nothing and closes the whole injected-script
+    #                       class.
+    #   connect-src 'self'  even if something did run, it could not post the
+    #                       token to another host.
+    #   frame-ancestors     nobody can frame this and click-jack a staff member
+    #                       into enrolling a router.
+    #
+    # style-src allows 'unsafe-inline' because Radix positions its dialogs with
+    # inline styles. That is a known and much smaller hole than scripts; closing
+    # it needs a nonce, which a static file cannot carry.
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'" always;
+
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+
+    # ─── The API, same origin ────────────────────────────────────────────
+    location /v1/ {
+        proxy_pass http://127.0.0.1:4000;
+        include /etc/nginx/proxy_params;
+        proxy_set_header X-Request-Id $request_id;
+
+        proxy_read_timeout 30s;
+        proxy_connect_timeout 5s;
+
+        # The enrolment response carries a whole RouterOS script. Buffering it
+        # is fine; it is a few kilobytes. The limit exists so a bug upstream
+        # cannot make nginx hold something enormous in memory per request.
+        client_max_body_size 1m;
+
+        # Not cached, ever. These are authenticated answers, and a cached list
+        # of routers served to the next person is a data leak.
+        add_header Cache-Control "no-store" always;
+    }
+
+    # ─── The dashboard ───────────────────────────────────────────────────
+
+    # Hashed file names, so they can never be stale. Vite puts the content hash
+    # in the name, which makes a long cache correct rather than a gamble.
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    location /brand/ {
+        add_header Cache-Control "public, max-age=604800" always;
+        try_files $uri =404;
+    }
+
+    # Everything else is the app. React Router owns the paths, so /routers and
+    # /audit are not files on disk — without this fallback, opening one directly
+    # or refreshing the page gives a 404 from nginx.
+    location / {
+        try_files $uri $uri/ /index.html;
+
+        # index.html must never be cached. It names the hashed asset files, so a
+        # stale copy points at JavaScript that was deleted by the next deploy —
+        # a white screen that fixes itself only when somebody clears a cache
+        # they do not know they have.
+        add_header Cache-Control "no-store" always;
+    }
+
+    # Source maps are built and deliberately not served.
+    #
+    # They are useful on a laptop and, on a public host, they hand a reader the
+    # whole unminified codebase including every comment about how auth works.
+    location ~ \.map$ { return 404; }
+}
+{% else %}
+# No certificate for {{ admin_domain }} yet, so no 443 block — nginx refuses to
+# start if ssl_certificate names a file that is not there. Port 80 above serves
+# the ACME challenge; the next run of app.yml renders this with TLS.
+{% endif %}

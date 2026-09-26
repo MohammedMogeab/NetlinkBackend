@@ -87,6 +87,12 @@ cp deploy/secrets/production.example.yaml deploy/secrets/production.yaml
 # fill it in, then:
 sops -e -i deploy/secrets/production.yaml
 
+# The dashboard, if admin_domain is set in the inventory. app.yml copies these
+# files; it does not build them, and it stops with a clear message if they are
+# missing. Run this in a shell that has node — on Windows that is PowerShell or
+# Git Bash, NOT WSL, which has no node of its own.
+cd web && npm install && npm run build && cd ..
+
 sops -d deploy/secrets/production.yaml > /tmp/s.yaml
 cd deploy/ansible
 
@@ -127,6 +133,19 @@ curl -sS http://api.netlinks.dev/v1/meta/health
 
 # 5. A backup exists.
 sudo -u postgres pgbackrest --stanza=netlink info
+
+# 6. The dashboard is served, and the API is reachable from the same origin.
+curl -sI https://admin.netlinks.dev/ | head -1
+curl -sS https://admin.netlinks.dev/v1/meta/health
+# The second one matters more than it looks: the dashboard has no CORS to fall
+# back on. If /v1 is not proxied on this host, every page loads and every
+# request fails.
+
+# 7. Source maps are not served.
+curl -so /dev/null -w '%{http_code}\n' \
+  https://admin.netlinks.dev/assets/$(ls web/dist/assets/*.js.map | xargs -n1 basename)
+# expect 404. They are built and deliberately not uploaded; this checks that
+# nothing put them back.
 ```
 
 ---

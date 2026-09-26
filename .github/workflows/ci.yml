@@ -216,6 +216,112 @@ jobs:
             psql -h localhost -U postgres -d netlink -v ON_ERROR_STOP=1 -f "$f"
           done
 
+  # ─── The dashboard ─────────────────────────────────────────────────────
+  #
+  # It is built on a laptop and copied to the server by app.yml, which means
+  # nothing on the way to production compiles it. Without this job, a type error
+  # is found by whoever next tries to deploy — at the point where they wanted to
+  # ship something else.
+  web:
+    name: The dashboard builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # ci, not install: it installs exactly what the lock file says and fails if
+      # package.json and the lock have drifted, rather than quietly resolving to
+      # something nobody has run.
+      - name: Install
+        working-directory: web
+        run: npm ci
+
+      - name: Types
+        working-directory: web
+        run: npm run lint
+
+      - name: Build
+        working-directory: web
+        run: npm run build
+
+      # The API is reached at a relative path, always.
+      #
+      # That is the whole same-origin design: internal/api has no CORS handling,
+      # so an absolute URL here does not fail visibly in development — Vite's dev
+      # proxy would still work — and then every request from the real dashboard is
+      # blocked by the browser. This is the cheapest possible guard against
+      # somebody "fixing" a local problem by hardcoding a host.
+      - name: No absolute URLs in the dashboard's code
+        run: |
+          # Comments are stripped first, because these files explain the rule in
+          # prose and have to name a URL to do it — a plain grep matches its own
+          # documentation and fails on a correct file.
+          #
+          # The `[^:]` in the last expression is load-bearing: `s,//.*,,` would
+          # cut a line at the `//` inside `https://`, leaving `https:` behind and
+          # making this check unable to fire at all. Found by writing the check,
+          # then injecting the line it was supposed to catch.
+          files=$(git ls-files 'web/src/**.ts' 'web/src/**.tsx')
+          n=$(printf '%s\n' "$files" | grep -c . || true)
+          echo "checking $n files"
+          # A check that scans nothing passes. If the layout moves, say so rather
+          # than going green over an empty list.
+          if [ "$n" -lt 10 ]; then
+            echo "expected at least 10 source files under web/src, found $n."
+            echo "the pathspec above no longer matches the layout."
+            exit 1
+          fi
+
+          found=0
+          for f in $files; do
+            hits=$(sed -e '/^[[:space:]]*\/\*/d' \
+                       -e '/^[[:space:]]*\*/d' \
+                       -e 's,\([^:]\)//.*,\1,' "$f" | grep -nE 'https?://') || true
+            if [ -n "$hits" ]; then
+              echo "$f:"
+              echo "$hits"
+              found=1
+            fi
+          done
+          if [ "$found" = 1 ]; then
+            echo ""
+            echo "The dashboard names a host. It must use relative /v1/... paths"
+            echo "only, because nginx serves it and proxies /v1 on the same"
+            echo "origin. An absolute URL makes every request cross-origin, and"
+            echo "the API sends no CORS headers at all — so this fails in the"
+            echo "browser and not in development, where Vite proxies /v1 too."
+            exit 1
+          fi
+          echo "every request goes to a relative path"
+
+      # index.html must not reference a source map, and the assets must be
+      # hashed. Both are load-bearing for the nginx config: /assets/ is cached
+      # for a year as immutable, and *.map returns 404.
+      - name: The build matches what nginx expects
+        run: |
+          set -eu
+          test -f web/dist/index.html || { echo "no index.html"; exit 1; }
+
+          if ! grep -qE '/assets/index-[A-Za-z0-9_-]+\.js' web/dist/index.html; then
+            echo "index.html does not reference a content-hashed /assets/ file."
+            echo "nginx caches /assets/ as immutable for a year, which is only"
+            echo "safe while the name changes with the content."
+            exit 1
+          fi
+
+          if grep -q '\.map' web/dist/index.html; then
+            echo "index.html references a source map. app.yml does not upload"
+            echo "them and nginx returns 404, so this would be a broken request"
+            echo "on every page load."
+            exit 1
+          fi
+          echo "index.html looks the way the vhost assumes"
+
   # ─── The two scripts that run on machines we do not control ────────────
   #
   # install.sh and install.ps1 are fetched over the internet and piped straight

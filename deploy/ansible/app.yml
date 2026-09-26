@@ -36,6 +36,21 @@
     # not widening the one that holds the secrets.
     download_dir: /var/www/netlink-downloads
 
+    # Where the team dashboard's built files go. Same reasoning as above: under
+    # /var/www so nginx can read it, never under app_dir which holds the keys.
+    admin_dir: /var/www/netlink-admin
+
+    # And where they are copied from. This is on the machine running Ansible, not
+    # the server — the dashboard is built with `npm run build` on a laptop.
+    #
+    # Nothing here builds it, on purpose. On this machine Ansible runs from WSL,
+    # which has the tailnet, and WSL has no Linux node — only the Windows one
+    # through interop. That is the same split already written down at the top of
+    # deploy/publish-release.sh: build in one shell, deploy from the other. A task
+    # that ran npm would work on a developer's Mac and fail here, which is worse
+    # than not having it, so the play checks and says what to run instead.
+    web_dist: "{{ playbook_dir }}/../../web/dist"
+
   tasks:
     - name: Refuse to run without keys
       ansible.builtin.fail:
@@ -792,6 +807,123 @@
           loop_control:
             label: "{{ item.file }}"
 
+    # ─── admin.netlinks.dev — the team dashboard ──────────────────────────
+    #
+    # Its own name rather than a path under api_domain. The reason is in
+    # templates/nginx-admin.conf.j2: that vhost carries a Content-Security-Policy
+    # written for a page that holds a refresh token, and the API's vhost must not
+    # inherit it or be weakened to share it. One name, one policy.
+    #
+    # Skipped entirely when admin_domain is not set, same as the download host.
+    - name: The team dashboard
+      when: admin_domain | default('') | length > 0
+      block:
+        # Checked first, before anything is changed on the server. A run that
+        # rendered the vhost and then found no files would leave nginx serving a
+        # 404 at a name that used to work.
+        - name: Has the dashboard been built?
+          ansible.builtin.stat:
+            path: "{{ web_dist }}/index.html"
+          register: dashboard_build
+          delegate_to: localhost
+          become: false
+          changed_when: false
+
+        - name: Say what to run, rather than failing halfway
+          ansible.builtin.fail:
+            msg: >-
+              {{ web_dist }}/index.html is not there, so there is no dashboard to
+              deploy. Build it first, in a shell that has node:
+              `cd web && npm install && npm run build`. On Windows that is
+              PowerShell or Git Bash, not WSL — WSL here has no node of its own.
+              Then run this playbook again.
+          when: not dashboard_build.stat.exists
+
+        - name: Somewhere to serve the dashboard from
+          ansible.builtin.file:
+            path: "{{ admin_dir }}"
+            state: directory
+            owner: root
+            group: root
+            # 0755 for the same reason as download_dir: www-data reads these, and
+            # a compiled front end is public by nature — it is shipped to every
+            # browser that opens the page.
+            mode: "0755"
+
+        - name: Is there a certificate for the dashboard host already?
+          ansible.builtin.stat:
+            path: /etc/letsencrypt/live/{{ admin_domain }}/fullchain.pem
+          register: admin_cert_before
+
+        - name: Dashboard host configuration
+          ansible.builtin.template:
+            src: templates/nginx-admin.conf.j2
+            dest: /etc/nginx/sites-available/netlink-admin
+            mode: "0644"
+          vars:
+            tls_ready: "{{ admin_cert_before.stat.exists }}"
+          notify: reload nginx
+
+        - name: Enable the dashboard host
+          ansible.builtin.file:
+            src: /etc/nginx/sites-available/netlink-admin
+            dest: /etc/nginx/sites-enabled/netlink-admin
+            state: link
+          notify: reload nginx
+
+        # Listed rather than copied as one directory, so *.map can be left
+        # behind.
+        #
+        # Vite builds source maps and vite.config.ts keeps them on purpose: they
+        # are what makes a stack trace from a colleague's browser readable. But
+        # they are 2.3 MB against 450 kB of code, and they contain the whole
+        # unminified source including every comment about how auth works. The
+        # vhost already returns 404 for them; not uploading them means there is
+        # nothing there to serve if that rule is ever edited away.
+        - name: Which built files go up?
+          ansible.builtin.find:
+            paths: "{{ web_dist }}"
+            recurse: true
+            excludes: "*.map"
+          register: dashboard_files
+          delegate_to: localhost
+          become: false
+          changed_when: false
+
+        # copy will not create a missing parent directory for a file, and the
+        # build has assets/ and brand/ in it.
+        - name: The directories under it
+          ansible.builtin.file:
+            path: "{{ admin_dir }}/{{ item }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+          loop: >-
+            {{ dashboard_files.files
+               | map(attribute='path') | map('relpath', web_dist)
+               | map('dirname') | select | unique | sort | list }}
+
+        - name: The dashboard
+          ansible.builtin.copy:
+            src: "{{ item.path }}"
+            dest: "{{ admin_dir }}/{{ item.path | relpath(web_dist) }}"
+            owner: root
+            group: root
+            mode: "0644"
+          loop: "{{ dashboard_files.files }}"
+          loop_control:
+            label: "{{ item.path | relpath(web_dist) }}"
+
+        # Old builds are left in place, and that is the intent.
+        #
+        # Every asset name carries its content hash, so an old file can never be
+        # mistaken for a new one. Deleting them would break the one browser that
+        # loaded index.html a second before the deploy and is still fetching its
+        # JavaScript. A few hundred kilobytes per release is the price, and
+        # `rm -rf {{ admin_dir }}/assets` between deploys is the cleanup when it
+        # ever matters.
+
     # The stock Ubuntu default site answers on the same port and shadows
     # ours depending on load order, so it has to go. But only if it really
     # is the stock one: on a server that was already serving something, that
@@ -868,6 +1000,17 @@
         creates: /etc/letsencrypt/live/{{ download_domain }}/fullchain.pem
       when: download_domain | default('') | length > 0
 
+    # A third separate certificate, for the same reason as the second.
+    - name: Certificate for the dashboard host
+      ansible.builtin.command:
+        cmd: >-
+          certbot certonly --webroot -w /var/www/html
+          -n --agree-tos
+          -m {{ admin_email }}
+          -d {{ admin_domain }}
+        creates: /etc/letsencrypt/live/{{ admin_domain }}/fullchain.pem
+      when: admin_domain | default('') | length > 0
+
     - name: Site configuration, now that TLS can work
       ansible.builtin.template:
         src: templates/nginx.conf.j2
@@ -884,6 +1027,15 @@
       vars:
         tls_ready: true
       when: download_domain | default('') | length > 0
+
+    - name: Dashboard host configuration, now that TLS can work
+      ansible.builtin.template:
+        src: templates/nginx-admin.conf.j2
+        dest: /etc/nginx/sites-available/netlink-admin
+        mode: "0644"
+      vars:
+        tls_ready: true
+      when: admin_domain | default('') | length > 0
 
     - name: Check the config again, with TLS in it
       ansible.builtin.command: nginx -t

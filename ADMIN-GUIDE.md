@@ -1,12 +1,39 @@
 # How the team works with NetLink
 
-Everything here is done from a laptop, with `netlinkctl`. Nobody needs a login
-on the server.
+Everything here is done from a laptop. Nobody needs a login on the server.
 
 That is the point of it. The server holds every RADIUS secret and every access
 code key in the country. Before this, "can add a shop" and "can read every
 secret we have" were the same permission — and once several people have root,
 taking it back is an argument, not a decision.
+
+---
+
+## Two ways in
+
+**A browser:** <https://admin.netlinks.dev>
+
+**Or the command line:** `netlinkctl`, below.
+
+They are not two systems. The dashboard calls exactly the same endpoints as the
+tool, with the same roles and the same audit log, so it does not matter which
+one a change was made from — `netlinkctl audit tail` shows both.
+
+The dashboard is in Arabic, with an English toggle in the top corner. Use it for
+the things that are easier to read than to type: the morning list of routers
+that are stuck, an operator's details, the audit log. Use `netlinkctl` when you
+are doing the same thing twenty times, or scripting it.
+
+Two things the dashboard cannot do, and will not learn to:
+
+- **`sync`**, and anything else that writes files on the server. That is
+  `netlink-provision` on the box, and it needs a shell. See
+  *What still needs the server*.
+- **Create the first admin.** Nothing can, until there is somebody to sign in
+  as. See *The first admin*.
+
+The rest of this guide is written with `netlinkctl` commands, because they are
+exact and a screenshot is not. Every one of them has a button.
 
 ---
 
@@ -704,8 +731,12 @@ Being clear, so nothing is assumed:
   again and pasting a new script.
 - **No self-service.** The operator cannot enrol their own router with one
   line; somebody on the team has to send them a script.
-- **No dashboard.** This tool is the interface.
-- **No operator reports.** The data is all there and nothing reads it.
+- **No operator reports.** The data is all there and nothing reads it. This is
+  the biggest gap the dashboard has, because it is the one screen an operator
+  would ask for — and so the dashboard is still for the team only.
+- **The dashboard is read-and-write, not a monitor.** It shows what the database
+  says. No graphs, no live sessions, no alerting; those are Grafana, from
+  `monitoring.yml`.
 - **Nothing verifies the audit chain on a schedule.** Run it yourself.
 - **No way to stop one router,** or to turn off a suspended operator's routers.
   It needs database access today.
