@@ -54,37 +54,21 @@ build:
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS  = -s -w -X main.version=$(VERSION)
 
-# The platforms the team actually uses. Windows is included because half of the
-# team is on it — leaving it out would mean "install the tool" started with
-# "install WSL first".
-PLATFORMS = \
-	darwin/arm64 \
-	darwin/amd64 \
-	linux/amd64 \
-	linux/arm64 \
-	windows/amd64
+# Delegated to the script, not implemented here.
+#
+# `make` is not installed on Windows, and this team develops on Windows — the
+# first version of the publish script called `make release` and died with
+# "make: command not found" on the one machine it had to work on. The build lives
+# in a shell script so it runs with or without make, and this target calls it so
+# there is exactly one implementation of what a release build is.
+release:
+	@bash deploy/publish-release.sh -build-only $(if $(VERSION),-version $(VERSION),)
 
-# CGO_ENABLED=0 so the result is one static file with no libc to match. A
-# dynamically linked binary built on this machine's glibc fails on an older one
-# with "version `GLIBC_2.38' not found", which is a confusing way to learn about
-# linking.
-release: clean-dist
-	@mkdir -p dist
-	@for p in $(PLATFORMS); do \
-		os=$${p%/*}; arch=$${p#*/}; \
-		ext=""; [ "$$os" = "windows" ] && ext=".exe"; \
-		out="dist/netlinkctl-$$os-$$arch$$ext"; \
-		echo "→ $$out"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch \
-			go build -trimpath -ldflags "$(LDFLAGS)" -o "$$out" ./cmd/netlinkctl || exit 1; \
-	done
-	@cd dist && sha256sum netlinkctl-* > SHA256SUMS
-	@echo "$(VERSION)" > dist/VERSION
-	@cp deploy/install.sh dist/install.sh
-	@cp deploy/install.ps1 dist/install.ps1
-	@echo ""
-	@echo "$(VERSION) built for $(words $(PLATFORMS)) platforms:"
-	@cd dist && cat SHA256SUMS
+# What the script produces, for anyone reading this file to find out.
+#
+#	dist/netlinkctl-{darwin,linux}-{amd64,arm64}
+#	dist/netlinkctl-windows-amd64.exe
+#	dist/SHA256SUMS  dist/VERSION  dist/install.sh  dist/install.ps1
 
 clean-dist:
 	rm -rf dist

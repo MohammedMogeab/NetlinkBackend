@@ -28,6 +28,7 @@ set -euo pipefail
 HOST=""
 VERSION=""
 DRY_RUN=0
+BUILD_ONLY=0
 DIR=/var/www/netlink-downloads
 
 while [ $# -gt 0 ]; do
@@ -42,6 +43,11 @@ while [ $# -gt 0 ]; do
 		;;
 	-dry-run | --dry-run)
 		DRY_RUN=1
+		shift
+		;;
+	-build-only | --build-only)
+		# What `make release` calls. Builds and stops, with no -host needed.
+		BUILD_ONLY=1
 		shift
 		;;
 	-h | --help)
@@ -62,13 +68,103 @@ die() {
 
 say() { printf '%s\n' "$*" >&2; }
 
-[ -n "$HOST" ] || die "-host is required, e.g. -host mohammedmogeab@100.111.51.51
+# ─── Building ────────────────────────────────────────────────────────────
+
+# The platforms the team actually uses. Windows is included because half of the
+# team is on it, and leaving it out would mean "install the tool" started with
+# "install WSL first".
+PLATFORMS="darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64"
+
+# build_release cross-compiles netlinkctl into dist/ and writes the checksums.
+#
+# Here rather than in the Makefile, because `make` is not installed on Windows and
+# this is run from a Windows laptop. The first version called `make release` and
+# failed with "make: command not found" on the one machine it had to work on. The
+# Makefile's release target now calls this script, so there is one implementation
+# and both entry points behave the same.
+build_release() {
+	version="$1"
+
+	command -v go >/dev/null 2>&1 || die "go is not installed, so nothing can be built."
+
+	rm -rf dist
+	mkdir -p dist
+
+	for p in $PLATFORMS; do
+		os=${p%/*}
+		arch=${p#*/}
+		ext=""
+		[ "$os" = "windows" ] && ext=".exe"
+		out="dist/netlinkctl-$os-$arch$ext"
+
+		say "  $out"
+
+		# CGO_ENABLED=0 so each result is one static file with no libc to match.
+		# A dynamically linked binary built here fails on an older glibc with
+		# "version `GLIBC_2.38' not found", which is a confusing way to learn
+		# about linking.
+		#
+		# -trimpath so the binary does not carry the absolute paths of this
+		# machine, which on Windows include a user name.
+		CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+			go build -trimpath \
+			-ldflags "-s -w -X main.version=$version" \
+			-o "$out" ./cmd/netlinkctl ||
+			die "the build for $os/$arch failed"
+	done
+
+	(cd dist && sha256sum netlinkctl-* >SHA256SUMS) ||
+		die "could not write the checksums"
+
+	printf '%s\n' "$version" >dist/VERSION
+
+	# Alongside the binaries so the release is self-contained — useful when
+	# somebody has to publish by hand from an artifact.
+	cp deploy/install.sh deploy/install.ps1 dist/
+
+	[ -f dist/SHA256SUMS ] || die "SHA256SUMS is missing; the build did not finish"
+}
+
+# native_platform names the build for the machine this is running on, in the same
+# os-arch form as the file names.
+native_platform() {
+	os=$(uname -s | tr '[:upper:]' '[:lower:]')
+	arch=$(uname -m)
+
+	case "$os" in
+	linux) os=linux ;;
+	darwin) os=darwin ;;
+	# Git Bash reports MINGW64_NT-10.0. The binary it can run is the .exe.
+	mingw* | msys* | cygwin*) os=windows ;;
+	*) os=unknown ;;
+	esac
+
+	case "$arch" in
+	x86_64 | amd64) arch=amd64 ;;
+	aarch64 | arm64) arch=arm64 ;;
+	esac
+
+	if [ "$os" = "windows" ]; then
+		printf '%s-%s.exe\n' "$os" "$arch"
+	else
+		printf '%s-%s\n' "$os" "$arch"
+	fi
+}
+
+# Into the repository root first, so every git command and relative path below
+# means the same thing regardless of where this was called from.
+cd "$(dirname "$0")/.."
+
+if [ "$BUILD_ONLY" -eq 0 ] && [ -z "$HOST" ]; then
+	die "-host is required, e.g. -host mohammedmogeab@100.111.51.51
 
   The tailnet address, not the public one. base.yml closed the public SSH
   port, which is why release.yml has to join the tailnet before it can do
-  any of this."
+  any of this.
 
-cd "$(dirname "$0")/.."
+  To only build, with no server involved:
+    $0 -build-only"
+fi
 
 # ─── The version has to come from a tag ──────────────────────────────────
 #
@@ -76,23 +172,40 @@ cd "$(dirname "$0")/.."
 # is what somebody quotes in a bug report, and it has to lead back to a commit.
 if [ -z "$VERSION" ]; then
 	VERSION=$(git describe --tags --exact-match 2>/dev/null || true)
-	[ -n "$VERSION" ] || die "HEAD has no tag, so there is nothing to call this release.
+fi
+
+if [ -z "$VERSION" ]; then
+	if [ "$BUILD_ONLY" -eq 1 ]; then
+		# Building during development, which is the usual case for `make
+		# release`. A commit hash with -dirty is the honest answer, and it is
+		# what `netlinkctl -version` will then report.
+		VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
+	else
+		die "HEAD has no tag, so there is nothing to call this release.
 
   Either tag it:
     git tag -a v0.1.0 -m 'first release'
   or name one that already exists:
     $0 -host $HOST -version v0.1.0"
+	fi
 fi
 
-case "$VERSION" in
-v[0-9]*) ;;
-*) die "\"$VERSION\" does not look like a version. They start with v, e.g. v0.1.0." ;;
-esac
+# Only publishing insists on a version number. A development build is allowed to
+# be called a commit hash, because nothing is being published under that name.
+if [ "$BUILD_ONLY" -eq 0 ]; then
+	case "$VERSION" in
+	v[0-9]*) ;;
+	*) die "\"$VERSION\" does not look like a version. They start with v, e.g. v0.1.0." ;;
+	esac
+fi
 
 # A dirty tree would produce a binary whose -version says "-dirty" while the
 # directory it is published under says otherwise. Refused, because the whole
 # point of stamping a version is that it identifies something.
-if [ -n "$(git status --porcelain)" ]; then
+#
+# Not when only building. `make release` is run during development on a tree that
+# is nearly always dirty, and refusing there would make the target useless.
+if [ "$BUILD_ONLY" -eq 0 ] && [ -n "$(git status --porcelain)" ]; then
 	git status --short >&2
 	die "the working tree has uncommitted changes.
 
@@ -101,26 +214,40 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 
 say ""
-say "publishing $VERSION to $HOST"
+if [ "$BUILD_ONLY" -eq 1 ]; then
+	say "building $VERSION"
+else
+	say "publishing $VERSION to $HOST"
+fi
 say ""
 
 # ─── Build ───────────────────────────────────────────────────────────────
 
 say "building…"
-make release VERSION="$VERSION" >/dev/null || die "the build failed"
+build_release "$VERSION"
 
-[ -f "dist/SHA256SUMS" ] || die "dist/SHA256SUMS is missing; the build did not finish"
-
-# Proof the binaries run and carry the right version, before any of them reaches
-# a laptop. A wrong -ldflags is silent otherwise.
-if [ "$(uname -s)" = "Linux" ]; then
-	chmod +x dist/netlinkctl-linux-amd64
-	got=$(./dist/netlinkctl-linux-amd64 -version)
+# Proof a binary runs and carries the right version, before any of them reaches a
+# laptop. A wrong -ldflags is otherwise completely silent.
+#
+# The one for this machine, whichever that is. Running a darwin binary on Linux
+# only proves that the kernel refuses it.
+native="dist/netlinkctl-$(native_platform)"
+if [ -x "$native" ] || chmod +x "$native" 2>/dev/null; then
+	got=$("./$native" -version) || die "the build for this machine does not run"
 	say "  built: $got"
 	case "$got" in
 	*"$VERSION"*) ;;
 	*) die "the binary reports \"$got\" but is being published as $VERSION" ;;
 	esac
+else
+	say "  (no build for this machine, so none was run)"
+fi
+
+if [ "$BUILD_ONLY" -eq 1 ]; then
+	say ""
+	say "built $VERSION:"
+	(cd dist && cat SHA256SUMS) >&2
+	exit 0
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
