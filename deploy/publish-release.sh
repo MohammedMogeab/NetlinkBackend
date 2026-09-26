@@ -181,12 +181,39 @@ if [ -z "$VERSION" ]; then
 		# what `netlinkctl -version` will then report.
 		VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
 	else
-		die "HEAD has no tag, so there is nothing to call this release.
+		# "HEAD has no tag" on its own sends people looking for a missing tag
+		# when usually the tag exists and a commit was made after it — which is
+		# what happens every time somebody tags, notices one more fix, and
+		# commits it. So: say which tag, how far behind, and whether moving it
+		# is safe.
+		near=$(git describe --tags --abbrev=0 2>/dev/null || true)
+		if [ -n "$near" ]; then
+			behind=$(git rev-list --count "$near"..HEAD 2>/dev/null || echo "?")
+			pushed="it has already been pushed, so move it only if you are sure"
+			if ! git ls-remote --tags origin 2>/dev/null |
+				grep -q "refs/tags/$near$"; then
+				pushed="it has not been pushed, so moving it is safe"
+			fi
 
-  Either tag it:
-    git tag -a v0.1.0 -m 'first release'
-  or name one that already exists:
-    $0 -host $HOST -version v0.1.0"
+			die "HEAD is $behind commit(s) past $near, so it has no tag of its own.
+
+  $near -> $(git rev-parse --short "$near^{commit}")
+  HEAD   -> $(git rev-parse --short HEAD)
+
+  Most likely you tagged, then committed something else. Move the tag to
+  what you are actually publishing ($pushed):
+
+    git tag -f -a $near -m 'first release'
+
+  Or publish under a new number:
+
+    git tag -a v0.2.0 -m 'what changed'"
+		fi
+
+		die "HEAD has no tag, and there are no tags at all yet.
+
+  Tag it:
+    git tag -a v0.1.0 -m 'first release'"
 	fi
 fi
 
