@@ -1,0 +1,74 @@
+# Line endings, for the files where getting them wrong breaks something.
+#
+# ─── Why this file exists ────────────────────────────────────────────────
+#
+# This repository is developed on Windows, where git is configured with
+# core.autocrlf=true. That rewrites text files to CRLF on checkout. It is the
+# right default for Windows and it is silently wrong for every file here that is
+# executed on Linux:
+#
+#     $ ./netlink-provision sync
+#     /bin/sh^M: bad interpreter: No such file or directory
+#
+# Ansible copies these to the server from the working tree, so a fresh clone on a
+# Windows machine would deploy CRLF scripts and the failure would arrive on the
+# server, not on the laptop that made it. nginx is no better: a config file with
+# CRLF gives errors that name the right line and describe nothing wrong with it.
+#
+# Found from git's own warning on commit ("LF will be replaced by CRLF the next
+# time Git touches it") rather than from a broken deploy, which is the cheap way
+# to find it.
+
+# Let git decide for anything not named below, and normalise to LF in the
+# repository either way.
+* text=auto
+
+# ─── Executed on Linux ───────────────────────────────────────────────────
+
+*.sh text eol=lf
+
+# The operator tools have no extension, so no pattern above catches them. These
+# are the two that run as root on the server.
+deploy/scripts/netlink-provision text eol=lf
+deploy/scripts/netlink-admin     text eol=lf
+
+# ─── Read by Linux services ──────────────────────────────────────────────
+
+# Rendered into /etc/nginx and /etc/wireguard. WireGuard's parser in particular
+# takes a trailing CR as part of a key and then rejects a key that looks right.
+*.j2 text eol=lf
+
+# Ansible, docker compose, CI.
+*.yml  text eol=lf
+*.yaml text eol=lf
+
+# Applied by psql inside a Linux container.
+*.sql text eol=lf
+
+Dockerfile  text eol=lf
+Makefile    text eol=lf
+*.mk        text eol=lf
+
+# ─── Go ──────────────────────────────────────────────────────────────────
+#
+# gofmt does not mind CRLF, but a mixed tree makes every diff noisy and
+# `gofmt -l` disagrees with itself across machines.
+*.go  text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf
+
+# ─── Windows ─────────────────────────────────────────────────────────────
+#
+# install.ps1 is left at LF deliberately, not CRLF. It is served over HTTPS and
+# piped into `iex`, which accepts either — and it is published from a Linux
+# runner, so pinning it to CRLF would mean the served copy and the committed copy
+# differ for no benefit.
+*.ps1 text eol=lf
+
+# ─── Never touched ───────────────────────────────────────────────────────
+
+*.png binary
+*.jpg binary
+*.gz  binary
+*.zip binary
+*.pdf binary
