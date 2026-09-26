@@ -1,0 +1,494 @@
+/**
+ * Every call this dashboard makes to NetLink.
+ *
+ * ─── Why the paths are relative ──────────────────────────────────────────
+ *
+ * `/v1/...`, never `https://api.netlinks.dev/v1/...`. nginx on admin.netlinks.dev
+ * proxies /v1 to the API, so the browser only ever talks to one origin. The API
+ * has no CORS handling at all, and this is why it does not need any.
+ *
+ * It also means the access token never crosses an origin boundary, so it cannot
+ * be leaked by an allowlist somebody widened for a staging host and forgot.
+ *
+ * ─── Errors ──────────────────────────────────────────────────────────────
+ *
+ * The API answers a refusal with a shape, not a string:
+ *
+ *     { "error": { "code": "...", "message": "...", "details": {...},
+ *                  "requestId": "..." } }
+ *
+ * ApiError carries all of it, including the request id — which is the only way
+ * somebody with server access can find what actually happened.
+ */
+
+export interface ApiErrorBody {
+  code: string;
+  message: string;
+  details?: Record<string, string>;
+  requestId?: string;
+}
+
+export class ApiError extends Error {
+  readonly code: string;
+  readonly status: number;
+  readonly details: Record<string, string>;
+  readonly requestId?: string;
+
+  constructor(status: number, body: ApiErrorBody) {
+    super(body.message || body.code || `HTTP ${status}`);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = body.code ?? 'UNKNOWN';
+    this.details = body.details ?? {};
+    this.requestId = body.requestId;
+  }
+
+  /** The session is gone or was never there. */
+  get isAuth() {
+    return this.status === 401;
+  }
+
+  /** Signed in, but this account may not do that. */
+  get isForbidden() {
+    return this.status === 403;
+  }
+}
+
+// ─── Tokens ────────────────────────────────────────────────────────────────
+//
+// The access token lives in memory only. It is gone when the tab closes and no
+// script can read it out of storage.
+//
+// The refresh token is in sessionStorage rather than localStorage: closing the
+// browser ends the session, and it is not shared with other tabs' history.
+//
+// Said plainly, because it is a real trade-off and not a solved problem: an XSS
+// in this dashboard could read the refresh token. Making it httpOnly needs a
+// server to set the cookie, and this is a static build with nginx in front —
+// there is no such server. What reduces the risk here is that the dashboard
+// loads no third-party scripts at all, and the token is 90 days at worst rather
+// than permanent. If that stops being acceptable, the fix is a cookie set by the
+// Go API, not a cleverer place to hide it in the browser.
+
+const REFRESH_KEY = 'netlink.refresh';
+
+let accessToken: string | null = null;
+
+export const tokens = {
+  get access() {
+    return accessToken;
+  },
+
+  get refresh(): string | null {
+    try {
+      return sessionStorage.getItem(REFRESH_KEY);
+    } catch {
+      // Private browsing modes throw rather than return null.
+      return null;
+    }
+  },
+
+  set(access: string, refresh?: string) {
+    accessToken = access;
+    if (refresh) {
+      try {
+        sessionStorage.setItem(REFRESH_KEY, refresh);
+      } catch {
+        /* nothing we can do; the session is then one access token long */
+      }
+    }
+  },
+
+  clear() {
+    accessToken = null;
+    try {
+      sessionStorage.removeItem(REFRESH_KEY);
+    } catch {
+      /* ignore */
+    }
+  },
+};
+
+// ─── The request itself ────────────────────────────────────────────────────
+
+interface Options {
+  method?: string;
+  body?: unknown;
+  /** Recorded in audit_log against whoever is signed in. */
+  reason?: string;
+  /** Set automatically on every write. See newIdempotencyKey. */
+  idempotencyKey?: string;
+  signal?: AbortSignal;
+}
+
+/**
+ * newIdempotencyKey makes one key per action a person confirms.
+ *
+ * Per confirmed action, not per render and not per keystroke. The whole point is
+ * that a submit which times out and is pressed again does the work once — a key
+ * that changed between the two attempts would guarantee two operators instead of
+ * preventing them.
+ */
+export function newIdempotencyKey(): string {
+  return `dash-${crypto.randomUUID()}`;
+}
+
+let refreshing: Promise<boolean> | null = null;
+
+/**
+ * refreshSession swaps the refresh token for a new access token.
+ *
+ * Shared, not per-call: a page with four queries on it will get four 401s at the
+ * same moment when the fifteen minutes are up. Without this, all four would try
+ * to refresh, and three of them would present a token the first had already
+ * rotated away.
+ */
+async function refreshSession(): Promise<boolean> {
+  if (refreshing) return refreshing;
+
+  const token = tokens.refresh;
+  if (!token) return false;
+
+  refreshing = (async () => {
+    try {
+      const res = await fetch('/v1/auth/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: token }),
+      });
+      if (!res.ok) {
+        tokens.clear();
+        return false;
+      }
+      const data = (await res.json()) as { accessToken?: string; refreshToken?: string };
+      if (!data.accessToken) {
+        tokens.clear();
+        return false;
+      }
+      tokens.set(data.accessToken, data.refreshToken);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      refreshing = null;
+    }
+  })();
+
+  return refreshing;
+}
+
+async function request<T>(path: string, opts: Options = {}): Promise<T> {
+  const method = opts.method ?? 'GET';
+
+  const send = async (): Promise<Response> => {
+    const headers: Record<string, string> = {};
+
+    if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+    if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (opts.reason) headers['X-Reason'] = opts.reason;
+
+    // Every write carries one. These commands are run over Yemeni connections,
+    // and a retried enrolment must not allocate a second tunnel address.
+    if (method !== 'GET' && method !== 'HEAD') {
+      headers['Idempotency-Key'] = opts.idempotencyKey ?? newIdempotencyKey();
+    }
+
+    return fetch(path, {
+      method,
+      headers,
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      signal: opts.signal,
+    });
+  };
+
+  let res = await send();
+
+  // One retry, and only after a successful refresh. Retrying a 401 without a
+  // new token is just a second 401.
+  if (res.status === 401 && tokens.refresh) {
+    if (await refreshSession()) {
+      res = await send();
+    }
+  }
+
+  if (res.status === 204) return undefined as T;
+
+  const text = await res.text();
+  let parsed: unknown = undefined;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      /* not JSON; handled below */
+    }
+  }
+
+  if (!res.ok) {
+    const body = (parsed as { error?: ApiErrorBody } | undefined)?.error;
+    throw new ApiError(
+      res.status,
+      body ?? { code: `HTTP_${res.status}`, message: text || res.statusText },
+    );
+  }
+
+  return parsed as T;
+}
+
+// ─── What the API returns ──────────────────────────────────────────────────
+//
+// Written by hand against internal/api/admin_handlers.go. There is no generated
+// client, so these can drift — if a field here is always undefined, check the
+// handler first.
+
+export interface Operator {
+  id: string;
+  legalName: string;
+  status: 'pending' | 'active' | 'suspended' | 'ended';
+  revenueShareBps: number;
+  sites: number;
+  routers: number;
+  onboardedAt?: string;
+  createdAt: string;
+}
+
+export interface Site {
+  id: string;
+  operatorId: string;
+  operatorName: string;
+  name: string;
+  city: string;
+  district?: string;
+  status: string;
+  routers: number;
+  createdAt: string;
+}
+
+export interface Router {
+  id: string;
+  siteId: string;
+  siteName: string;
+  operatorId: string;
+  operatorName: string;
+  name: string;
+  nasIdentifier: string;
+  status: 'enrolling' | 'live' | 'suspended' | 'offline';
+  routerosVersion?: string;
+  boardModel?: string;
+  tunnelIp?: string;
+  hasPublicKey: boolean;
+  revision: number;
+  lastSeenAt?: string;
+  createdAt: string;
+}
+
+export interface Enrolment {
+  routerId: string;
+  tunnelIp: string;
+  revision: number;
+  /** The RouterOS script. Holds the RADIUS secret and preshared key in clear. */
+  config: string;
+}
+
+export interface Package {
+  id: string;
+  nameAr: string;
+  nameEn?: string;
+  priceMinor: number;
+  currency: string;
+  region?: string;
+  dataLimitBytes: number | null;
+  timeLimitSeconds: number | null;
+  validityDays: number;
+  uploadBps: number;
+  downloadBps: number;
+  limit: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  at: string;
+  actorId?: string;
+  actorType: string;
+  actorName?: string;
+  action: string;
+  targetType?: string;
+  targetId?: string;
+  before?: unknown;
+  after?: unknown;
+  reason?: string;
+}
+
+export interface AuditCheck {
+  intact: boolean;
+  id?: string;
+  action?: string;
+  position?: number;
+  reason?: string;
+}
+
+export interface Session {
+  accessToken: string;
+  refreshToken?: string;
+  challengeId?: string;
+}
+
+function query(params: Record<string, string | number | boolean | undefined>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== '') q.set(k, String(v));
+  }
+  const s = q.toString();
+  return s ? `?${s}` : '';
+}
+
+// ─── The seventeen endpoints ───────────────────────────────────────────────
+
+export const api = {
+  auth: {
+    async login(phone: string, password: string): Promise<Session> {
+      const res = await fetch('/v1/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, password }),
+      });
+
+      const text = await res.text();
+      const parsed = text ? JSON.parse(text) : {};
+
+      if (!res.ok) {
+        throw new ApiError(res.status, parsed.error ?? { code: 'LOGIN_FAILED', message: text });
+      }
+      return parsed as Session;
+    },
+
+    logout() {
+      tokens.clear();
+    },
+  },
+
+  operators: {
+    list: () => request<{ operators: Operator[] }>('/v1/admin/operators'),
+    get: (id: string) => request<Operator>(`/v1/admin/operators/${id}`),
+
+    create: (input: { legalName: string; revenueShareBps: number }, reason?: string) =>
+      request<Operator>('/v1/admin/operators', { method: 'POST', body: input, reason }),
+
+    update: (
+      id: string,
+      patch: { legalName?: string; revenueShareBps?: number; status?: string },
+      reason?: string,
+    ) => request<Operator>(`/v1/admin/operators/${id}`, { method: 'PATCH', body: patch, reason }),
+  },
+
+  sites: {
+    list: (operatorId?: string) =>
+      request<{ sites: Site[] }>(`/v1/admin/sites${query({ operatorId })}`),
+
+    create: (
+      input: { operatorId: string; name: string; city: string; district?: string },
+      reason?: string,
+    ) => request<Site>('/v1/admin/sites', { method: 'POST', body: input, reason }),
+  },
+
+  routers: {
+    list: (filter: { operatorId?: string; siteId?: string; status?: string } = {}) =>
+      request<{ routers: Router[] }>(`/v1/admin/routers${query(filter)}`),
+
+    get: (id: string) => request<Router>(`/v1/admin/routers/${id}`),
+
+    /**
+     * Returns the RouterOS script in the response body.
+     *
+     * It contains the RADIUS shared secret and the WireGuard preshared key in
+     * the clear. It is never logged and never stored — see RouterScript in the
+     * UI, which offers it as a download and warns about where it ends up.
+     */
+    enrol: (
+      input: {
+        siteId: string;
+        name: string;
+        nasIdentifier: string;
+        routerosVersion: string;
+        boardModel?: string;
+        listenPort?: number;
+        hotspotProfile?: string;
+      },
+      reason?: string,
+    ) => request<Enrolment>('/v1/admin/routers', { method: 'POST', body: input, reason }),
+
+    confirm: (id: string, publicKey: string, reason?: string) =>
+      request<{ status: string; next: string }>(`/v1/admin/routers/${id}/confirm`, {
+        method: 'POST',
+        body: { publicKey },
+        reason,
+      }),
+
+    goLive: (id: string, reason?: string) =>
+      request<{ status: string }>(`/v1/admin/routers/${id}/golive`, {
+        method: 'POST',
+        body: {},
+        reason,
+      }),
+  },
+
+  packages: {
+    list: (includeRetired = false) =>
+      request<{ packages: Package[] }>(`/v1/admin/packages${query({ all: includeRetired })}`),
+
+    create: (
+      input: {
+        nameAr: string;
+        nameEn?: string;
+        priceMinor: number;
+        validityDays: number;
+        uploadBps: number;
+        downloadBps: number;
+        region?: string;
+        dataLimitBytes?: number;
+        timeLimitSeconds?: number;
+        sessionTimeoutSeconds?: number;
+        idleTimeoutSeconds?: number;
+      },
+      reason?: string,
+    ) => request<Package>('/v1/admin/packages', { method: 'POST', body: input, reason }),
+
+    retire: (id: string, reason?: string) =>
+      request<void>(`/v1/admin/packages/${id}/retire`, { method: 'POST', body: {}, reason }),
+  },
+
+  staff: {
+    create: (
+      input: { phone: string; fullName: string; password: string; role: 'staff' | 'admin' },
+      reason?: string,
+    ) => request<{ id: string; role: string }>('/v1/admin/staff', { method: 'POST', body: input, reason }),
+  },
+
+  audit: {
+    /**
+     * `before` is a keyset cursor, not an offset — pass back the `nextBefore`
+     * from the previous page. The server does it this way deliberately: this
+     * table only grows, and an OFFSET deep into it gets slower the further back
+     * somebody looks, which is backwards for a table whose oldest rows are the
+     * ones a dispute is about.
+     */
+    list: (
+      filter: {
+        targetId?: string;
+        actorId?: string;
+        action?: string;
+        since?: string;
+        until?: string;
+        before?: string;
+        limit?: number;
+      } = {},
+    ) =>
+      request<{ entries: AuditEntry[]; nextBefore?: string }>(
+        `/v1/admin/audit${query(filter)}`,
+      ),
+
+    /** Walks the whole hash chain. Slow on a large log, and that is expected. */
+    verify: () => request<AuditCheck>('/v1/admin/audit/verify'),
+  },
+};
