@@ -5,6 +5,31 @@
 #   ./deploy/publish-release.sh -host … -version v1.0.0
 #   ./deploy/publish-release.sh -host … -dry-run
 #
+# ─── On a Windows machine it takes two shells ────────────────────────────
+#
+# Neither shell here can do the whole job, and the reason is worth writing down
+# because the error messages do not say it:
+#
+#   Git Bash  has Go, and is not on the tailnet. `ssh 100.111.51.51` gives
+#             "connect to host … port 22: Permission denied".
+#   WSL       is on the tailnet (it runs the Ansible plays), and has no Go.
+#             `bash` typed in PowerShell is THIS shell, not Git Bash — which is
+#             why running this script from PowerShell reports "go is not
+#             installed" on a machine where Go plainly works.
+#
+# So build where Go is, upload where the network is:
+#
+#   # in Git Bash
+#   bash deploy/publish-release.sh -build-only
+#
+#   # in WSL
+#   bash deploy/publish-release.sh -upload-only -host mohammedmogeab@100.111.51.51
+#
+# -upload-only takes the version from dist/VERSION, so the two halves cannot
+# disagree about what is being published. Installing Go in WSL removes the split
+# and lets one command do both; until then this is the path that needs nothing
+# new installed.
+#
 # ─── Why this exists next to release.yml ─────────────────────────────────
 #
 # release.yml does the same thing from GitHub Actions, and needs four secrets in
@@ -29,6 +54,7 @@ HOST=""
 VERSION=""
 DRY_RUN=0
 BUILD_ONLY=0
+UPLOAD_ONLY=0
 DIR=/var/www/netlink-downloads
 
 while [ $# -gt 0 ]; do
@@ -48,6 +74,12 @@ while [ $# -gt 0 ]; do
 	-build-only | --build-only)
 		# What `make release` calls. Builds and stops, with no -host needed.
 		BUILD_ONLY=1
+		shift
+		;;
+	-upload-only | --upload-only)
+		# Uploads a dist/ that is already built. See the note below about the
+		# two shells on a Windows machine.
+		UPLOAD_ONLY=1
 		shift
 		;;
 	-h | --help)
@@ -170,6 +202,39 @@ fi
 #
 # Not from a flag with a free-text default. The number in `netlinkctl -version`
 # is what somebody quotes in a bug report, and it has to lead back to a commit.
+# ─── Uploading what was already built ───────────────────────────────────
+#
+# The version comes from dist/VERSION, not from git and not from a flag. The
+# build half decided what this release is called; letting the upload half decide
+# again is how a directory named v0.1.0 ends up holding binaries that report
+# something else.
+if [ "$UPLOAD_ONLY" -eq 1 ]; then
+	[ -f dist/VERSION ] || die "there is no dist/VERSION, so nothing has been built here.
+
+  Build it first, in a shell that has Go:
+    bash deploy/publish-release.sh -build-only"
+
+	[ -f dist/SHA256SUMS ] || die "dist/ has no SHA256SUMS; the build did not finish."
+
+	built=$(tr -d '\r\n ' <dist/VERSION)
+
+	if [ -n "$VERSION" ] && [ "$VERSION" != "$built" ]; then
+		die "you asked to publish $VERSION and dist/ holds $built.
+
+  Rebuild, or drop -version and publish what is actually there."
+	fi
+	VERSION="$built"
+
+	case "$VERSION" in
+	v[0-9]*) ;;
+	*) die "dist/ holds \"$VERSION\", which is a development build, not a release.
+
+  Tag the commit and build again:
+    git tag -a v0.1.0 -m 'first release'
+    bash deploy/publish-release.sh -build-only" ;;
+	esac
+fi
+
 if [ -z "$VERSION" ]; then
 	VERSION=$(git describe --tags --exact-match 2>/dev/null || true)
 fi
@@ -250,21 +315,31 @@ say ""
 
 # ─── Build ───────────────────────────────────────────────────────────────
 
-say "building…"
-build_release "$VERSION"
+if [ "$UPLOAD_ONLY" -eq 1 ]; then
+	say "using the build already in dist/ ($VERSION)"
+else
+	say "building…"
+	build_release "$VERSION"
+fi
 
 # Proof a binary runs and carries the right version, before any of them reaches a
 # laptop. A wrong -ldflags is otherwise completely silent.
 #
-# The one for this machine, whichever that is. Running a darwin binary on Linux
+# The build for this machine, whichever that is. Running a darwin binary on Linux
 # only proves that the kernel refuses it.
+#
+# This matters most in -upload-only, where the binaries were built somewhere else
+# entirely: it is the one check that the dist/ being uploaded is the dist/ that
+# was meant, and not a stale one from a previous version.
 native="dist/netlinkctl-$(native_platform)"
-if [ -x "$native" ] || chmod +x "$native" 2>/dev/null; then
+if [ -f "$native" ] && { [ -x "$native" ] || chmod +x "$native" 2>/dev/null; }; then
 	got=$("./$native" -version) || die "the build for this machine does not run"
-	say "  built: $got"
+	say "  checked: $got"
 	case "$got" in
 	*"$VERSION"*) ;;
-	*) die "the binary reports \"$got\" but is being published as $VERSION" ;;
+	*) die "the binary reports \"$got\" but is being published as $VERSION.
+
+  dist/ is left over from a different build. Build again." ;;
 	esac
 else
 	say "  (no build for this machine, so none was run)"
