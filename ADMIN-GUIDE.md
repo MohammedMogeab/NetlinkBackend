@@ -12,12 +12,84 @@ taking it back is an argument, not a decision.
 
 ## Get the tool
 
+**macOS and Linux:**
+
 ```bash
-cd /path/to/netlinkbackend
-make build
+curl -fsSL https://get.netlinks.dev | sh
 ```
 
-`netlinkctl` appears in `bin/`. Copy it somewhere on your PATH.
+**Windows**, in PowerShell:
+
+```powershell
+irm https://get.netlinks.dev/install.ps1 | iex
+```
+
+That is the whole install. No Go, no repository, no build. It picks the right
+build for your machine, checks it against a published SHA-256, and puts it on
+your PATH.
+
+**To upgrade, run the same command again.** It replaces the binary in one step,
+so a failure part-way leaves the working one alone.
+
+Check what you have:
+
+```bash
+netlinkctl -version
+```
+
+Always include that line when you report a problem. A year-old binary against a
+current server produces failures that look like server faults.
+
+<details>
+<summary>Other ways, if you need them</summary>
+
+Install somewhere specific:
+
+```bash
+curl -fsSL https://get.netlinks.dev | NETLINK_BIN=~/bin sh
+```
+
+Pin a version — useful if a new one misbehaves and you need to get back to work:
+
+```bash
+curl -fsSL https://get.netlinks.dev | NETLINK_VERSION=v1.0.0 sh
+```
+
+Build it yourself, from a clone of the repository with Go installed:
+
+```bash
+make build      # netlinkctl appears in bin/
+```
+
+A self-built binary reports its version as a commit hash with `-dirty` on the end
+if the tree had uncommitted changes. That is deliberate — it should not claim to
+be a release it is not.
+
+</details>
+
+### If you do not trust piping to a shell
+
+Fair. Read it first — it is served as plain text:
+
+```bash
+curl -fsSL https://get.netlinks.dev -o install.sh
+less install.sh
+sh install.sh
+```
+
+Or skip it entirely and take the binary by hand. The checksums are published
+next to it:
+
+```bash
+V=$(curl -fsSL https://get.netlinks.dev/VERSION)
+curl -fsSLO "https://get.netlinks.dev/$V/netlinkctl-linux-amd64"
+curl -fsSL  "https://get.netlinks.dev/$V/SHA256SUMS" | grep linux-amd64 | sha256sum -c -
+chmod +x netlinkctl-linux-amd64
+```
+
+---
+
+## Point it at a server
 
 It needs to know where the server is:
 

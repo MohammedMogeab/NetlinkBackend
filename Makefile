@@ -1,4 +1,4 @@
-.PHONY: help test cover vet lint check build clean db-up db-down migrate
+.PHONY: help test cover vet lint check build release clean clean-dist db-up db-down migrate
 
 help:
 	@echo "NetLink backend"
@@ -7,6 +7,7 @@ help:
 	@echo "  make cover     tests with a coverage report"
 	@echo "  make check     everything CI runs: vet + race + tests"
 	@echo "  make build     build the binaries"
+	@echo "  make release   cross-compile netlinkctl for every platform"
 	@echo ""
 	@echo "  make db-up     start PostgreSQL + TimescaleDB locally"
 	@echo "  make migrate   apply the migrations"
@@ -38,9 +39,57 @@ check: vet
 	go test -race -p 1 -count=1 ./...
 
 build:
-	go build -o bin/ ./cmd/...
+	go build -ldflags "$(LDFLAGS)" -o bin/ ./cmd/...
 
-clean:
+# ─── Releasing netlinkctl ────────────────────────────────────────────────
+#
+# Only netlinkctl is released this way. The services ship as container images
+# (deploy.yml); netlinkctl is the one binary that has to end up on a laptop that
+# has never had Go installed, so it is the one that needs building for machines
+# other than this one.
+#
+# VERSION comes from the git tag, so a binary can always be traced to a commit.
+# `--dirty` is deliberate: a build from a tree with uncommitted changes says so
+# in `netlinkctl -version`, instead of claiming to be the tag it is not.
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS  = -s -w -X main.version=$(VERSION)
+
+# The platforms the team actually uses. Windows is included because half of the
+# team is on it — leaving it out would mean "install the tool" started with
+# "install WSL first".
+PLATFORMS = \
+	darwin/arm64 \
+	darwin/amd64 \
+	linux/amd64 \
+	linux/arm64 \
+	windows/amd64
+
+# CGO_ENABLED=0 so the result is one static file with no libc to match. A
+# dynamically linked binary built on this machine's glibc fails on an older one
+# with "version `GLIBC_2.38' not found", which is a confusing way to learn about
+# linking.
+release: clean-dist
+	@mkdir -p dist
+	@for p in $(PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; \
+		ext=""; [ "$$os" = "windows" ] && ext=".exe"; \
+		out="dist/netlinkctl-$$os-$$arch$$ext"; \
+		echo "→ $$out"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch \
+			go build -trimpath -ldflags "$(LDFLAGS)" -o "$$out" ./cmd/netlinkctl || exit 1; \
+	done
+	@cd dist && sha256sum netlinkctl-* > SHA256SUMS
+	@echo "$(VERSION)" > dist/VERSION
+	@cp deploy/install.sh dist/install.sh
+	@cp deploy/install.ps1 dist/install.ps1
+	@echo ""
+	@echo "$(VERSION) built for $(words $(PLATFORMS)) platforms:"
+	@cd dist && cat SHA256SUMS
+
+clean-dist:
+	rm -rf dist
+
+clean: clean-dist
 	rm -rf bin coverage.out coverage.html
 
 # ─── Local database ──────────────────────────────────────────────────────

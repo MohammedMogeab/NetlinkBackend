@@ -27,6 +27,15 @@
     # the right fix, and postgres is the only account that needs these.
     pg_migrations_dir: /var/lib/postgresql/netlink-migrations
 
+    # Where netlinkctl is served from.
+    #
+    # Under /var/www, not app_dir. app_dir is 0750 netlink:netlink and holds
+    # config/netlink.env with every key the services need; nginx runs as
+    # www-data and must never be able to traverse into it. Same lesson as
+    # pg_migrations_dir above — a directory the reader can read is the right fix,
+    # not widening the one that holds the secrets.
+    download_dir: /var/www/netlink-downloads
+
   tasks:
     - name: Refuse to run without keys
       ansible.builtin.fail:
@@ -700,6 +709,89 @@
         state: link
       notify: reload nginx
 
+    # ─── get.netlinks.dev — where the team downloads netlinkctl ───────────
+    #
+    # Until this existed there was no way to get the tool. `make build` needs Go
+    # and a clone of a private repository, which is fine for one developer and
+    # useless for everybody else — so the admin API had no users.
+    #
+    # Hosted here rather than on GitHub Releases because the repository is
+    # private: Releases would need a token, and an install script carrying a
+    # token hands that token to everyone who runs it. A binary is not a secret.
+    #
+    # Everything below is skipped when download_domain is not set, so a
+    # deployment that does not want a public download host simply does not get
+    # one.
+    - name: The download host
+      when: download_domain | default('') | length > 0
+      block:
+        - name: Somewhere to serve the binaries from
+          ansible.builtin.file:
+            path: "{{ download_dir }}"
+            state: directory
+            owner: root
+            group: root
+            # 0755: nginx runs as www-data and has to read these. There is
+            # nothing secret here — that is the whole design of this host.
+            mode: "0755"
+
+        - name: Is there a certificate for the download host already?
+          ansible.builtin.stat:
+            path: /etc/letsencrypt/live/{{ download_domain }}/fullchain.pem
+          register: download_cert_before
+
+        - name: Download host configuration
+          ansible.builtin.template:
+            src: templates/nginx-downloads.conf.j2
+            dest: /etc/nginx/sites-available/netlink-downloads
+            mode: "0644"
+          vars:
+            tls_ready: "{{ download_cert_before.stat.exists }}"
+          notify: reload nginx
+
+        - name: Enable the download host
+          ansible.builtin.file:
+            src: /etc/nginx/sites-available/netlink-downloads
+            dest: /etc/nginx/sites-enabled/netlink-downloads
+            state: link
+          notify: reload nginx
+
+        # The two install scripts. Copied rather than templated, so the files in
+        # the repository stay directly runnable and testable — which matters,
+        # because these are the one piece of this system that runs on machines we
+        # do not control.
+        - name: The install scripts
+          ansible.builtin.copy:
+            src: "../{{ item }}"
+            dest: "{{ download_dir }}/{{ item }}"
+            owner: root
+            group: root
+            mode: "0644"
+          loop:
+            - install.sh
+            - install.ps1
+
+        # The default in the repository is production. On staging, a script that
+        # tells people to download from production would install the wrong build
+        # — and silently, since both would work.
+        #
+        # A replace rather than a template: the scripts keep no Jinja in them and
+        # can still be run straight out of the repository.
+        - name: Point the install scripts at this host
+          ansible.builtin.replace:
+            path: "{{ download_dir }}/{{ item.file }}"
+            regexp: "{{ item.find }}"
+            replace: "{{ item.replace }}"
+          loop:
+            - file: install.sh
+              find: 'NETLINK_BASE:-https://[a-z0-9.-]+'
+              replace: "NETLINK_BASE:-https://{{ download_domain }}"
+            - file: install.ps1
+              find: '"https://[a-z0-9.-]+" \}$'
+              replace: '"https://{{ download_domain }}" }'
+          loop_control:
+            label: "{{ item.file }}"
+
     # The stock Ubuntu default site answers on the same port and shadows
     # ours depending on load order, so it has to go. But only if it really
     # is the stock one: on a server that was already serving something, that
@@ -760,6 +852,22 @@
           -d {{ api_domain }}
         creates: /etc/letsencrypt/live/{{ api_domain }}/fullchain.pem
 
+    # A separate certificate, not another -d on the one above.
+    #
+    # Two independent names with independent lifetimes: the download host can be
+    # added or removed without reissuing the API's certificate, and a DNS record
+    # missing for one does not stop the other being issued. Combining them means
+    # one failure takes both.
+    - name: Certificate for the download host
+      ansible.builtin.command:
+        cmd: >-
+          certbot certonly --webroot -w /var/www/html
+          -n --agree-tos
+          -m {{ admin_email }}
+          -d {{ download_domain }}
+        creates: /etc/letsencrypt/live/{{ download_domain }}/fullchain.pem
+      when: download_domain | default('') | length > 0
+
     - name: Site configuration, now that TLS can work
       ansible.builtin.template:
         src: templates/nginx.conf.j2
@@ -767,6 +875,15 @@
         mode: "0644"
       vars:
         tls_ready: true
+
+    - name: Download host configuration, now that TLS can work
+      ansible.builtin.template:
+        src: templates/nginx-downloads.conf.j2
+        dest: /etc/nginx/sites-available/netlink-downloads
+        mode: "0644"
+      vars:
+        tls_ready: true
+      when: download_domain | default('') | length > 0
 
     - name: Check the config again, with TLS in it
       ansible.builtin.command: nginx -t

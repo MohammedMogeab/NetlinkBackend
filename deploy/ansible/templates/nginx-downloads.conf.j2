@@ -1,0 +1,144 @@
+# Managed by Ansible. Edits here are overwritten.
+#
+# get.netlinks.dev — where the team downloads netlinkctl.
+#
+# ─── Why this is a separate file and a separate name ─────────────────────
+#
+# It serves static files to the public internet with no authentication. The API
+# serves authenticated requests and is the front door to every RADIUS secret in
+# the country. Sharing a server block would mean one misplaced `location` could
+# expose one through the other, and a rate limit tuned for downloads would be
+# applied to logins.
+#
+# It also has to be public. The repository is private, so GitHub Releases cannot
+# be fetched without a token — and an install script carrying a token is a token
+# handed to everyone who runs it. A binary is not a secret; the token a person
+# logs in with is. So this host is open and holds nothing else.
+#
+# ─── What lives here ────────────────────────────────────────────────────
+#
+#	/                  install.sh          (so `curl … | sh` works with no path)
+#	/install.ps1       the Windows one
+#	/VERSION           which release is current
+#	/<version>/…       the binaries and SHA256SUMS
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{ download_domain }};
+
+    location /.well-known/acme-challenge/ { root /var/www/html; }
+
+    # Redirected, not refused — unlike the API.
+    #
+    # The API refuses plain HTTP because the first request carries a token or a
+    # code, and a redirect would mean that already crossed the network in the
+    # clear. Nothing here is secret on the way out, and somebody typing
+    # `curl get.netlinks.dev` without https must not get a 403 they have to
+    # debug. The install script itself always uses https.
+    location / { return 301 https://$host$request_uri; }
+}
+
+{% if tls_ready | default(false) | bool %}
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name {{ download_domain }};
+
+    ssl_certificate     /etc/letsencrypt/live/{{ download_domain }}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{ download_domain }}/privkey.pem;
+
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+
+    # HSTS matters more here than anywhere.
+    #
+    # This host hands out an executable. A downgrade to plain HTTP is the one
+    # attack that would let somebody substitute it, and RouterOS is not the only
+    # thing on a bad network. Note it does NOT include includeSubDomains: this is
+    # a subdomain itself, and claiming authority over siblings from here would be
+    # wrong.
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+
+    server_tokens off;
+
+    access_log /var/log/nginx/netlink-downloads.access.log;
+    error_log  /var/log/nginx/netlink-downloads.error.log warn;
+
+    root {{ download_dir }};
+
+    # Read-only, and only these. A download host that accepts a POST is a
+    # download host somebody will try to upload to.
+    if ($request_method !~ ^(GET|HEAD)$) {
+        return 405;
+    }
+
+    # `curl -fsSL https://get.netlinks.dev | sh` with no path at all. That is the
+    # whole point of the host, so the bare root has to be the script itself
+    # rather than a listing or a 403.
+    location = / {
+        default_type text/plain;
+        try_files /install.sh =404;
+
+        # Never cached. An install script is the one file where a stale copy
+        # means installing a version that no longer exists — and the fix would
+        # be telling people to clear a cache they do not know they have.
+        add_header Cache-Control "no-store" always;
+    }
+
+    location = /install.sh {
+        default_type text/plain;
+        add_header Cache-Control "no-store" always;
+    }
+
+    location = /install.ps1 {
+        default_type text/plain;
+        add_header Cache-Control "no-store" always;
+    }
+
+    # Which release is current. Also never cached, for the same reason: a stale
+    # VERSION sends every new install at a version that may have been withdrawn.
+    location = /VERSION {
+        default_type text/plain;
+        add_header Cache-Control "no-store" always;
+    }
+
+    # The binaries, under /<version>/.
+    #
+    # Cached hard and for a long time, because a versioned path is immutable by
+    # construction: v1.2.0 is always the same bytes. This is the opposite of the
+    # files above and for the same underlying reason — what can never change
+    # should be cached, what decides which version you get should not.
+    location ~ ^/v[0-9] {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options "nosniff" always;
+
+        # application/octet-stream, so no browser or proxy decides a 6 MB
+        # binary is text and helpfully rewrites its line endings.
+        types { }
+        default_type application/octet-stream;
+
+        # SHA256SUMS is the exception: it should be readable in a browser, since
+        # somebody checking a hash by hand is exactly the person we want helped.
+        location ~ /SHA256SUMS$ {
+            default_type text/plain;
+            add_header Cache-Control "public, max-age=31536000, immutable" always;
+        }
+    }
+
+    # No directory listing anywhere. It would publish every version ever
+    # released, including any withdrawn for being broken.
+    autoindex off;
+
+    location / { return 404; }
+}
+{% else %}
+# No certificate for {{ download_domain }} yet, so no 443 block — nginx refuses
+# to start if ssl_certificate names a file that is not there. Port 80 above
+# serves the ACME challenge; the next run of app.yml renders this with TLS.
+{% endif %}

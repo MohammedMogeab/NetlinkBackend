@@ -215,3 +215,64 @@ jobs:
             echo "→ $f"
             psql -h localhost -U postgres -d netlink -v ON_ERROR_STOP=1 -f "$f"
           done
+
+  # ─── The two scripts that run on machines we do not control ────────────
+  #
+  # install.sh and install.ps1 are fetched over the internet and piped straight
+  # into a shell on somebody's laptop. A syntax error in either is not a failing
+  # test — it is a team that cannot install the tool, discovered one person at a
+  # time.
+  #
+  # They have no unit tests because what they do is download and install. So this
+  # checks what can be checked cheaply: that they parse, and that shellcheck has
+  # nothing to say about install.sh.
+  install-scripts:
+    name: The install scripts parse
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # POSIX sh, not bash. macOS ships bash 3.2 and some minimal images have no
+      # bash at all, so install.sh is written for sh and must be checked as sh —
+      # `bash -n` would accept bashisms that fail on a Mac.
+      - name: install.sh parses as POSIX sh
+        run: sh -n deploy/install.sh
+
+      - name: shellcheck install.sh
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y shellcheck
+          shellcheck --shell=sh deploy/install.sh
+
+      # PowerShell is on the Ubuntu runner already. Parsing without executing,
+      # because executing it would install netlinkctl on the runner.
+      - name: install.ps1 parses
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            "$PWD/deploy/install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors -and $errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Host $_.Message }
+            exit 1
+          }
+          Write-Host "install.ps1 parses cleanly"
+
+      # The last line of install.sh must be the call to main.
+      #
+      # That single line is what makes a truncated `curl | sh` do nothing instead
+      # of installing half a binary — the whole script is function definitions
+      # until then. If somebody appends a command below it, that protection is
+      # silently gone, and it would only show up as a mystery on a bad
+      # connection. See the note at the top of install.sh.
+      - name: install.sh still ends with the call to main
+        run: |
+          last=$(grep -v '^\s*#' deploy/install.sh | grep -v '^\s*$' | tail -1)
+          echo "last executable line: $last"
+          if [ "$last" != 'main "$@"' ]; then
+            echo ""
+            echo 'The last line of install.sh must be: main "$@"'
+            echo "Everything above it is definitions, so a download cut short"
+            echo "runs nothing. A command after it breaks that."
+            exit 1
+          fi
