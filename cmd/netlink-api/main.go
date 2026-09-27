@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/api"
@@ -29,6 +30,7 @@ import (
 	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/orders"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/provision"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/sms"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
 
@@ -125,7 +127,13 @@ func run() error {
 		return err
 	}
 
-	sender, err := newSender(log)
+	// Built here rather than inline below, because newSender needs it: the SMS
+	// client counts its own sends and failures, and a gateway that starts
+	// refusing everything should show up as a number, not only as log lines
+	// nobody is reading at the time.
+	reg := metrics.NewRegistry()
+
+	sender, gateway, err := newSender(log, reg)
 	if err != nil {
 		return err
 	}
@@ -139,7 +147,7 @@ func run() error {
 	// ─── Routes ──────────────────────────────────────────────────────────
 
 	pg := store.New(db)
-	srv := api.NewServer(log, metaConfig(), metrics.NewRegistry())
+	srv := api.NewServer(log, metaConfig(), reg)
 
 	api.NewAuthHandler(authSvc, log).Register(srv.Mux())
 
@@ -186,6 +194,13 @@ func run() error {
 	// since the table did and was called by nothing, so the rows would have
 	// accumulated for ever.
 	go purgeIdempotencyKeys(ctx, pg, log)
+
+	// Only when there is a real gateway. With SMS_PROVIDER=log there is no phone
+	// to watch, and a check that always failed would fill a development log with
+	// an error about something nobody configured on purpose.
+	if gateway != nil {
+		go watchSMSGateway(ctx, gateway, reg, log)
+	}
 
 	return srv.Listen(ctx, env("LISTEN", ":4000"))
 }
@@ -326,30 +341,113 @@ func purgeIdempotencyKeys(ctx context.Context, pg *store.Postgres, log *slog.Log
 // broader than SMS access.
 type logSender struct{ log *slog.Logger }
 
-func (s *logSender) SendOTP(_ context.Context, phone, code string) error {
+func (s *logSender) SendOTP(_ context.Context, phone, code string,
+	challengeID uuid.UUID) error {
+
 	s.log.Warn("OTP not sent; printed instead. Development only.",
 		slog.String("phone", auth.MaskPhone(phone)),
+		slog.String("challengeId", challengeID.String()),
 		slog.String("code", code))
 	return nil
 }
 
-func newSender(log *slog.Logger) (auth.Sender, error) {
-	switch os.Getenv("SMS_PROVIDER") {
+// newSender builds OTP delivery, and returns the httpSMS client separately when
+// that is what was configured.
+//
+// The second return value is nil for any other provider. It exists because the
+// gateway needs watching as well as calling — see watchSMSGateway — and only the
+// concrete type can answer "is the phone still there?". Returning it here rather
+// than type-asserting later keeps that knowledge in one place.
+func newSender(log *slog.Logger, m *metrics.Registry) (auth.Sender, *sms.HTTPSMS, error) {
+	switch p := os.Getenv("SMS_PROVIDER"); p {
 	case "", "log":
 		if env("ENV", "development") == "production" {
-			return nil, errors.New(
+			return nil, nil, errors.New(
 				"SMS_PROVIDER is not set. Refusing to start in production " +
 					"with OTP codes going to the log.")
 		}
 		log.Warn("OTP codes will be printed to the log, not sent by SMS")
-		return &logSender{log: log}, nil
+		return &logSender{log: log}, nil, nil
+
+	case "httpsms":
+		// Our own gateway: a server plus an Android phone holding the SIM.
+		// internal/sms documents what that changes.
+		c, err := sms.NewHTTPSMS(sms.Config{
+			BaseURL: os.Getenv("SMS_HTTPSMS_BASE_URL"),
+			APIKey:  os.Getenv("SMS_HTTPSMS_API_KEY"),
+			From:    os.Getenv("SMS_HTTPSMS_FROM"),
+			Log:     log,
+			Metrics: m,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		log.Info("OTP codes will be sent by SMS",
+			slog.String("provider", "httpsms"),
+			slog.String("from", c.From()))
+		return c, c, nil
 
 	default:
-		// Real providers land here once one is commercially confirmed.
-		// PRD.md lists this as an open question, so there is nothing to
-		// implement against yet.
-		return nil, fmt.Errorf("unknown SMS_PROVIDER %q",
-			os.Getenv("SMS_PROVIDER"))
+		return nil, nil, fmt.Errorf("unknown SMS_PROVIDER %q", p)
+	}
+}
+
+// watchSMSGateway keeps the gateway phone's liveness on a metric.
+//
+// Without this, the worst failure this system has is invisible. The phone runs
+// out of battery or loses data, every OTP queues for ever, the API answers 200
+// to every registration, and nobody can sign up. Nothing in the request path can
+// tell: sending SUCCEEDS, because succeeding only means the gateway took it.
+//
+// So the question is asked from outside the request path, and the answer becomes
+// a number Prometheus can alert on.
+func watchSMSGateway(ctx context.Context, c *sms.HTTPSMS, m *metrics.Registry,
+	log *slog.Logger) {
+
+	check := func() {
+		// Its own deadline. A gateway that accepts a connection and never
+		// answers must not wedge this loop for ever.
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+
+		hb, err := c.LastSeen(cctx)
+		if err != nil {
+			// The gauge is deliberately left alone. Overwriting it with zero
+			// would make "we could not ask" indistinguishable from "the phone
+			// died in 1970", and the staleness alert ignores zero so that an
+			// unconfigured server is not permanently alarming.
+			m.Inc("netlink_sms_gateway_check_errors_total")
+			log.Error("could not check the SMS gateway phone",
+				slog.String("from", c.From()), slog.Any("err", err))
+			return
+		}
+
+		m.SetTime("netlink_sms_gateway_last_seen_timestamp", hb.At)
+
+		// Not an error — a phone off charge works right up until it does not.
+		// Said once per check at warn level so it is noticed before that.
+		if !hb.Charging {
+			log.Warn("the SMS gateway phone is not charging",
+				slog.String("from", c.From()),
+				slog.Time("lastSeen", hb.At))
+		}
+	}
+
+	// Immediately, unlike purgeIdempotencyKeys. This is one cheap read, and a
+	// phone that is already dead at boot is exactly what we want to know first
+	// — waiting five minutes to find out serves nobody.
+	check()
+
+	t := time.NewTicker(5 * time.Minute)
+	defer t.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			check()
+		}
 	}
 }
 

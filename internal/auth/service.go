@@ -49,8 +49,20 @@ type Store interface {
 }
 
 // Sender delivers an OTP. SMS in production, a recorder in tests.
+//
+// challengeID is passed so the delivery side can carry it to the provider as a
+// correlation id. It is the answer to the only question support ever asks about
+// this — "the customer says no code arrived, what happened to it?" — which needs
+// one id that appears in both our log and the provider's.
+//
+// It is NOT an idempotency key, and an implementation must not treat it as one.
+// Our gateway does not deduplicate on it, so a Sender that retried on the same
+// id would deliver two codes and charge us for two messages.
+//
+// Returning nil means accepted for delivery. It does not mean delivered; with an
+// SMS gateway nothing can mean that without a callback.
 type Sender interface {
-	SendOTP(ctx context.Context, phone, code string) error
+	SendOTP(ctx context.Context, phone, code string, challengeID uuid.UUID) error
 }
 
 var ErrNotFound = errors.New("not found")
