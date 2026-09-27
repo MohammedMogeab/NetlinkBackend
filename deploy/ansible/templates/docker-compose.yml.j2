@@ -63,6 +63,39 @@ services:
       driver: json-file
       options: { max-size: "50m", max-file: "5" }
 
+  # The work that happens on a timer: reconciling balances against what was
+  # sold, verifying the audit chain, releasing quarantined addresses.
+  #
+  # Its own service rather than goroutines in the API, for two reasons written at
+  # more length in cmd/netlink-jobs: a check that walks the whole audit log must
+  # not compete for the API's connection pool with a customer trying to log in,
+  # and work on a schedule inside a process that gets restarted for every deploy
+  # either runs twice or never finishes its 24-hour timer.
+  jobs:
+    image: {{ registry }}/netlink-jobs:{{ version }}
+    restart: unless-stopped
+    env_file: config/netlink.env
+    network_mode: host
+    environment:
+      # 4001, next to the API's 4000, and localhost only for the same reason:
+      # these numbers say how many customers there are and whether an attack is
+      # being noticed. nginx does not proxy either of them.
+      #
+      # Nothing scrapes this yet. monitoring.yml installs no agent and no
+      # Prometheus, so the gauges are written and read by nobody — see the note
+      # in cmd/netlink-jobs. Exposed anyway, because wiring up collection later
+      # against an endpoint that was never exercised is the harder order.
+      METRICS_LISTEN: 127.0.0.1:4001
+    healthcheck:
+      test: ["CMD", "/app", "-health"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options: { max-size: "50m", max-file: "5" }
+
   freeradius:
     # 3.2.10-alpine, an exact patch that exists.
     #
