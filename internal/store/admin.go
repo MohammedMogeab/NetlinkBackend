@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -43,6 +44,7 @@ var (
 	ErrNoOperator   = errors.New("operator does not exist")
 	ErrNoSite       = errors.New("site does not exist")
 	ErrNoPackage    = errors.New("package does not exist")
+	ErrNoUser       = errors.New("user does not exist")
 	ErrPhoneTaken   = errors.New("an account with that phone number already exists")
 	ErrBadActor     = errors.New("who is doing this was not recorded")
 	ErrNothingToSet = errors.New("nothing to change")
@@ -837,6 +839,98 @@ func (a *Admin) CreateStaff(ctx context.Context, actor audit.Actor,
 		return uuid.Nil, err
 	}
 	return id, nil
+}
+
+// ─── Changing what an account is ─────────────────────────────────────────
+
+// promotableRoles is what SetUserRole may set, and it is a short list on
+// purpose.
+//
+// staff and admin are absent. Those are team membership and they are created by
+// CreateStaff with a password somebody hands over deliberately. Allowing this
+// path to reach them would turn "give this reseller wholesale prices" and "give
+// this person the keys" into the same endpoint, which is exactly the confusion
+// that produced the bug this function exists to replace.
+var promotableRoles = map[string]bool{
+	"customer": true,
+	"supplier": true,
+}
+
+// SetUserRole moves an existing account between customer and supplier.
+//
+// ─── Why this function exists ────────────────────────────────────────────
+//
+// Registration used to let the caller pick. `if role != "supplier" { role =
+// "customer" }` honoured the request precisely when it asked for supplier, so
+// anybody could POST {"role":"supplier"} to /v1/auth/register and read wholesale
+// prices — our buy prices, and therefore our margin — from a catalogue endpoint
+// that needs no token.
+//
+// Registration now always creates a customer. This is the only way to become a
+// supplier, it is admin-only at the HTTP layer, and it writes an audit row in
+// the same transaction as the change. So the question "who gave this account
+// wholesale prices, and when, and why" always has an answer.
+//
+// reason is required rather than optional. Every other admin write takes one
+// through X-Reason; here it is the whole value of the record — "promoted to
+// supplier" with no reason tells a reader nothing they could not already see.
+func (a *Admin) SetUserRole(ctx context.Context, actor audit.Actor,
+	userID uuid.UUID, role, reason string) error {
+
+	if !actor.Valid() {
+		return ErrBadActor
+	}
+	if !promotableRoles[role] {
+		return invalid("%q is not a role this may set; use customer or "+
+			"supplier (staff and admin are created with `staff add`)", role)
+	}
+	if strings.TrimSpace(reason) == "" {
+		return invalid("a reason is required for a role change")
+	}
+
+	return a.inTx(ctx, func(tx pgx.Tx) error {
+		// The old role is read inside the transaction and locked, so two
+		// concurrent changes cannot both record the same "before" and leave the
+		// audit log describing a history that did not happen.
+		var was string
+		err := tx.QueryRow(ctx,
+			`SELECT role FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&was)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: %s", ErrNoUser, userID)
+		}
+		if err != nil {
+			return fmt.Errorf("read the current role: %w", err)
+		}
+
+		// Refused, not silently accepted. Demoting a member of the team through
+		// an endpoint meant for resellers would be a privilege change nobody
+		// reviewed, and it would be recorded as if it were routine.
+		if !promotableRoles[was] {
+			return invalid("that account is %s, not a customer or supplier. "+
+				"Team accounts are not changed here", was)
+		}
+
+		if was == role {
+			// Not an error, and not a write either. Recording a change that did
+			// not happen puts noise in a log whose value is that every row in it
+			// means something.
+			return nil
+		}
+
+		if _, err := tx.Exec(ctx,
+			`UPDATE users SET role = $2, updated_at = now() WHERE id = $1`,
+			userID, role); err != nil {
+			return fmt.Errorf("update the role: %w", err)
+		}
+
+		e := actor.Entry(audit.UserRoleChanged)
+		e.TargetType = "user"
+		e.TargetID = &userID
+		e.Before = map[string]any{"role": was}
+		e.After = map[string]any{"role": role}
+		e.Reason = reason
+		return audit.Log(ctx, tx, e)
+	})
 }
 
 // ─── Reading the audit log ───────────────────────────────────────────────

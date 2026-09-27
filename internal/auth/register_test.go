@@ -444,3 +444,51 @@ func TestMaskedPhoneHidesTheMiddle(t *testing.T) {
 		}
 	}
 }
+
+// ─── Registration cannot choose its own role ──────────────────────────────
+
+// TestRegistrationAlwaysCreatesACustomer covers a real hole, not a hypothetical.
+//
+// The code used to be `if role != "supplier" { role = "customer" }`, which
+// honoured the caller's choice exactly when they chose supplier. One request and
+// one OTP got anybody wholesale prices on every package — our buy prices, and
+// so our margin — from an endpoint that needs no token to read.
+//
+// Every role is tried, not just supplier, because the next mistake is not
+// necessarily the same one. `admin` is in the list for the obvious reason.
+func TestRegistrationAlwaysCreatesACustomer(t *testing.T) {
+	for _, asked := range []string{
+		"supplier", "staff", "admin", "SUPPLIER", " supplier", "customer", "",
+		"operator", "root",
+	} {
+		t.Run("asked_for_"+asked, func(t *testing.T) {
+			svc, store, sender := newBlank(t)
+			ctx := context.Background()
+
+			in := registerInput()
+			in.Role = asked
+
+			res, err := svc.Register(ctx, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.VerifyOTP(ctx, res.ChallengeID, sender.sent[0],
+				Device{InstallationID: "inst_1"}); err != nil {
+				t.Fatal(err)
+			}
+
+			if len(store.users) != 1 {
+				t.Fatalf("%d accounts, want 1", len(store.users))
+			}
+			for _, u := range store.users {
+				if u.Role != "customer" {
+					t.Fatalf("registration asking for %q produced role %q.\n"+
+						"Registration must never grant anything but customer: a "+
+						"supplier sees wholesale prices, and staff and admin see "+
+						"everything. Promotion is Admin.SetUserRole, by an admin, "+
+						"recorded in the audit log.", asked, u.Role)
+				}
+			}
+		})
+	}
+}

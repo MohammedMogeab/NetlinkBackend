@@ -141,6 +141,8 @@ func commands() map[string]func([]string) error {
 
 		"staff add": cmdStaffAdd,
 
+		"user role": cmdUserRole,
+
 		"audit tail":   cmdAuditTail,
 		"audit verify": cmdAuditVerify,
 	}
@@ -170,6 +172,8 @@ const usageText = `netlinkctl — NetLink, from a laptop
   package retire -id
 
   staff add      -phone -name -password [-role staff|admin]
+
+  user role      -id -role customer|supplier -reason
 
   audit tail     [-target] [-action] [-actor] [-limit]
   audit verify
@@ -865,6 +869,54 @@ func cmdStaffAdd(args []string) error {
 	// terminal is a password in shell history and in whatever is recording the
 	// screen.
 	fmt.Fprintf(os.Stderr, "%s account created. Give them the password yourself.\n", out.Role)
+	return nil
+}
+
+// ─── Accounts ────────────────────────────────────────────────────────────
+
+// cmdUserRole promotes a customer to supplier, or takes it back.
+//
+// A supplier sees wholesale prices — our buy prices, and so our margin — on
+// every package. This is the only way to grant that. Registration used to let
+// the caller grant it to themselves, which is the bug this command replaces.
+func cmdUserRole(args []string) error {
+	fs := flag.NewFlagSet("user role", flag.ExitOnError)
+	id := fs.String("id", "", "the account's id")
+	role := fs.String("role", "", "customer or supplier")
+	reason := fs.String("reason", "", "why — required for this one")
+	_ = fs.Parse(args)
+
+	// Checked here as well as on the server, so a typo costs no round trip and
+	// the message names the flag rather than a JSON field.
+	switch {
+	case *id == "":
+		return errors.New("-id is required: which account")
+	case *role != "customer" && *role != "supplier":
+		return fmt.Errorf("-role must be customer or supplier, not %q. "+
+			"Staff and admin accounts are made with `staff add`", *role)
+	case strings.TrimSpace(*reason) == "":
+		// Required, unlike everywhere else. Here the reason IS the record:
+		// "became a supplier" with no reason tells a reader nothing they could
+		// not already see from the role.
+		return errors.New(`-reason is required for a role change, ` +
+			`e.g. -reason "signed the reseller agreement"`)
+	}
+
+	var out struct {
+		UserID string `json:"userId"`
+		Role   string `json:"role"`
+	}
+	if err := send(http.MethodPost, "/v1/admin/users/"+*id+"/role",
+		map[string]string{"role": *role, "reason": *reason}, &out, *reason); err != nil {
+		return err
+	}
+
+	fmt.Println(out.Role)
+	fmt.Fprintf(os.Stderr, "%s is now a %s.\n", out.UserID, out.Role)
+	if out.Role == "supplier" {
+		fmt.Fprintln(os.Stderr,
+			"They can now see wholesale prices on every package.")
+	}
 	return nil
 }
 

@@ -146,6 +146,11 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	mux.Handle("POST /v1/admin/staff",
 		admin(write(http.HandlerFunc(h.createStaff))))
 
+	// admin, not staff, and for the same reason as packages: this is money.
+	// A supplier sees wholesale prices, which is our margin.
+	mux.Handle("POST /v1/admin/users/{id}/role",
+		admin(write(http.HandlerFunc(h.setUserRole))))
+
 	// ─── The audit log ───────────────────────────────────────────────────
 	mux.Handle("GET /v1/admin/audit",
 		admin(http.HandlerFunc(h.listAudit)))
@@ -928,6 +933,54 @@ func (h *AdminHandler) verifyAudit(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ─── Changing what an account is ─────────────────────────────────────────
+
+type roleRequest struct {
+	Role string `json:"role"`
+
+	// Reason may be sent in the body as well as in X-Reason, because this is the
+	// one write where it is required rather than useful, and a required value
+	// hidden in a header is a value people forget.
+	Reason string `json:"reason,omitempty"`
+}
+
+// setUserRole promotes a customer to supplier, or takes it back.
+//
+// This route exists because registration used to let the caller pick its own
+// role, and picked "supplier" whenever asked. See store.Admin.SetUserRole.
+func (h *AdminHandler) setUserRole(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r, "user")
+	if !ok {
+		return
+	}
+
+	var req roleRequest
+	if !jsonBody(w, r, &req) {
+		return
+	}
+
+	// Either place. X-Reason is what every other admin write uses, so a script
+	// already sending it keeps working.
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = reasonOf(r)
+	}
+
+	if err := h.store.SetUserRole(r.Context(), actorOf(r), id,
+		strings.TrimSpace(req.Role), reason); err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+
+	// The role is echoed rather than the whole user. Returning the account would
+	// put a phone number in a response that a dashboard may cache, for no reason
+	// — the caller already knows which id they asked about.
+	writeJSON(w, http.StatusOK, map[string]any{
+		"userId": id.String(),
+		"role":   strings.TrimSpace(req.Role),
+	})
+}
+
 // ─── Shared plumbing ─────────────────────────────────────────────────────
 
 func (h *AdminHandler) pathID(w http.ResponseWriter, r *http.Request, what string) (uuid.UUID, bool) {
@@ -954,6 +1007,10 @@ func (h *AdminHandler) failAdmin(w http.ResponseWriter, r *http.Request, err err
 		Fail(w, r, NotFound, "We cannot find that site.")
 	case errors.Is(err, store.ErrNoPackage):
 		Fail(w, r, NotFound, "We cannot find that package.")
+	case errors.Is(err, store.ErrNoUser):
+		// Without this it fell to the default and became a 500 — so an admin
+		// mistyping one character of a uuid would be told the server broke.
+		Fail(w, r, NotFound, "We cannot find that account.")
 	case errors.Is(err, store.ErrNoRouterRow):
 		Fail(w, r, NotFound, "We cannot find that router.")
 	case errors.Is(err, store.ErrPhoneTaken):

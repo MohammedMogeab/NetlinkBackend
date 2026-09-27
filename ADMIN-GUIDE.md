@@ -173,6 +173,37 @@ Enrolling a router is field work. It happens every week, so it is staff.
 
 Give most of the team **staff**. Two or three people get **admin**.
 
+### And two roles that are not the team
+
+| | What it is |
+|---|---|
+| **customer** | everybody who registers in the app |
+| **supplier** | a reseller. Sees **wholesale prices** on every package. |
+
+**A supplier sees what we pay, so it sees our margin.** Nothing else is unlocked
+by it today — wallets and stock are not built — but that alone is commercially
+sensitive, and it is why the role is handed out and not requested.
+
+Registration always creates a **customer**. It used to honour the role the app
+asked for whenever the app asked for `supplier`, which meant anybody could
+register as a supplier and read our buy prices from an endpoint that needs no
+token at all. That is closed.
+
+To make somebody a supplier, promote the account they already have:
+
+```bash
+netlinkctl user role -id 8f3c… -role supplier \
+  -reason "signed the reseller agreement on 2026-09-26"
+```
+
+Admin only, and recorded in the audit log with the role it replaced. To take it
+back, the same command with `-role customer`.
+
+**If the app has a "register as a reseller" screen, it now produces an ordinary
+customer.** That is the intended behaviour — they sign up, you check who they
+are, then you promote them. Nobody is blocked from registering; they simply do
+not get wholesale prices by asking.
+
 ---
 
 ## The first admin
@@ -687,6 +718,25 @@ why it is left alone unless named rather than defaulted to zero.
 `-role` takes `staff` or `admin`. A typo is refused rather than defaulted —
 quietly becoming the lower privilege is a confusing permission failure a week
 later, and quietly becoming the higher is much worse.
+
+### user — admin
+
+| | |
+|---|---|
+| `user role` | **`-id`** **`-role customer\|supplier`** **`-reason`** |
+
+`-reason` is **required here**, unlike everywhere else. On this action the reason
+is the record: "became a supplier" without one tells a reader nothing they could
+not already see from the role.
+
+`-role` takes only `customer` or `supplier`. It cannot make staff or admin —
+those are `staff add`, with a password somebody hands over deliberately. Keeping
+them apart is the point: "give this reseller wholesale prices" and "give this
+person the keys" must not be the same command.
+
+Setting the role an account already has is **not** an error and writes nothing. A
+script that runs twice is not a mistake, but an audit log is only worth reading
+if every line in it means something changed.
 
 ### audit — admin
 

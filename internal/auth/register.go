@@ -82,10 +82,40 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (ChallengeResu
 		return ChallengeResult{}, err
 	}
 
-	role := in.Role
-	if role != "supplier" {
-		role = "customer"
+	// Registration always creates a customer. Always.
+	//
+	// This used to read:
+	//
+	//	role := in.Role
+	//	if role != "supplier" { role = "customer" }
+	//
+	// which honoured the caller's choice precisely when they chose "supplier".
+	// So anybody could POST {"role":"supplier"} to /v1/auth/register and, one
+	// OTP later, read wholesale prices on every package from the public
+	// catalogue endpoint — our buy prices, and therefore our margin.
+	//
+	// It was not a missing check. It was a check that permitted the one thing
+	// it looked like it was restricting, which is why it survived review.
+	//
+	// A supplier is now made by an admin, on an account that already exists,
+	// and that is recorded in the audit log. See Admin.SetUserRole.
+	//
+	// in.Role is still accepted and ignored, so an older app build that sends
+	// it keeps working instead of failing validation. BusinessName and City are
+	// still kept: a real reseller signing up is exactly the person we want to
+	// be able to find afterwards and promote.
+	role := "customer"
+
+	// Logged because it is the only trace that somebody tried. At info, not
+	// warn — a shipped app build may well send this field in good faith, and an
+	// alarm on every reseller signup would be noise. A burst from one number is
+	// still visible.
+	if in.Role != "" && in.Role != "customer" {
+		s.log.Info("registration asked for a role it cannot have; creating a customer",
+			slog.String("phone", MaskPhone(in.Phone)),
+			slog.String("asked", in.Role))
 	}
+
 	locale := in.Locale
 	if locale != "en" {
 		locale = "ar"

@@ -71,6 +71,7 @@ const (
 	OrderSettled    = "order.settled"
 	CardDisabled    = "card.disabled"
 	StaffCreated    = "staff.created"
+	UserRoleChanged = "user.role_changed"
 	ConfigSynced    = "config.synced"
 )
 
