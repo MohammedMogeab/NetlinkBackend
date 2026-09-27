@@ -74,6 +74,30 @@
         - provision_vault_key
         - wg_private_key
 
+    # Checked here and not in the list above, because these three are only
+    # required when the gateway is actually the chosen provider. On staging
+    # sms_provider is empty, OTP codes go to the log, and demanding an API key
+    # for a gateway nobody configured would block the deploy over nothing.
+    #
+    # netlink-api validates them again at startup and refuses to run on a bad
+    # one. This exists so the failure happens here, where the message can name
+    # the inventory key, instead of as a container that will not come up.
+    - name: Refuse a half-configured SMS gateway
+      ansible.builtin.fail:
+        msg: >-
+          sms_provider is "httpsms" but {{ item }} is not set. All three of
+          sms_httpsms_base_url, sms_httpsms_api_key and sms_httpsms_from are
+          needed together. Without them the API cannot send a single one-time
+          code, so nobody can register — and it would look healthy while doing
+          it. Put the key in deploy/secrets/production.yaml, not the inventory.
+      when:
+        - sms_provider | default('') == 'httpsms'
+        - vars[item] is not defined or vars[item] | length == 0
+      loop:
+        - sms_httpsms_base_url
+        - sms_httpsms_api_key
+        - sms_httpsms_from
+
     # The images are private on GHCR. Without credentials `docker compose pull`
     # fails with a bare "unauthorized", which reads like a missing image rather
     # than a missing login — so fail here instead, where the message can say
@@ -255,7 +279,22 @@
           CDN_DOMAIN={{ cdn_domain | default('') }}
           PAYMENT_HOSTS={{ payment_hosts | default('') }}
 
+          # ─── SMS ───────────────────────────────────────────────────────
+          #
+          # Empty means OTP codes go to the log, which ENV=production refuses.
+          # "httpsms" is our own gateway: a server plus an Android phone holding
+          # the SIM. internal/sms documents what that changes — the short version
+          # is that a successful send means queued, not delivered.
+          #
+          # All three of the httpsms values are needed together. Two out of three
+          # makes netlink-api refuse to start, which is the intent: a server that
+          # came up with a half-configured gateway would answer every
+          # registration with a 200 and deliver nothing.
           SMS_PROVIDER={{ sms_provider | default('') }}
+          SMS_HTTPSMS_BASE_URL={{ sms_httpsms_base_url | default('') }}
+          SMS_HTTPSMS_API_KEY={{ sms_httpsms_api_key | default('') }}
+          SMS_HTTPSMS_FROM={{ sms_httpsms_from | default('') }}
+
           REGION={{ region | default('sanaa') }}
           DEFAULT_REALM={{ default_realm | default('nl') }}
           MIN_APP_VERSION={{ min_app_version | default('1.0.0') }}

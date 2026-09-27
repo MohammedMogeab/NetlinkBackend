@@ -171,10 +171,17 @@ func (f *fakeStore) RevokeAllForUser(_ context.Context, user uuid.UUID, reason s
 
 // ─── Setup ───────────────────────────────────────────────────────────────
 
-type nopSender struct{ sent []string }
+type nopSender struct {
+	sent []string
+	// The challenge id each code was sent with. Recorded so a test can prove
+	// the sender is told which challenge it is delivering, rather than only
+	// that something was sent.
+	challenges []uuid.UUID
+}
 
-func (n *nopSender) SendOTP(_ context.Context, _, code string) error {
+func (n *nopSender) SendOTP(_ context.Context, _, code string, challengeID uuid.UUID) error {
 	n.sent = append(n.sent, code)
+	n.challenges = append(n.challenges, challengeID)
 	return nil
 }
 

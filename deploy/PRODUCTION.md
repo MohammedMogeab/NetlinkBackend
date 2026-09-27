@@ -146,6 +146,14 @@ curl -so /dev/null -w '%{http_code}\n' \
   https://admin.netlinks.dev/assets/$(ls web/dist/assets/*.js.map | xargs -n1 basename)
 # expect 404. They are built and deliberately not uploaded; this checks that
 # nothing put them back.
+
+# 8. The dashboard's security headers are actually on the page.
+curl -sI https://admin.netlinks.dev/ | grep -ci "content-security-policy"
+# expect 1. This is checked on the live host and not only in CI, because the
+# way it failed the first time was invisible in the config file: nginx's
+# add_header does not inherit into a location that sets any add_header of its
+# own, so every line was correct and no header was sent. The only honest test
+# is to ask the running server.
 ```
 
 ---
@@ -169,10 +177,46 @@ Be honest with yourself about this list before opening to customers.
 | Packages, cards, balance | done |
 | **Buying** | **not built.** `orders` is next. |
 | Payments | no provider confirmed — `PRD.md` Q-1 |
-| SMS | no provider confirmed. The server refuses to start in production without one, so this is a hard blocker. |
+| SMS | **built**, against our own httpSMS gateway. Not yet proven with a real message. |
 | Router provisioning | the config builder is verified; apply and enrol are not built |
-| Dashboards | not built |
+| Dashboards | the team dashboard is built; operator reporting is not |
 
-The SMS one is the immediate blocker: with `SMS_PROVIDER` unset the server
-will not start in production, deliberately, because the alternative is OTP
-codes going to the log where anyone with log access can read them.
+---
+
+## The SMS gateway is a phone, and that changes the runbook
+
+`SMS_PROVIDER=httpsms` sends through our own gateway at `sms.sstd.cc`. That is a
+server **plus an Android phone holding the SIM**. The phone polls for work and
+does the sending.
+
+So the failure mode is unlike any other part of this system:
+
+- A successful send means **queued**, not delivered. Nothing in the API knows
+  whether the customer got the code.
+- If the phone dies, loses data or its app is killed, **registration stops for
+  the whole country** and every other signal stays green. The API answers 200.
+  Sends "succeed", because the gateway accepted them.
+
+Three alerts exist only because of that, in `monitoring.yml`:
+
+| Alert | Means |
+|---|---|
+| `SMSGatewayOffline` | the phone has not asked for work in 15 minutes |
+| `SMSGatewayUnreachable` | we cannot ask — so `SMSGatewayOffline` is blind and must not be trusted |
+| `SMSSendsFailing` | we are reaching the gateway and it is refusing |
+
+**Before going to production, do these two things:**
+
+1. Put the gateway phone on a **charger that is not going to be unplugged**, on
+   wifi as well as mobile data. `watchSMSGateway` logs a warning every five
+   minutes while it is not charging — that warning is the whole reason it is
+   there.
+2. Send yourself a real code and check the Arabic renders on a cheap phone.
+   The text is 62 of the 70 characters one Arabic SMS allows; a longer one costs
+   two messages per registration and nothing else would notice.
+
+Config lives in `deploy/secrets/production.yaml`, never the inventory:
+`sms_provider`, `sms_httpsms_base_url`, `sms_httpsms_api_key`,
+`sms_httpsms_from`. All four together — `app.yml` refuses a half-configured
+gateway, because one that came up half-set would answer every registration with
+a 200 and deliver nothing.

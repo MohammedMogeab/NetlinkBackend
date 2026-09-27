@@ -333,7 +333,7 @@ func (s *Service) sendChallenge(ctx context.Context, purpose, phone string,
 		return ChallengeResult{}, err
 	}
 
-	if err := s.sender.SendOTP(ctx, phone, code); err != nil {
+	if err := s.sender.SendOTP(ctx, phone, code, c.ID); err != nil {
 		// The challenge exists but the message did not go. Say so rather
 		// than leaving the customer waiting for a code that will not come.
 		s.log.Error("could not send OTP",

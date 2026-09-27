@@ -71,8 +71,21 @@ func (r *Registry) declare() {
 
 		"netlink_idempotent_replays_total": "Requests answered from a stored response instead of being run twice.",
 
+		// "accepted by the gateway" is as far as these can honestly go. The
+		// gateway is an Android phone that collects messages when it feels
+		// like it, so nothing here knows whether a code was delivered.
+		"netlink_sms_sent_total":                 "OTP messages the SMS gateway accepted. Accepted, not delivered.",
+		"netlink_sms_failed_total":               "OTP messages the SMS gateway refused or never received. Each one is a customer who cannot register.",
+		"netlink_sms_gateway_check_errors_total": "Failed attempts to ask the gateway whether its phone is alive. While this is climbing, the liveness gauge below is not being updated and cannot be trusted.",
+
 		"netlink_http_requests_total": "HTTP requests served.",
 		"netlink_http_errors_total":   "HTTP requests answered with 5xx.",
+
+		// Set by netlink-jobs. A job that gave up is work somebody expected to
+		// happen that never will, and nothing else mentions it again.
+		"netlink_jobs_completed_total": "Jobs that finished successfully.",
+		"netlink_jobs_failed_total":    "Job attempts that failed, including ones that will be retried.",
+		"netlink_jobs_gave_up_total":   "Jobs that used every attempt and were abandoned. Each one is work that was supposed to happen and did not.",
 	} {
 		r.counters[name] = &counter{help: help}
 	}
@@ -86,6 +99,27 @@ func (r *Registry) declare() {
 		"netlink_backup_last_success_timestamp": "Unix time of the last successful backup. Alerted on when it falls behind.",
 		"netlink_last_accounting_timestamp":     "Unix time of the last accounting packet. Stale means customers may be using data nobody is charging for.",
 		"netlink_balance_reconciliation_drift":  "Rows where the ledger and the balance snapshot disagree. Must be zero.",
+
+		// Stays at zero when no SMS gateway is configured, and the alert on it
+		// is written to ignore zero for that reason — a development server
+		// must not be permanently alarming.
+		"netlink_sms_gateway_last_seen_timestamp": "Unix time the SMS gateway phone last asked for work. Stale means no customer in the country can register, while everything else looks healthy.",
+
+		// The queue, as it stands right now. Ready climbing means nothing is
+		// draining it; Dead above zero means work was abandoned.
+		"netlink_jobs_ready":   "Jobs claimable right now.",
+		"netlink_jobs_running": "Jobs currently held by a worker.",
+		"netlink_jobs_dead":    "Jobs that were abandoned after using every attempt.",
+
+		// The audit log is only evidence while the chain holds, and nothing
+		// checked it unless somebody remembered to type `audit verify`.
+		//
+		// Two metrics rather than one, because they fail differently: the flag
+		// says the chain is broken, and the timestamp says nobody has looked.
+		// A verification job that silently stopped running would leave the flag
+		// at 1 for ever, looking fine.
+		"netlink_audit_chain_intact":            "1 when the audit hash chain verified, 0 when a row did not follow from the one before it.",
+		"netlink_audit_last_verified_timestamp": "Unix time the audit chain was last checked. Stale means nothing is checking.",
 
 		"netlink_db_connections_in_use": "Database connections currently checked out.",
 		"netlink_build_info":            "Always 1. Carries the version as a label.",

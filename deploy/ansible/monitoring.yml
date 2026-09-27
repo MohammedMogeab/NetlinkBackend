@@ -84,6 +84,59 @@
                     summary: "The ledger and the balances disagree"
                     runbook: "Money is wrong somewhere. Do not ignore. scripts/reconcile.sql"
 
+                # ─── The SMS gateway is an Android phone ──────────────────
+                #
+                # It holds the SIM and sends every one-time code. When it stops,
+                # registration stops for the whole country and NOTHING else
+                # looks wrong: the API answers 200, sends "succeed" because the
+                # gateway accepted them, and the messages sit in a queue.
+                #
+                # These two alerts are the only thing that notices.
+                #
+                # The `> 0` guard is load-bearing. A fresh process exports this
+                # gauge as zero, and a server with no SMS gateway configured —
+                # staging, today — leaves it there for ever. Without the guard
+                # `time() - 0` is fifty years and the alert screams permanently,
+                # which is how a team learns to ignore an alert.
+                - alert: SMSGatewayOffline
+                  expr: netlink_sms_gateway_last_seen_timestamp > 0 and time() - netlink_sms_gateway_last_seen_timestamp > 900
+                  for: 10m
+                  annotations:
+                    summary: "The SMS gateway phone has not asked for work in 15 minutes"
+                    runbook: >-
+                      No customer can register while this is true, and the API
+                      looks healthy. Check the phone: powered on, charged, data
+                      or wifi working, httpSMS app running and logged in. Then
+                      check https://sms.sstd.cc. Queued messages send themselves
+                      once it comes back.
+
+                # The other half. If we cannot reach the gateway at all, the
+                # gauge above is not being updated, so it stays fresh-looking
+                # and SMSGatewayOffline cannot fire. This is what covers that.
+                - alert: SMSGatewayUnreachable
+                  expr: increase(netlink_sms_gateway_check_errors_total[15m]) > 2
+                  for: 15m
+                  annotations:
+                    summary: "Cannot ask the SMS gateway whether its phone is alive"
+                    runbook: >-
+                      Either sms.sstd.cc is down or our API key was refused.
+                      While this is firing, SMSGatewayOffline is blind, so treat
+                      it as the gateway being down until proven otherwise.
+
+                # Sending is failing outright — a refused key, or a number the
+                # gateway will not accept. Distinct from the two above: here we
+                # are reaching it and it is saying no.
+                - alert: SMSSendsFailing
+                  expr: increase(netlink_sms_failed_total[15m]) > 3
+                  for: 15m
+                  annotations:
+                    summary: "One-time codes are being refused by the SMS gateway"
+                    runbook: >-
+                      Check the API log for ErrGatewayAuth, which means
+                      SMS_HTTPSMS_API_KEY is wrong or rotated, against
+                      ErrRejected, which means the gateway would not accept the
+                      destination number.
+
     - name: Ship logs and metrics off the machine
       ansible.builtin.copy:
         dest: /etc/netlink-monitoring.env
