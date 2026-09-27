@@ -11,6 +11,31 @@
 # than add an allowlist somebody will widen for a staging host and forget, the
 # request never becomes cross-origin. An access token that never crosses an
 # origin boundary cannot leak through a misconfigured one.
+#
+# ─── Why the headers are a macro ─────────────────────────────────────────
+#
+# Because the first version of this file shipped with no security headers at
+# all, and looked correct.
+#
+# nginx's add_header does not accumulate. A location block containing even one
+# add_header REPLACES the whole inherited set rather than adding to it. Every
+# location here sets Cache-Control, so every location silently dropped the
+# CSP, HSTS, X-Frame-Options and the rest. Checked over the internet against
+# the live host: the only header on / was Cache-Control.
+#
+# So the set is defined once, and cache is a PARAMETER of it. There is no way
+# to write a location that sets caching and forgets the rest — which is the
+# only reliable fix, because a comment saying "remember the headers" is a
+# comment somebody will not read.
+
+{% macro headers(cache) %}
+        add_header Content-Security-Policy "{{ csp }}" always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Cache-Control "{{ cache }}" always;
+{%- endmacro %}
 
 server {
     listen 80;
@@ -70,12 +95,15 @@ server {
     # style-src allows 'unsafe-inline' because Radix positions its dialogs with
     # inline styles. That is a known and much smaller hole than scripts; closing
     # it needs a nonce, which a static file cannot carry.
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'" always;
+    #
+    # Set as a variable rather than written into the macro, so the policy reads
+    # as one line next to the reasoning for it.
+{% set csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'" %}
 
-    add_header Strict-Transport-Security "max-age=31536000" always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-Frame-Options "DENY" always;
-    add_header Referrer-Policy "no-referrer" always;
+    # Also emitted here, for any response that matches no location below. Every
+    # location repeats them through the macro, because it must — see the note at
+    # the top of this file.
+    {{ headers('no-store') }}
 
     # ─── The API, same origin ────────────────────────────────────────────
     location /v1/ {
@@ -93,7 +121,7 @@ server {
 
         # Not cached, ever. These are authenticated answers, and a cached list
         # of routers served to the next person is a data leak.
-        add_header Cache-Control "no-store" always;
+        {{ headers('no-store') }}
     }
 
     # ─── The dashboard ───────────────────────────────────────────────────
@@ -101,12 +129,27 @@ server {
     # Hashed file names, so they can never be stale. Vite puts the content hash
     # in the name, which makes a long cache correct rather than a gamble.
     location /assets/ {
-        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        {{ headers('public, max-age=31536000, immutable') }}
         try_files $uri =404;
     }
 
     location /brand/ {
-        add_header Cache-Control "public, max-age=604800" always;
+        {{ headers('public, max-age=604800') }}
+        try_files $uri =404;
+    }
+
+    # The guide's screenshots.
+    #
+    # Matched by extension, NOT by a `location /docs/` prefix. /docs/routers is a
+    # React route and /docs/overview.webp is a file on disk — a prefix location
+    # would capture both and 404 the route. This matches only the files.
+    #
+    # A day, not a year: unlike /assets/ these names carry no content hash, so an
+    # immutable cache would serve last month's screenshot after the UI changed.
+    # A day is long enough that nobody on Yemeni mobile data re-downloads them
+    # while reading, and short enough that an update lands the next morning.
+    location ~* ^/docs/.+\.(webp|png|jpg|svg)$ {
+        {{ headers('public, max-age=86400') }}
         try_files $uri =404;
     }
 
@@ -120,7 +163,7 @@ server {
         # stale copy points at JavaScript that was deleted by the next deploy —
         # a white screen that fixes itself only when somebody clears a cache
         # they do not know they have.
-        add_header Cache-Control "no-store" always;
+        {{ headers('no-store') }}
     }
 
     # Source maps are built and deliberately not served.
