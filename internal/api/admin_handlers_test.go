@@ -7,12 +7,16 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/provision"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
 
@@ -27,16 +31,54 @@ import (
 // loudly as a 500 rather than passing quietly, because a nil store panics and
 // Recover turns that into a 500 that does not match the expected 403.
 
+// adminMux registers every admin route, including enrolment.
+//
+// The enroller is a stub that panics. That is deliberate: every case in this
+// file must be refused by middleware before a handler runs, so a panic here
+// means the role check let something through. It surfaces as a 500, which
+// matches no expected status and fails the test.
+//
+// It used to pass nil, which left the three router routes unregistered - so they
+// answered 404 and the role tests below skipped over them in silence. The route
+// that returns a RouterOS config containing the RADIUS shared secret and the
+// WireGuard preshared key in the clear had no role test at all. Found by
+// TestEveryRegisteredRouteIsInTheRoleTable.
 func adminMux(t *testing.T, v Verifier) http.Handler {
+	t.Helper()
+	return adminMuxWith(t, v, stubEnroller{})
+}
+
+// adminMuxWithoutEnrolment is the deployment that has no provisioning keys.
+func adminMuxWithoutEnrolment(t *testing.T, v Verifier) http.Handler {
+	t.Helper()
+	return adminMuxWith(t, v, nil)
+}
+
+func adminMuxWith(t *testing.T, v Verifier, enrol AdminEnroller) http.Handler {
 	t.Helper()
 
 	log := slog.New(slog.NewTextHandler(nopWriter{}, nil))
 	srv := NewServer(log, DefaultMetaConfig(), metrics.NewRegistry())
 
-	NewAdminHandler(nil, nil, log).
+	NewAdminHandler(nil, enrol, log).
 		Register(srv.Mux(), v, nil, srv.Metrics())
 
 	return srv.Handler()
+}
+
+// stubEnroller satisfies AdminEnroller and must never be called.
+type stubEnroller struct{}
+
+func (stubEnroller) Enrol(context.Context, audit.Actor, provision.Request) (provision.Enrolment, error) {
+	panic("the role check let a request reach Enrol")
+}
+
+func (stubEnroller) Confirm(context.Context, audit.Actor, uuid.UUID, string) error {
+	panic("the role check let a request reach Confirm")
+}
+
+func (stubEnroller) GoLive(context.Context, audit.Actor, uuid.UUID) error {
+	panic("the role check let a request reach GoLive")
 }
 
 type nopWriter struct{}
@@ -62,11 +104,24 @@ var adminRoutes = []struct {
 	{"GET", "/v1/admin/routers", "staff"},
 	{"GET", "/v1/admin/routers/" + uuid.Nil.String(), "staff"},
 
+	// Field work, so staff. Enrolling happens every week.
+	//
+	// POST /v1/admin/routers answers with a RouterOS config that carries the
+	// RADIUS shared secret and the WireGuard preshared key in the clear, which
+	// makes "who may call this" the most consequential role line in the file.
+	{"POST", "/v1/admin/routers", "staff"},
+	{"POST", "/v1/admin/routers/" + uuid.Nil.String() + "/confirm", "staff"},
+	{"POST", "/v1/admin/routers/" + uuid.Nil.String() + "/golive", "staff"},
+
 	{"POST", "/v1/admin/packages", "admin"},
 	{"GET", "/v1/admin/packages", "staff"},
 	{"POST", "/v1/admin/packages/" + uuid.Nil.String() + "/retire", "admin"},
 
 	{"POST", "/v1/admin/staff", "admin"},
+
+	// admin, not staff. A supplier sees wholesale prices, so this route decides
+	// who can see our margin — the same "it is money" line as packages.
+	{"POST", "/v1/admin/users/" + uuid.Nil.String() + "/role", "admin"},
 
 	{"GET", "/v1/admin/audit", "admin"},
 	{"GET", "/v1/admin/audit/verify", "admin"},
@@ -108,9 +163,14 @@ func TestACustomerTokenReachesNoAdminRoute(t *testing.T) {
 	}
 }
 
-// A supplier is a self-assignable role: anybody can register as one. So it must
-// reach nothing here, and this is worth its own test rather than being folded
-// into the customer case, because "supplier" sounds internal and is not.
+// A supplier must reach nothing here, and it is worth its own test rather than
+// being folded into the customer case, because "supplier" sounds internal and is
+// not — it is a reseller outside the company.
+//
+// This comment used to say the role was self-assignable at registration, which
+// was true and is the bug internal/auth.Register and store.SetUserRole now fix.
+// It is a granted role: admin only, audited. The test stays either way, because
+// "the role is harder to get" is not the same as "the role may do this".
 func TestASupplierTokenReachesNoAdminRoute(t *testing.T) {
 	h := adminMux(t, stubVerifier{userID: uuid.New(), role: "supplier"})
 
@@ -162,7 +222,7 @@ func TestAnAdminTokenPassesTheRoleCheckEverywhere(t *testing.T) {
 // configuration. An absent route is easier to diagnose than one that exists and
 // always returns 500.
 func TestEnrolmentRoutesAreAbsentWithoutProvisioningConfig(t *testing.T) {
-	h := adminMux(t, stubVerifier{userID: uuid.New(), role: "admin"})
+	h := adminMuxWithoutEnrolment(t, stubVerifier{userID: uuid.New(), role: "admin"})
 
 	for _, path := range []string{
 		"/v1/admin/routers",
@@ -433,5 +493,56 @@ func TestARefusedRequestIsStored(t *testing.T) {
 	}
 	if f.released != 0 {
 		t.Error("a 422 released its claim, so a retry would run the work again")
+	}
+}
+
+// TestEveryRegisteredRouteIsInTheRoleTable closes a gap in the comment above it.
+//
+// adminRoutes says "adding a route without deciding its role is a missing line
+// here rather than an accident in production" — but nothing made that true.
+// A new mux.Handle with no line in the table simply went unchecked by all four
+// role tests, silently, which is the same shape of problem as an audit action
+// with no writer.
+//
+// http.ServeMux cannot be asked what was registered on it, so this reads the
+// source. Cruder than reflection and it works, which is the same trade-off
+// cmd/netlinkctl's guide tests already make.
+func TestEveryRegisteredRouteIsInTheRoleTable(t *testing.T) {
+	src, err := os.ReadFile("admin_handlers.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// mux.Handle("POST /v1/admin/operators", ...)
+	re := regexp.MustCompile(`mux\.Handle\("(GET|POST|PATCH|PUT|DELETE) (/v1/admin/[^"]*)"`)
+	found := re.FindAllStringSubmatch(string(src), -1)
+
+	if len(found) < len(adminRoutes) {
+		t.Fatalf("found %d registered routes in the source but the table has %d. "+
+			"This check is reading the wrong thing — has Register moved?",
+			len(found), len(adminRoutes))
+	}
+
+	// The table spells ids out; the source has {id}. Compare on shape.
+	normalise := func(p string) string {
+		p = regexp.MustCompile(`\{[^}]+\}`).ReplaceAllString(p, ":id")
+		return regexp.MustCompile(
+			`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`).
+			ReplaceAllString(p, ":id")
+	}
+
+	inTable := map[string]bool{}
+	for _, r := range adminRoutes {
+		inTable[r.method+" "+normalise(r.path)] = true
+	}
+
+	for _, m := range found {
+		key := m[1] + " " + normalise(m[2])
+		if !inTable[key] {
+			t.Errorf("%s is registered in admin_handlers.go but is not in "+
+				"adminRoutes, so no test checks which role may call it.\n"+
+				"Add it to the table and decide: staff, or admin because it "+
+				"touches money?", key)
+		}
 	}
 }

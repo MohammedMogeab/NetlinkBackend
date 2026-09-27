@@ -4,6 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -115,6 +118,12 @@ func TestEveryAdminWriteRecordsExactlyOneAuditRow(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	customerID := seedCustomer(t, pool)
+	if err := a.SetUserRole(ctx, actor, customerID, "supplier",
+		"signed a reseller agreement"); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, c := range []struct {
 		what   string
 		target uuid.UUID
@@ -126,6 +135,7 @@ func TestEveryAdminWriteRecordsExactlyOneAuditRow(t *testing.T) {
 		{"create package", pkg.ID, audit.PackageCreated},
 		{"retire package", pkg.ID, audit.PackageRetired},
 		{"create staff", staffID, audit.StaffCreated},
+		{"change a role", customerID, audit.UserRoleChanged},
 	} {
 		if n := countAudit(t, pool, c.target, c.action); n != 1 {
 			t.Errorf("%s recorded %d rows as %q, want exactly 1", c.what, n, c.action)
@@ -639,5 +649,196 @@ func TestOperatorListingCountsItsSitesAndRouters(t *testing.T) {
 	}
 	if got.Routers != 0 {
 		t.Errorf("routers = %d, want 0", got.Routers)
+	}
+}
+
+// ─── Role changes ────────────────────────────────────────────────────────
+//
+// SetUserRole exists because registration used to grant its own role. The code
+// read `if role != "supplier" { role = "customer" }`, which honoured the request
+// precisely when it asked for supplier — so anyone could sign up and read our
+// wholesale prices, and therefore our margin, from an endpoint needing no token.
+//
+// These tests are about the replacement being trustworthy: it records what the
+// role was, it refuses to touch team accounts, and it will not write a row for a
+// change that did not happen.
+
+// seedCustomer inserts an ordinary customer, because promotion needs somebody to
+// promote and creating users is internal/auth's job, not this package's.
+func seedCustomer(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
+	t.Helper()
+	id, err := uuid.NewV7()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A unique phone per row: phone_e164 and phone_hash are both unique.
+	//
+	// From a counter, not from a hash of the uuid. The first version hashed the
+	// first eight characters of the uuid into eight digits, and that collided as
+	// soon as two tests seeded a handful of customers each - which surfaced as
+	// "duplicate key value violates users_phone_e164_key" in a test about
+	// balances, looking like a bug in the code under test.
+	n := seededCustomers.Add(1)
+	exec(t, pool, `INSERT INTO users
+	               (id, phone_e164, phone_hash, full_name, role, status, password_hash)
+	               VALUES ($1, $2, $3, 'Seeded Customer', 'customer', 'active', 'x')`,
+		id, fmt.Sprintf("+9677%08d", n%100000000), []byte("hash-"+id.String()))
+	return id
+}
+
+// seededCustomers numbers the phone numbers. Package level, so two test files
+// seeding at once cannot pick the same one.
+var seededCustomers atomic.Int64
+
+func roleOf(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) string {
+	t.Helper()
+	var role string
+	if err := pool.QueryRow(context.Background(),
+		`SELECT role FROM users WHERE id = $1`, id).Scan(&role); err != nil {
+		t.Fatal(err)
+	}
+	return role
+}
+
+func TestPromotingACustomerRecordsWhatTheRoleWas(t *testing.T) {
+	a, pool := admin(t)
+	ctx := context.Background()
+
+	id := seedCustomer(t, pool)
+
+	const why = "signed the reseller agreement on 2026-09-26"
+	if err := a.SetUserRole(ctx, staffActor(t), id, "supplier", why); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := roleOf(t, pool, id); got != "supplier" {
+		t.Fatalf("role = %q, want supplier", got)
+	}
+
+	// "became a supplier" is not evidence without what they were before. That is
+	// the difference between a log and an audit log.
+	var before, after, reason string
+	err := pool.QueryRow(ctx,
+		`SELECT before->>'role', after->>'role', reason
+		 FROM audit_log WHERE target_id = $1 AND action = $2`,
+		id, audit.UserRoleChanged).Scan(&before, &after, &reason)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before != "customer" || after != "supplier" {
+		t.Errorf("recorded %q -> %q, want customer -> supplier", before, after)
+	}
+	if reason != why {
+		t.Errorf("reason = %q, want %q", reason, why)
+	}
+}
+
+// A role change back to customer must work too. Promotion with no way back is
+// how a mistake becomes permanent.
+func TestASupplierCanBeMadeACustomerAgain(t *testing.T) {
+	a, pool := admin(t)
+	ctx := context.Background()
+
+	id := seedCustomer(t, pool)
+	if err := a.SetUserRole(ctx, staffActor(t), id, "supplier", "trial"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetUserRole(ctx, staffActor(t), id, "customer",
+		"agreement ended"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := roleOf(t, pool, id); got != "customer" {
+		t.Fatalf("role = %q, want customer", got)
+	}
+	if n := countAudit(t, pool, id, audit.UserRoleChanged); n != 2 {
+		t.Errorf("%d role-change rows, want 2 — both directions must be recorded", n)
+	}
+}
+
+// Setting the role it already has writes nothing.
+//
+// Not an error, because a script re-running is not a mistake. But not a row
+// either: an audit log is only worth reading if every line in it means something
+// changed.
+func TestSettingTheSameRoleChangesNothingAndRecordsNothing(t *testing.T) {
+	a, pool := admin(t)
+	ctx := context.Background()
+
+	id := seedCustomer(t, pool)
+	if err := a.SetUserRole(ctx, staffActor(t), id, "customer", "no-op"); err != nil {
+		t.Fatalf("a no-op was refused: %v", err)
+	}
+	if n := countAudit(t, pool, id, audit.UserRoleChanged); n != 0 {
+		t.Errorf("%d rows recorded for a change that did not happen, want 0", n)
+	}
+}
+
+func TestWhatRoleChangesAreRefused(t *testing.T) {
+	a, pool := admin(t)
+	ctx := context.Background()
+
+	customer := seedCustomer(t, pool)
+
+	sum := sha256.Sum256([]byte("+967771000188"))
+	teamMember, err := a.CreateStaff(ctx, staffActor(t), store.NewStaff{
+		Phone: "+967771000188", FullName: "Team",
+		PasswordHash: "not-a-real-hash-but-not-empty", Role: "staff",
+	}, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	missing, err := uuid.NewV7()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		name   string
+		target uuid.UUID
+		role   string
+		reason string
+		actor  audit.Actor
+		wants  string
+	}{
+		// The whole point. This endpoint must not be a way to become staff or
+		// admin — that is CreateStaff, with a password somebody hands over.
+		{"to staff", customer, "staff", "why", staffActor(t), "not a role this may set"},
+		{"to admin", customer, "admin", "why", staffActor(t), "not a role this may set"},
+		{"to nonsense", customer, "wholesaler", "why", staffActor(t), "not a role this may set"},
+		{"to empty", customer, "", "why", staffActor(t), "not a role this may set"},
+
+		// Demoting a colleague through the resellers' endpoint would be a
+		// privilege change recorded as if it were routine.
+		{"a team account", teamMember, "customer", "why", staffActor(t), "not a customer or supplier"},
+
+		{"no reason", customer, "supplier", "   ", staffActor(t), "a reason is required"},
+		{"unknown user", missing, "supplier", "why", staffActor(t), "does not exist"},
+		{"no actor", customer, "supplier", "why", audit.Actor{}, "not recorded"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := a.SetUserRole(ctx, c.actor, c.target, c.role, c.reason)
+			if err == nil {
+				t.Fatalf("accepted role=%q reason=%q on %s", c.role, c.reason, c.target)
+			}
+			if !strings.Contains(err.Error(), c.wants) {
+				t.Errorf("error does not say what is wrong.\ngot:  %v\nwant it to mention: %q",
+					err, c.wants)
+			}
+		})
+	}
+
+	// And nothing was written by any of the refusals.
+	for _, id := range []uuid.UUID{customer, teamMember} {
+		if n := countAudit(t, pool, id, audit.UserRoleChanged); n != 0 {
+			t.Errorf("a refused change still recorded %d rows for %s", n, id)
+		}
+	}
+	if roleOf(t, pool, customer) != "customer" {
+		t.Error("a refused change altered the role anyway")
+	}
+	if roleOf(t, pool, teamMember) != "staff" {
+		t.Error("a refused change altered the team account anyway")
 	}
 }
