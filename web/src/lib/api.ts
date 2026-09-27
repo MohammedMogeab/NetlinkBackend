@@ -177,6 +177,29 @@ async function refreshSession(): Promise<boolean> {
   return refreshing;
 }
 
+/**
+ * restoreSession brings a session back after a page load.
+ *
+ * ─── Why this exists ─────────────────────────────────────────────────────
+ *
+ * The access token is a variable in this module, so it is gone the moment the
+ * page reloads. The refresh token is in sessionStorage and survives — but
+ * nothing used it on boot, so pressing F5, or opening a link to /routers in a
+ * new tab, signed you out and sent you back to the login screen with a session
+ * that was still perfectly valid.
+ *
+ * Found by the script that captures the screenshots for the guide: it signed in
+ * successfully, navigated to the overview, and was shown the login page.
+ *
+ * Returns the new access token so the caller can read the role out of it, or
+ * null when there is nothing to restore.
+ */
+export async function restoreSession(): Promise<string | null> {
+  if (!tokens.refresh) return null;
+  const ok = await refreshSession();
+  return ok ? tokens.access : null;
+}
+
 async function request<T>(path: string, opts: Options = {}): Promise<T> {
   const method = opts.method ?? 'GET';
 

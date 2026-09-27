@@ -1,5 +1,13 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
-import { api, tokens, ApiError } from './api';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import { api, tokens, ApiError, restoreSession } from './api';
 
 /**
  * Who is signed in, and what they may do.
@@ -26,6 +34,15 @@ interface Account {
 interface Auth {
   account: Account | null;
   signedIn: boolean;
+  /**
+   * False until the stored session has been checked.
+   *
+   * Without it, the first render after a reload has no account and the router
+   * sends the person to /login — before the refresh that would have restored
+   * them has finished. They would see a login screen flash and then be signed
+   * in, or worse, type their password into it.
+   */
+  restoring: boolean;
   /** True for admin. The line is money: operators, packages, logins, audit. */
   isAdmin: boolean;
   signIn: (phone: string, password: string) => Promise<void>;
@@ -87,6 +104,34 @@ function readToken(token: string): Account | null {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [account, setAccount] = useState<Account | null>(null);
+  const [restoring, setRestoring] = useState(true);
+
+  // The access token lives in a variable in api.ts, so a page reload loses it.
+  // The refresh token is in sessionStorage and survives — this is what turns
+  // that into a session again. Before it existed, F5 signed you out.
+  useEffect(() => {
+    let live = true;
+
+    restoreSession()
+      .then((token) => {
+        if (!live) return;
+        const who = token ? readToken(token) : null;
+        // Same rule as signing in: a customer's token must not open the team
+        // dashboard, however it arrived.
+        if (who && (who.role === 'staff' || who.role === 'admin')) {
+          setAccount(who);
+        } else if (who) {
+          tokens.clear();
+        }
+      })
+      .finally(() => {
+        if (live) setRestoring(false);
+      });
+
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const signIn = useCallback(async (phone: string, password: string) => {
     const session = await api.auth.login(phone.trim(), password);
@@ -131,11 +176,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       account,
       signedIn: account !== null,
+      restoring,
       isAdmin: account?.role === 'admin',
       signIn,
       signOut,
     }),
-    [account, signIn, signOut],
+    [account, restoring, signIn, signOut],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

@@ -187,3 +187,148 @@
     box-shadow: var(--glow-brand);
   }
 }
+
+/* ─── The guide ──────────────────────────────────────────────────────────
+ *
+ * Markdown renders to bare HTML with no classes, so the prose is styled here
+ * rather than by adding a plugin. Written with logical properties throughout —
+ * `margin-inline-start`, `border-inline-start` — so a quote or a list indents
+ * from the correct side in Arabic without a second stylesheet.
+ */
+@layer components {
+  .doc {
+    color: var(--color-ink-muted);
+    font-size: 0.9375rem;
+    line-height: 1.85;
+    max-width: 48rem;
+  }
+
+  .doc h1 {
+    color: var(--color-ink);
+    font-size: 1.75rem;
+    font-weight: 700;
+    line-height: 1.25;
+    margin-block-end: 1.5rem;
+  }
+
+  .doc h2 {
+    color: var(--color-ink);
+    font-size: 1.25rem;
+    font-weight: 600;
+    margin-block: 2.5rem 1rem;
+  }
+
+  .doc h3 {
+    color: var(--color-ink);
+    font-size: 1.0625rem;
+    font-weight: 600;
+    margin-block: 2rem 0.75rem;
+  }
+
+  .doc p,
+  .doc ul,
+  .doc ol {
+    margin-block-end: 1.15rem;
+  }
+
+  .doc ul,
+  .doc ol {
+    padding-inline-start: 1.5rem;
+  }
+
+  .doc ul { list-style: disc; }
+  .doc ol { list-style: decimal; }
+  .doc li { margin-block-end: 0.4rem; }
+
+  .doc strong {
+    color: var(--color-ink);
+    font-weight: 600;
+  }
+
+  .doc a {
+    color: var(--color-flame);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  /* Tabular, because these hold identifiers and numbers people compare. */
+  .doc code {
+    background: var(--color-raised);
+    border-radius: var(--radius-sm, 0.375rem);
+    color: var(--color-gold);
+    font-size: 0.875em;
+    font-variant-numeric: tabular-nums;
+    padding: 0.15em 0.4em;
+  }
+
+  /* A code block is a command somebody will copy, so it stays LTR even in an
+   * Arabic page — a shell command reordered by the bidi algorithm is a command
+   * that does not run. */
+  .doc pre {
+    background: var(--color-raised);
+    border: 1px solid var(--border-subtle);
+    border-radius: 0.75rem;
+    direction: ltr;
+    margin-block-end: 1.5rem;
+    overflow-x: auto;
+    padding: 1rem 1.15rem;
+    text-align: left;
+  }
+
+  .doc pre code {
+    background: none;
+    color: var(--color-ink);
+    padding: 0;
+  }
+
+  .doc table {
+    border-collapse: collapse;
+    font-size: 0.875rem;
+    margin-block-end: 1.5rem;
+    width: 100%;
+  }
+
+  .doc th {
+    border-block-end: 1px solid var(--border-subtle);
+    color: var(--color-ink-faint);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    padding: 0.6rem 0.75rem;
+    text-align: start;
+  }
+
+  .doc td {
+    border-block-end: 1px solid var(--border-subtle);
+    padding: 0.6rem 0.75rem;
+    vertical-align: top;
+  }
+
+  /* The warnings. Several of these carry the sentence that stops somebody
+   * breaking a router that is serving customers, so they are not subtle. */
+  .doc blockquote {
+    background: var(--tint-brand);
+    border-inline-start: 3px solid var(--color-flame);
+    border-radius: 0 0.5rem 0.5rem 0;
+    color: var(--color-ink);
+    margin-block-end: 1.5rem;
+    padding: 0.9rem 1.15rem;
+  }
+
+  .doc blockquote p:last-child { margin-block-end: 0; }
+
+  /* Screenshots. Lazy-loaded in the markup; bordered here so a dark screenshot
+   * on a dark page still reads as a picture and not as part of the text. */
+  .doc img {
+    border: 1px solid var(--border-subtle);
+    border-radius: 0.75rem;
+    display: block;
+    margin-block: 1.5rem;
+    max-width: 100%;
+  }
+
+  .doc hr {
+    border: 0;
+    border-block-start: 1px solid var(--border-subtle);
+    margin-block: 2.5rem;
+  }
+}
