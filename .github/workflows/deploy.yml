@@ -39,7 +39,8 @@ jobs:
         # is a tool, not a service. Nothing starts it; it is run on demand with
         # `docker compose run`, which is why the compose file puts it behind a
         # profile.
-        service: [netlink-api, netlink-aaa, netlink-provision, netlink-admin]
+        service: [netlink-api, netlink-aaa, netlink-jobs, netlink-provision,
+                  netlink-admin]
 
     steps:
       - uses: actions/checkout@v4
@@ -166,7 +167,7 @@ jobs:
           echo "PREVIOUS=$PREVIOUS" >> "$GITHUB_ENV"
 
           ssh "$HOST" "cd /opt/netlink && \
-            sudo sed -i 's|netlink-api:.*|netlink-api:${TAG}|; s|netlink-aaa:.*|netlink-aaa:${TAG}|' docker-compose.yml && \
+            sudo sed -i 's|netlink-api:.*|netlink-api:${TAG}|; s|netlink-aaa:.*|netlink-aaa:${TAG}|; s|netlink-jobs:.*|netlink-jobs:${TAG}|' docker-compose.yml && \
             sudo docker compose pull && \
             sudo docker compose up -d"
 
@@ -195,7 +196,7 @@ jobs:
           set -euo pipefail
           echo "rolling back to ${PREVIOUS}"
           ssh "$HOST" "cd /opt/netlink && \
-            sudo sed -i 's|netlink-api:.*|netlink-api:${PREVIOUS}|; s|netlink-aaa:.*|netlink-aaa:${PREVIOUS}|' docker-compose.yml && \
+            sudo sed -i 's|netlink-api:.*|netlink-api:${PREVIOUS}|; s|netlink-aaa:.*|netlink-aaa:${PREVIOUS}|; s|netlink-jobs:.*|netlink-jobs:${PREVIOUS}|' docker-compose.yml && \
             sudo docker compose up -d"
 
           # Fail the job anyway. The rollback worked, the deploy did not, and
