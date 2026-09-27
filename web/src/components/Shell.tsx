@@ -9,6 +9,7 @@ import {
   ScrollText,
   LogOut,
   Languages,
+  BookOpen,
 } from 'lucide-react';
 import type { ComponentType, ReactNode } from 'react';
 
@@ -129,6 +130,28 @@ export function Shell({ children }: { children: ReactNode }) {
             <LogOut className="size-4" />
             {t('nav.signOut')}
           </button>
+
+          {/* The guide.
+             *
+             * Below sign-out, where it was asked for. Not in the nav above,
+             * because that list is the work itself and this is help with it.
+             *
+             * Deliberately NOT admin-only: staff need the guide more than
+             * admins do. */}
+          <NavLink
+            to="/docs"
+            className={({ isActive }) =>
+              cn(
+                'flex w-full items-center gap-2 rounded-md px-3 py-2 text-caption transition-colors',
+                isActive
+                  ? 'bg-elevated text-flame'
+                  : 'text-ink-muted hover:bg-elevated hover:text-flame',
+              )
+            }
+          >
+            <BookOpen className="size-4" />
+            {t('nav.docs')}
+          </NavLink>
         </div>
       </aside>
 

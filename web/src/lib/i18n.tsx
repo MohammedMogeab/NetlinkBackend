@@ -42,6 +42,14 @@ const en: Dict = {
   'nav.staff': 'Team',
   'nav.audit': 'Audit log',
   'nav.signOut': 'Sign out',
+  'nav.docs': 'Guide',
+
+  'docs.title': 'The team guide',
+  'docs.subtitle': 'How this system is used, and what it deliberately does not do.',
+  'docs.back': 'All pages',
+  'docs.previous': 'Previous',
+  'docs.next': 'Next',
+  'docs.missing': 'That page is not in the guide.',
 
   'login.title': 'Sign in',
   'login.phone': 'Phone',
@@ -215,6 +223,14 @@ const ar: Dict = {
   'nav.staff': 'الفريق',
   'nav.audit': 'سجل التدقيق',
   'nav.signOut': 'تسجيل الخروج',
+  'nav.docs': 'الدليل',
+
+  'docs.title': 'دليل الفريق',
+  'docs.subtitle': 'كيف يُستخدم هذا النظام، وما لا يفعله عمداً.',
+  'docs.back': 'كل الصفحات',
+  'docs.previous': 'السابق',
+  'docs.next': 'التالي',
+  'docs.missing': 'هذه الصفحة ليست في الدليل.',
 
   'login.title': 'تسجيل الدخول',
   'login.phone': 'رقم الهاتف',

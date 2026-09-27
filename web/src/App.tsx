@@ -1,3 +1,4 @@
+import { Suspense, lazy } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 
 import { useAuth } from './lib/auth';
@@ -12,6 +13,15 @@ import { Packages } from './pages/Packages';
 import { Staff } from './pages/Staff';
 import { Audit } from './pages/Audit';
 
+// Lazy, so the guide and the markdown renderer land in a chunk nobody
+// downloads until they open it. The dashboard's own bundle is unchanged.
+const DocsIndex = lazy(() =>
+  import('./pages/Docs').then((m) => ({ default: m.DocsIndex })),
+);
+const DocsPage = lazy(() =>
+  import('./pages/Docs').then((m) => ({ default: m.DocsPage })),
+);
+
 /**
  * Routes.
  *
@@ -22,7 +32,15 @@ import { Audit } from './pages/Audit';
  * did.
  */
 export function App() {
-  const { signedIn } = useAuth();
+  const { signedIn, restoring } = useAuth();
+
+  // Nothing at all while the stored session is being checked.
+  //
+  // Not a spinner: this resolves in well under a second on a working
+  // connection, and a spinner that flashes is worse than a blank moment. What
+  // matters is that the login screen is NOT rendered here — a person who is
+  // still signed in must never be shown a password box.
+  if (restoring) return null;
 
   if (!signedIn) {
     return (
@@ -44,6 +62,25 @@ export function App() {
         <Route path="/packages" element={<Packages />} />
         <Route path="/staff" element={<Staff />} />
         <Route path="/audit" element={<Audit />} />
+
+        {/* Signed in only, like everything else. Staff and admin both: staff
+            need the guide more than admins do, so it is not role-gated. */}
+        <Route
+          path="/docs"
+          element={
+            <Suspense fallback={null}>
+              <DocsIndex />
+            </Suspense>
+          }
+        />
+        <Route
+          path="/docs/:slug"
+          element={
+            <Suspense fallback={null}>
+              <DocsPage />
+            </Suspense>
+          }
+        />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
