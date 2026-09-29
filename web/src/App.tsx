@@ -6,6 +6,7 @@ import { Login } from './pages/Login';
 import { Shell } from './components/Shell';
 import { Overview } from './pages/Overview';
 import { Operators } from './pages/Operators';
+import { Statements } from './pages/Statements';
 import { Sites } from './pages/Sites';
 import { Routers } from './pages/Routers';
 import { RouterDetail } from './pages/RouterDetail';
@@ -56,6 +57,7 @@ export function App() {
       <Routes>
         <Route path="/" element={<Overview />} />
         <Route path="/operators" element={<Operators />} />
+        <Route path="/statements" element={<Statements />} />
         <Route path="/sites" element={<Sites />} />
         <Route path="/routers" element={<Routers />} />
         <Route path="/routers/:id" element={<RouterDetail />} />

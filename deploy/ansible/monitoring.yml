@@ -84,6 +84,77 @@
                     summary: "The ledger and the balances disagree"
                     runbook: "Money is wrong somewhere. Do not ignore. scripts/reconcile.sql"
 
+                # ─── What an operator invoices, against what we counted ────
+                #
+                # Never expected to be zero. A router counts bytes on its own
+                # interface, RADIUS counts what a session reported, and traffic
+                # before a customer logs in crosses the router belonging to no
+                # session at all. A few percent apart is normal.
+                #
+                # 5% is a starting guess, not a measured threshold. Raise or
+                # lower it once a few real months have been through — that is the
+                # whole reason the number lives here and not in the code.
+                #
+                # The `> 0` guard on the count is load-bearing, exactly as it is
+                # for the SMS gauges below. With no operator invoices recorded,
+                # the drift gauge sits at zero and means "nothing to compare",
+                # not "everything agrees" — and `!= ` style rules on a gauge that
+                # has never been set are how a team learns to ignore alerts.
+                - alert: OperatorClaimDrift
+                  expr: netlink_operator_claim_drift_bps > 500
+                          and netlink_operator_claims_recorded > 0
+                  for: 6h
+                  annotations:
+                    summary: "An operator's invoice is more than 5% from our own count"
+                    runbook: >-
+                      Open that operator's statement and compare the day-by-day
+                      breakdown with theirs. Check unattributed usage for the
+                      month first: bytes we could not charge to a card are on
+                      their invoice and not in our total, and a router sending
+                      User-Name in an unexpected format is the usual cause.
+
+                # Issued months nobody has billed us for. Not urgent, and not
+                # silent either: an operator who never invoices is usually one
+                # who has stopped reading their own numbers, and the bill arrives
+                # eventually with several months on it.
+                # ─── Customers we decided to cut off and could not ─────────
+                #
+                # Every one of these is somebody using data on a card we have
+                # already stopped selling: a disabled card, or one whose validity
+                # ran out. The decision was made and the packet never reached the
+                # router — the tunnel, the router itself, or a shared secret that
+                # will not decrypt.
+                #
+                # Not zero-tolerance: a router rebooting will show up here for a
+                # minute or two, and the session ends on its own once the
+                # stale-session reaper notices it stopped reporting. Sustained is
+                # the signal.
+                - alert: SessionsNotCutOff
+                  expr: netlink_sessions_undeliverable_disconnect > 0
+                  for: 15m
+                  annotations:
+                    summary: "Sessions we decided to end are still running"
+                    runbook: >-
+                      These are customers using data on cards that should have
+                      stopped. Find them with: SELECT id, router_id,
+                      disconnect_reason, disconnect_result, disconnect_attempts
+                      FROM sessions WHERE ended_at IS NULL AND
+                      disconnect_requested_at IS NOT NULL AND disconnect_result
+                      IS DISTINCT FROM 'acked'. A NULL result means the packet
+                      never went out — check the tunnel to that router first.
+                      'secret_unreadable' means PROVISION_VAULT_KEY cannot open
+                      that router's secret, which needs re-enrolment.
+
+                - alert: OperatorClaimsMissing
+                  expr: netlink_operator_claims_awaiting > 2
+                  for: 24h
+                  annotations:
+                    summary: "Three or more issued statements have no operator invoice"
+                    runbook: >-
+                      `netlinkctl statement list` and look for months with no
+                      claim. Chase the operator, then record what they send with
+                      `netlinkctl statement claim`.
+
                 # ─── The SMS gateway is an Android phone ──────────────────
                 #
                 # It holds the SIM and sends every one-time code. When it stops,

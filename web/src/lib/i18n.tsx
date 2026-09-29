@@ -66,6 +66,7 @@ const en: Dict = {
   'common.save': 'Save',
   'common.create': 'Create',
   'common.close': 'Close',
+  'common.view': 'Open',
   'common.retry': 'Try again',
   'common.copy': 'Copy',
   'common.copied': 'Copied',
@@ -90,8 +91,60 @@ const en: Dict = {
   'operators.subtitle': 'The businesses that own the routers.',
   'operators.new': 'New operator',
   'operators.legalName': 'Legal name',
-  'operators.share': 'Revenue share',
-  'operators.shareHint': 'Basis points. 1500 is 15%. Never a decimal.',
+  'nav.statements': 'Statements',
+
+  'statements.title': 'Statements',
+  'statements.subtitle': 'What we owe each operator for the bandwidth our customers used.',
+  'statements.period': 'Month',
+  'statements.operator': 'Operator',
+  'statements.billed': 'Billed',
+  'statements.amount': 'Amount',
+  'statements.status': 'Status',
+  'statements.preview': 'Check a month',
+  'statements.previewNote':
+    'Worked out fresh every time and saved nowhere. Look at this before issuing anything.',
+  'statements.issue': 'Issue',
+  'statements.issueWarning':
+    'Issuing freezes this number for good. It cannot be undone, and a month can ' +
+    'only be issued once — even if more usage arrives for it later.',
+  'statements.issued': 'Issued',
+  'statements.notIssued': 'Not issued — preview only',
+  'statements.covers': 'Covers',
+  'statements.coversHint': 'The end date is not included.',
+  'statements.unattributed': 'Could not be charged',
+  'statements.unattributedNote':
+    'Traffic that arrived for a code we could not find. No customer was billed ' +
+    'for it and the operator charges us anyway, so it is pure loss. A small ' +
+    'number is normal; a growing one usually means a router is sending the ' +
+    'login in a format we do not recognise.',
+  'statements.breakdown': 'Day by day',
+  'statements.day': 'Day',
+  'statements.router': 'Router',
+  'statements.perGb': 'Per GB',
+  'statements.markPaid': 'Mark paid',
+  'statements.markDisputed': 'Mark disputed',
+  'statements.disputeNote':
+    'The amount never changes. If it really was wrong, correct it on next ' +
+    'month\u2019s statement with a note saying why.',
+  'statements.note': 'Note',
+  'statements.whenToRun':
+    'Not on the 1st. Late packets are still arriving for the month that just ' +
+    'ended; the 2nd or 3rd gives a settled number.',
+  'operators.rate': 'Cost per GB',
+  'operators.rateHint':
+    'What we pay this operator for each GB our customers use, in minor units. ' +
+    'A GB is 1,000,000,000 bytes, agreed in writing with the operator.',
+  'operators.rateFrom': 'Applies from',
+  'operators.rateFromHint': 'A date in Aden time. Leave empty for today.',
+  'operators.rateNone': 'no rate agreed',
+  'operators.rateNoneNote':
+    'An operator with no agreed cost per GB cannot be invoiced at the end of the month.',
+  'operators.setRate': 'Set cost per GB',
+  'operators.rateNote': 'Note',
+  'operators.rateHistory': 'Cost history',
+  'operators.rateChangeNote':
+    'A cost applies from a date and older ones are kept, so a past month keeps ' +
+    'the price it was billed at. This does not change any month already invoiced.',
   'operators.sites': 'Sites',
   'operators.routers': 'Routers',
   'operators.status': 'Status',
@@ -246,6 +299,7 @@ const ar: Dict = {
   'common.save': 'حفظ',
   'common.create': 'إنشاء',
   'common.close': 'إغلاق',
+  'common.view': 'فتح',
   'common.retry': 'حاول مرة أخرى',
   'common.copy': 'نسخ',
   'common.copied': 'تم النسخ',
@@ -270,8 +324,59 @@ const ar: Dict = {
   'operators.subtitle': 'الجهات التي تملك الراوترات.',
   'operators.new': 'مشغّل جديد',
   'operators.legalName': 'الاسم القانوني',
-  'operators.share': 'حصة الإيراد',
-  'operators.shareHint': 'بالنقاط الأساسية. 1500 تعني 15%. لا تستخدم الكسور العشرية.',
+  'nav.statements': 'الفواتير',
+
+  'statements.title': 'فواتير المشغّلين',
+  'statements.subtitle': 'ما ندفعه لكل مشغّل مقابل البيانات التي استخدمها عملاؤنا.',
+  'statements.period': 'الشهر',
+  'statements.operator': 'المشغّل',
+  'statements.billed': 'المحتسب',
+  'statements.amount': 'المبلغ',
+  'statements.status': 'الحالة',
+  'statements.preview': 'مراجعة شهر',
+  'statements.previewNote':
+    'يُحسب من جديد في كل مرة ولا يُحفظ. راجعه قبل إصدار أي فاتورة.',
+  'statements.issue': 'إصدار',
+  'statements.issueWarning':
+    'الإصدار يثبّت هذا الرقم نهائيًا. لا يمكن التراجع عنه، ولا يمكن إصدار الشهر ' +
+    'أكثر من مرة — حتى إذا وصلت بيانات إضافية له لاحقًا.',
+  'statements.issued': 'صادرة',
+  'statements.notIssued': 'غير صادرة — مراجعة فقط',
+  'statements.covers': 'تغطي',
+  'statements.coversHint': 'تاريخ النهاية غير مشمول.',
+  'statements.unattributed': 'تعذّر احتسابها',
+  'statements.unattributedNote':
+    'بيانات وصلت لرمز لم نتمكن من إيجاده. لم يُحتسب على أي عميل، والمشغّل ' +
+    'يحاسبنا عليها على أي حال، فهي خسارة صافية. الرقم الصغير طبيعي، أما ' +
+    'المتزايد فيعني عادةً أن راوترًا يرسل بيانات الدخول بصيغة لا نعرفها.',
+  'statements.breakdown': 'التفصيل اليومي',
+  'statements.day': 'اليوم',
+  'statements.router': 'الراوتر',
+  'statements.perGb': 'لكل غيغابايت',
+  'statements.markPaid': 'تحديد كمدفوعة',
+  'statements.markDisputed': 'تحديد كمتنازع عليها',
+  'statements.disputeNote':
+    'المبلغ لا يتغير. إذا كان الرقم خاطئًا فعلًا، صحّحه في فاتورة الشهر القادم ' +
+    'مع ملاحظة توضح السبب.',
+  'statements.note': 'ملاحظة',
+  'statements.whenToRun':
+    'ليس في اليوم الأول. ما تزال بيانات متأخرة تصل عن الشهر المنتهي؛ اليوم ' +
+    'الثاني أو الثالث يعطي رقمًا مستقرًا.',
+  'operators.rate': 'التكلفة لكل غيغابايت',
+  'operators.rateHint':
+    'ما ندفعه لهذا المشغّل مقابل كل غيغابايت يستخدمه عملاؤنا، بالوحدات الصغرى. ' +
+    'الغيغابايت هو 1,000,000,000 بايت، وهذا متفق عليه كتابةً مع المشغّل.',
+  'operators.rateFrom': 'يبدأ من تاريخ',
+  'operators.rateFromHint': 'تاريخ بتوقيت عدن. اتركه فارغًا ليبدأ اليوم.',
+  'operators.rateNone': 'لا توجد تكلفة متفق عليها',
+  'operators.rateNoneNote':
+    'المشغّل الذي لا توجد له تكلفة متفق عليها لكل غيغابايت لا يمكن إصدار فاتورة له في نهاية الشهر.',
+  'operators.setRate': 'تحديد التكلفة لكل غيغابايت',
+  'operators.rateNote': 'ملاحظة',
+  'operators.rateHistory': 'سجل التكاليف',
+  'operators.rateChangeNote':
+    'التكلفة تبدأ من تاريخ ويتم الاحتفاظ بالتكاليف السابقة، لذلك يبقى كل شهر ماضٍ ' +
+    'بالسعر الذي صُدرت به فاتورته. هذا لا يغيّر أي شهر صدرت فاتورته بالفعل.',
   'operators.sites': 'المواقع',
   'operators.routers': 'الراوترات',
   'operators.status': 'الحالة',

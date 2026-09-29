@@ -16,9 +16,10 @@ import (
 // ─── A fake store, so these tests need no database ───────────────────────
 
 type fakeStore struct {
-	router Router
-	rec    CardRecord
-	noCard bool
+	router  Router
+	rec     CardRecord
+	noCard  bool
+	cardErr error
 
 	leaseGranted bool
 	leaseHeldBy  uuid.UUID
@@ -29,6 +30,48 @@ type fakeStore struct {
 
 	expired       bool
 	expiredReason domain.ExpireReason
+
+	// ─── The accounting path ─────────────────────────────────────────────
+
+	// session is what LiveSession returns. sessionKnown=false is a session we
+	// never saw start.
+	session      Session
+	sessionKnown bool
+
+	// balance is what the store reports after usage is applied. Defaults to
+	// rec.Balance so a test that does not care need not set it.
+	balance    *domain.Balance
+	usage      []Usage
+	balanceErr error
+
+	// renewOK is what RenewLease answers; renewals records every call so a
+	// test can prove the lease was extended with the right token.
+	renewOK   bool
+	renewals  []renewal
+	renewErr  error
+	released  []int64
+	closed    int
+	disconnes []disconnect
+
+	// opened records every OpenSession call. openedToken is the fencing token
+	// the store will have written into the new row, which the real one reads
+	// out of whatever lease exists.
+	opened       []SessionOpen
+	openedToken  int64
+	unattributed []UnattributedUsage
+}
+
+type renewal struct {
+	cardID    uuid.UUID
+	token     int64
+	allowance Allowance
+	now       time.Time
+}
+
+type disconnect struct {
+	sessionID uuid.UUID
+	reason    string
+	at        time.Time
 }
 
 func (f *fakeStore) RouterByNAS(_ context.Context, nas string) (Router, error) {
@@ -39,6 +82,11 @@ func (f *fakeStore) RouterByNAS(_ context.Context, nas string) (Router, error) {
 }
 
 func (f *fakeStore) CardByLookup(_ context.Context, _ []byte) (CardRecord, error) {
+	// cardErr is a database failure, which is a different thing from a card
+	// that is not there: one must be retried, the other must not.
+	if f.cardErr != nil {
+		return CardRecord{}, f.cardErr
+	}
 	if f.noCard {
 		return CardRecord{}, ErrCardNotFound
 	}
@@ -53,7 +101,35 @@ func (f *fakeStore) AcquireLease(_ context.Context, _, _, _ uuid.UUID,
 	return LeaseResult{Granted: true, FencingToken: 1, ExpiresAt: now.Add(10 * time.Minute)}, nil
 }
 
-func (f *fakeStore) ReleaseLease(context.Context, uuid.UUID, int64) error { return nil }
+func (f *fakeStore) RenewLease(_ context.Context, cardID uuid.UUID, token int64,
+	a Allowance, now time.Time) (bool, error) {
+	f.renewals = append(f.renewals, renewal{cardID, token, a, now})
+	if f.renewErr != nil {
+		return false, f.renewErr
+	}
+	return f.renewOK, nil
+}
+
+func (f *fakeStore) ReleaseLease(_ context.Context, _ uuid.UUID, token int64) error {
+	f.released = append(f.released, token)
+	return nil
+}
+
+func (f *fakeStore) BalanceByCard(context.Context, uuid.UUID) (domain.Balance, error) {
+	if f.balanceErr != nil {
+		return domain.Balance{}, f.balanceErr
+	}
+	return f.balanceNow(), nil
+}
+
+// balanceNow is what the store would report right now: the override when a test
+// set one, otherwise the card's own balance.
+func (f *fakeStore) balanceNow() domain.Balance {
+	if f.balance != nil {
+		return *f.balance
+	}
+	return f.rec.Balance
+}
 
 func (f *fakeStore) ActivateCard(_ context.Context, _ uuid.UUID, at time.Time,
 	v time.Duration) error {
@@ -67,15 +143,45 @@ func (f *fakeStore) ExpireCard(_ context.Context, _ uuid.UUID,
 	return nil
 }
 
-func (f *fakeStore) OpenSession(context.Context, SessionOpen) (uuid.UUID, error) {
-	return uuid.New(), nil
+func (f *fakeStore) OpenSession(_ context.Context, o SessionOpen) (uuid.UUID, error) {
+	f.opened = append(f.opened, o)
+
+	// The real store writes the row and copies the lease's token into it, so
+	// the session is findable immediately afterwards. Mirror that, or the
+	// read-back in openSession would not find what it just created.
+	id := uuid.New()
+	f.session = Session{ID: id, CardID: o.CardID, FencingToken: f.openedToken}
+	f.sessionKnown = true
+	return id, nil
 }
-func (f *fakeStore) SessionCounters(context.Context, uuid.UUID, string) (
-	domain.SessionCounters, uuid.UUID, bool, error) {
-	return domain.SessionCounters{}, uuid.Nil, false, nil
+func (f *fakeStore) LiveSession(context.Context, uuid.UUID, string) (Session, bool, error) {
+	if !f.sessionKnown {
+		return Session{}, false, nil
+	}
+	return f.session, true, nil
 }
-func (f *fakeStore) ApplyUsage(context.Context, Usage) error { return nil }
+
+func (f *fakeStore) RecordUnattributed(_ context.Context, u UnattributedUsage) error {
+	f.unattributed = append(f.unattributed, u)
+	return nil
+}
+
+func (f *fakeStore) ApplyUsage(_ context.Context, u Usage) (domain.Balance, error) {
+	f.usage = append(f.usage, u)
+	if f.balanceErr != nil {
+		return domain.Balance{}, f.balanceErr
+	}
+	return f.balanceNow(), nil
+}
+
 func (f *fakeStore) CloseSession(context.Context, uuid.UUID, string, time.Time) error {
+	f.closed++
+	return nil
+}
+
+func (f *fakeStore) RequestDisconnect(_ context.Context, id uuid.UUID,
+	reason string, at time.Time) error {
+	f.disconnes = append(f.disconnes, disconnect{id, reason, at})
 	return nil
 }
 

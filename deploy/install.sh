@@ -110,6 +110,8 @@ verify() {
 	#   <hash> *name     binary mode, one space and a star — Windows, and
 	#                    shasum on macOS when asked for binary
 	#
+	check_signature "$dir" "$version"
+
 	# The first version of this matched two spaces and would have failed for
 	# everyone the day a release was cut from a Mac. Comparing the name field
 	# with any leading star removed works for both and cannot drift.
@@ -134,6 +136,77 @@ verify() {
 	fi
 
 	say "  checksum  ok"
+}
+
+# ─── The signature ───────────────────────────────────────────────────────
+
+# RELEASE_KEY is the public half of the key that signs every release.
+#
+# Embedded rather than downloaded, deliberately. A key fetched from the same
+# host as the thing it verifies proves nothing at all - whoever replaced the
+# binary replaces the key with their own and every check still passes.
+#
+# This copy is in git. If you have any doubt about the script you just piped
+# into a shell, compare this block against deploy/release-key.pub in the
+# repository, which has a history and reviewers.
+RELEASE_KEY='PLACEHOLDER'
+
+# check_signature proves SHA256SUMS came from us and not from whoever is
+# serving it.
+#
+# The checksum list catches a truncated download. It catches nothing about an
+# attacker, because it sits on the same host as the binaries it describes:
+# replace one, replace the other, and every hash matches perfectly. The
+# signature is the only part of this script an attacker cannot simply rewrite
+# to agree with itself.
+#
+# ─── What it cannot do ───────────────────────────────────────────────────
+#
+# If whoever owns the download host also serves this script, they serve one
+# without this function in it. Nothing piped from a URL can defend against
+# that. What this does defend against is the realistic case: write access to
+# the version directories without write access to install.sh, and any check
+# made later by somebody holding a copy of this script from the repository.
+check_signature() {
+	dir="$1"
+	version="$2"
+
+	if [ "${NETLINK_SKIP_SIGNATURE:-}" = "1" ]; then
+		say "  signature  SKIPPED (NETLINK_SKIP_SIGNATURE=1)"
+		return 0
+	fi
+
+	if ! command -v openssl >/dev/null 2>&1; then
+		# Not fatal. openssl is missing on some minimal images, and refusing to
+		# install there would push people to "| sh" something worse. The checksum
+		# below still runs, and this says exactly what was and was not checked.
+		say "  signature  not checked: openssl is not installed"
+		return 0
+	fi
+
+	if ! curl -fsSL "$BASE/$version/SHA256SUMS.sig" -o "$dir/SHA256SUMS.sig" 2>/dev/null; then
+		die "$version has no signature at $BASE/$version/SHA256SUMS.sig.
+
+  Releases are signed. One that is not either predates signing or was
+  tampered with, and this script cannot tell which.
+
+  If you know it is an old release and you accept the risk:
+    curl -fsSL $BASE | NETLINK_SKIP_SIGNATURE=1 sh"
+	fi
+
+	printf '%s
+' "$RELEASE_KEY" >"$dir/release-key.pub"
+
+	if ! openssl dgst -sha256 -verify "$dir/release-key.pub" 		-signature "$dir/SHA256SUMS.sig" "$dir/SHA256SUMS" >/dev/null 2>&1; then
+		die "the checksum list is not signed by the NetLink release key.
+
+  This is the serious one. It means the file describing what you are about to
+  install did not come from us.
+
+  Nothing was installed. Do not retry. Tell whoever runs the server."
+	fi
+
+	say "  signature  ok"
 }
 
 # sha_of prints the SHA-256 of one file.

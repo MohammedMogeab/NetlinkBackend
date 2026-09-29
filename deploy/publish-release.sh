@@ -58,6 +58,12 @@ BUILD_ONLY=0
 UPLOAD_ONLY=0
 DIR=/var/www/netlink-downloads
 
+# The signing key. From the environment as well as a flag, because in CI it
+# arrives as a secret and a secret on a command line is a secret in the
+# process list.
+SIGN_KEY=${NETLINK_RELEASE_KEY_FILE:-}
+UNSIGNED=0
+
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-host | --host)
@@ -71,6 +77,14 @@ while [ $# -gt 0 ]; do
 	-key | --key)
 		SSH_KEY="${2:-}"
 		shift 2
+		;;
+	-key-file | --key-file)
+		SIGN_KEY="${2:-}"
+		shift 2
+		;;
+	-unsigned | --unsigned)
+		UNSIGNED=1
+		shift
 		;;
 	-dry-run | --dry-run)
 		DRY_RUN=1
@@ -211,6 +225,8 @@ build_release() {
 	(cd dist && sha256sum netlinkctl-* >SHA256SUMS) ||
 		die "could not write the checksums"
 
+	sign_checksums
+
 	printf '%s\n' "$version" >dist/VERSION
 
 	# Alongside the binaries so the release is self-contained — useful when
@@ -218,6 +234,62 @@ build_release() {
 	cp deploy/install.sh deploy/install.ps1 dist/
 
 	[ -f dist/SHA256SUMS ] || die "SHA256SUMS is missing; the build did not finish"
+}
+
+# ─── Signing ─────────────────────────────────────────────────────────────
+
+# sign_checksums signs SHA256SUMS so a download can be checked against a key
+# that never touches the download host.
+#
+# Without it, SHA256SUMS sits beside the binaries it describes: anybody able to
+# replace one can replace the other, and the checksum matches perfectly. The
+# checksum catches a truncated download. Only the signature catches an attacker.
+#
+# deploy/make-release-key.sh explains what this still does not fix - chiefly
+# that `curl | sh` trusts the host for the first fetch no matter what.
+sign_checksums() {
+	if [ "$UNSIGNED" = 1 ]; then
+		warn "publishing UNSIGNED, because -unsigned was given."
+		warn "Anybody who can write to the download host can replace a binary"
+		warn "and its checksum together, and nothing will notice."
+		return 0
+	fi
+
+	if [ -z "$SIGN_KEY" ]; then
+		die "no signing key.
+
+  Pass -key-file <path>, or set NETLINK_RELEASE_KEY_FILE.
+
+  Refusing to publish unsigned by default: a checksum served from the same
+  host as the binary proves the download was not truncated and nothing else.
+
+  To create the key once:   sh deploy/make-release-key.sh
+  To publish without one:   add -unsigned, and read what that means first."
+	fi
+
+	[ -f "$SIGN_KEY" ] || die "the signing key $SIGN_KEY does not exist"
+
+	command -v openssl >/dev/null 2>&1 ||
+		die "openssl is not installed, so the release cannot be signed"
+
+	openssl dgst -sha256 -sign "$SIGN_KEY" 		-out dist/SHA256SUMS.sig dist/SHA256SUMS ||
+		die "signing SHA256SUMS failed"
+
+	# Verified immediately, against the committed public key rather than the
+	# private one. Signing with a key whose public half is not the one install.sh
+	# carries produces a release that fails for every single person, and finding
+	# that out here costs nothing.
+	if [ -f deploy/release-key.pub ]; then
+		openssl dgst -sha256 -verify deploy/release-key.pub 			-signature dist/SHA256SUMS.sig dist/SHA256SUMS >/dev/null 2>&1 ||
+			die "the signature does not verify against deploy/release-key.pub.
+
+  The key you signed with is not the one install.sh checks against, so this
+  release would fail for everybody. Check -key-file."
+		say "  signed, and verified against the committed public key"
+	else
+		warn "deploy/release-key.pub is missing, so the signature could not be"
+		warn "checked against what install.sh will use. Run make-release-key.sh."
+	fi
 }
 
 # native_platform names the build for the machine this is running on, in the same
@@ -474,7 +546,11 @@ fi
 # read it and nothing else can write it. So: copy to a staging area the deploy
 # user owns, then install with sudo.
 remote "rm -rf /tmp/nl-release && mkdir -p /tmp/nl-release"
+# The signature goes up with the checksums. It is skipped silently when a
+# release was deliberately published unsigned.
 scp_up dist/netlinkctl-* dist/SHA256SUMS "$HOST:/tmp/nl-release/"
+[ -f dist/SHA256SUMS.sig ] &&
+	scp_up dist/SHA256SUMS.sig "$HOST:/tmp/nl-release/"
 
 # shellcheck disable=SC2029  # deliberate: $DIR and $VERSION are local and must
 # arrive as literals. The server knows neither.
@@ -527,6 +603,17 @@ if ! curl -fsSL -o /dev/null "$base/$VERSION/SHA256SUMS"; then
 	die "the checksum list is not readable at $base/$VERSION/SHA256SUMS"
 fi
 say "  checksums readable"
+
+# Checked over the public internet, not just on disk. install.sh fetches this
+# and refuses to continue without it, so a release where the signature did not
+# make it up is a release nobody can install.
+if [ -f dist/SHA256SUMS.sig ]; then
+	if ! curl -fsSL -o /dev/null "$base/$VERSION/SHA256SUMS.sig"; then
+		die "the signature is not readable at $base/$VERSION/SHA256SUMS.sig,
+  so install.sh will refuse this release."
+	fi
+	say "  signature readable"
+fi
 
 say ""
 say "published. The team installs it with:"

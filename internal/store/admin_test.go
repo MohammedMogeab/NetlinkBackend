@@ -72,7 +72,7 @@ func TestEveryAdminWriteRecordsExactlyOneAuditRow(t *testing.T) {
 
 	// Built in order, because each needs the one before it.
 	op, err := a.CreateOperator(ctx, actor, store.NewOperator{
-		LegalName: "Al-Noor Internet", RevenueShareBPS: 1500,
+		LegalName: "Al-Noor Internet", RateMinorPerGB: 15000,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -105,13 +105,26 @@ func TestEveryAdminWriteRecordsExactlyOneAuditRow(t *testing.T) {
 	}
 
 	updated, err := a.UpdateOperator(ctx, actor, op.ID, store.OperatorPatch{
-		RevenueShareBPS: intPtr(2000),
+		Status: strPtr("suspended"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.RevenueShareBPS != 2000 {
-		t.Errorf("revenue share is %d, want 2000", updated.RevenueShareBPS)
+	if updated.Status != "suspended" {
+		t.Errorf("status is %q, want suspended", updated.Status)
+	}
+	// The rate the operator was created with is still the one in force, and it
+	// must survive an unrelated patch.
+	if updated.RateMinorPerGB == nil || *updated.RateMinorPerGB != 15000 {
+		t.Errorf("rate is %v, want 15000", updated.RateMinorPerGB)
+	}
+
+	// Setting a rate is its own admin write and needs its own audit row. The
+	// operator was created with one, so this is a second, later rate — which is
+	// how a renegotiation is recorded.
+	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 20000,
+		store.Today().AddDate(0, 0, 1), "renegotiated"); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := a.RetirePackage(ctx, actor, pkg.ID); err != nil {
@@ -142,6 +155,29 @@ func TestEveryAdminWriteRecordsExactlyOneAuditRow(t *testing.T) {
 		}
 	}
 
+	// One rate row, from the explicit SetOperatorRate above. The rate the
+	// operator was created with is recorded inside its operator.created row
+	// instead, because audit.Log cannot write two rows in one transaction: `at`
+	// is now(), which is the transaction's start time for both, and the chain
+	// orders by (at, id) with a random UUID as the tiebreak.
+	if n := countAudit(t, pool, op.ID, audit.OperatorRateSet); n != 1 {
+		t.Errorf("changing a rate recorded %d rows as %q, want 1",
+			n, audit.OperatorRateSet)
+	}
+
+	// And the rate it was created with is still on the record.
+	var created *int64
+	if err := pool.QueryRow(ctx,
+		`SELECT (after->>'rateMinorPerGb')::bigint FROM audit_log
+		 WHERE target_id = $1 AND action = $2`,
+		op.ID, audit.OperatorCreated).Scan(&created); err != nil {
+		t.Fatal(err)
+	}
+	if created == nil || *created != 15000 {
+		t.Errorf("operator.created recorded rate %v, want 15000 — the price an "+
+			"operator was signed up at has to be provable", created)
+	}
+
 	// And the chain still verifies after all of it. A row written with the wrong
 	// hash would pass every count above and fail here.
 	broken, err := a.VerifyAudit(ctx)
@@ -153,42 +189,41 @@ func TestEveryAdminWriteRecordsExactlyOneAuditRow(t *testing.T) {
 	}
 }
 
-func intPtr(v int) *int { return &v }
-
 func strPtr(v string) *string { return &v }
 
-// "changed to 20%" is not evidence of anything without the number it replaced.
-func TestUpdatingAnOperatorRecordsWhatTheShareWas(t *testing.T) {
+// "changed to suspended" is not evidence of anything without the value it
+// replaced.
+func TestUpdatingAnOperatorRecordsWhatTheStatusWas(t *testing.T) {
 	a, pool := admin(t)
 	ctx := context.Background()
 
 	op, err := a.CreateOperator(ctx, staffActor(t), store.NewOperator{
-		LegalName: "Share Test", RevenueShareBPS: 1000,
+		LegalName: "Status Test",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	if _, err := a.UpdateOperator(ctx, staffActor(t), op.ID, store.OperatorPatch{
-		RevenueShareBPS: intPtr(2500),
+		Status: strPtr("suspended"),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	var before, after *int
+	var before, after *string
 	err = pool.QueryRow(ctx,
-		`SELECT (before->>'revenueShareBps')::int, (after->>'revenueShareBps')::int
+		`SELECT before->>'status', after->>'status'
 		 FROM audit_log WHERE target_id = $1 AND action = $2`,
 		op.ID, audit.OperatorUpdated).Scan(&before, &after)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if before == nil || *before != 1000 {
-		t.Errorf("before = %v, want the share it replaced (1000)", before)
+	if before == nil || *before != "active" {
+		t.Errorf("before = %v, want the status it replaced (active)", before)
 	}
-	if after == nil || *after != 2500 {
-		t.Errorf("after = %v, want 2500", after)
+	if after == nil || *after != "suspended" {
+		t.Errorf("after = %v, want suspended", after)
 	}
 }
 
@@ -297,17 +332,29 @@ func TestWhatIsRefused(t *testing.T) {
 		run  func() error
 		want error
 	}{
-		{"a share above 100%", func() error {
+		// A rate has no upper bound — an operator may genuinely be expensive,
+		// and inventing a ceiling here would refuse a real agreement. Only a
+		// negative one is impossible.
+		{"a negative rate", func() error {
 			_, err := a.CreateOperator(ctx, actor,
-				store.NewOperator{LegalName: "Too much", RevenueShareBPS: 10001})
+				store.NewOperator{LegalName: "Negative", RateMinorPerGB: -1})
 			return err
 		}, store.ErrInvalid},
 
-		{"a negative share", func() error {
-			_, err := a.CreateOperator(ctx, actor,
-				store.NewOperator{LegalName: "Negative", RevenueShareBPS: -1})
+		{"a rate of zero, set explicitly", func() error {
+			_, err := a.SetOperatorRate(ctx, actor, op.ID, 0, store.Today(), "")
 			return err
 		}, store.ErrInvalid},
+
+		{"a rate for an operator that does not exist", func() error {
+			_, err := a.SetOperatorRate(ctx, actor, uuid.New(), 15000, store.Today(), "")
+			return err
+		}, store.ErrNoOperator},
+
+		{"a rate with no actor", func() error {
+			_, err := a.SetOperatorRate(ctx, audit.Actor{}, op.ID, 15000, store.Today(), "")
+			return err
+		}, store.ErrBadActor},
 
 		{"an operator with no name", func() error {
 			_, err := a.CreateOperator(ctx, actor, store.NewOperator{})
@@ -396,7 +443,7 @@ func TestWhatIsRefused(t *testing.T) {
 
 		{"updating an operator that does not exist", func() error {
 			_, err := a.UpdateOperator(ctx, actor, uuid.New(),
-				store.OperatorPatch{RevenueShareBPS: intPtr(500)})
+				store.OperatorPatch{Status: strPtr("suspended")})
 			return err
 		}, store.ErrNoOperator},
 
@@ -457,7 +504,7 @@ func TestListAuditFindsOneTargetsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := a.UpdateOperator(ctx, staffActor(t), op.ID,
-		store.OperatorPatch{RevenueShareBPS: intPtr(750)}); err != nil {
+		store.OperatorPatch{Status: strPtr("suspended")}); err != nil {
 		t.Fatal(err)
 	}
 
