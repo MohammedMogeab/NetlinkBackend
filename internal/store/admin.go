@@ -54,10 +54,9 @@ var (
 	//
 	// It exists so the HTTP layer can answer VALIDATION_FAILED with the reason
 	// instead of INTERNAL with nothing. Every one of these is a different
-	// sentence — "an Arabic name is required", "revenue share 12000 is not
-	// between 0 and 10000 basis points" — and a sentinel per sentence would be
-	// thirty variables nobody ever matches on. One sentinel and the sentence as
-	// the message says both things.
+	// sentence — "an Arabic name is required", "a rate of 0 is not a price" —
+	// and a sentinel per sentence would be thirty variables nobody ever matches
+	// on. One sentinel and the sentence as the message says both things.
 	//
 	// The alternative, which this replaced, was the HTTP layer looking for
 	// substrings like "is required" in the error text. That works until somebody
@@ -98,14 +97,24 @@ func (a *Admin) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
 
 // ─── Operators ───────────────────────────────────────────────────────────
 
-// Operator is a business that owns routers and is paid for the traffic on them.
+// Operator is a business that owns routers, whose bandwidth we buy per GB.
 type Operator struct {
-	ID              uuid.UUID
-	LegalName       string
-	Status          string
-	RevenueShareBPS int
-	OnboardedAt     *time.Time
-	CreatedAt       time.Time
+	ID        uuid.UUID
+	LegalName string
+	Status    string
+
+	// RateMinorPerGB is what we pay this operator per GB today, or nil if no
+	// rate has ever been agreed.
+	//
+	// A pointer because "no rate" is a real and important state, and it is not
+	// the same as zero: an operator without a rate cannot be invoiced at all,
+	// whereas zero would produce a settled-looking month worth nothing. The
+	// history lives in operator_rates; this is only the current number, for
+	// display.
+	RateMinorPerGB *int64
+
+	OnboardedAt *time.Time
+	CreatedAt   time.Time
 
 	// Sites and Routers are counts, not lists. The one question anybody asks
 	// of a list of operators is whether each has anything running yet.
@@ -117,10 +126,18 @@ type Operator struct {
 type NewOperator struct {
 	LegalName string
 
-	// RevenueShareBPS is basis points: 1500 is 15%. An integer, never a float,
-	// because a share stored as 0.15 is a share that becomes 0.1499999 on some
-	// machine and then a payout that does not reconcile.
-	RevenueShareBPS int
+	// RateMinorPerGB is what we will pay per GB, in minor units per 10^9 bytes.
+	// 15000 is 150.00 YER per GB. Zero means no rate agreed yet, which is
+	// allowed — an operator is often created before the price is settled.
+	//
+	// A whole number, never a float, for the same reason every other amount in
+	// this system is: a price stored as 150.00 becomes 149.99999 on some machine
+	// and then an invoice that does not reconcile.
+	RateMinorPerGB int64
+
+	// RateFrom is the date the rate applies from, in Asia/Aden. Zero means
+	// today. Ignored when RateMinorPerGB is zero.
+	RateFrom time.Time
 }
 
 func (a *Admin) CreateOperator(ctx context.Context, actor audit.Actor,
@@ -132,32 +149,74 @@ func (a *Admin) CreateOperator(ctx context.Context, actor audit.Actor,
 	if in.LegalName == "" {
 		return Operator{}, invalid("a legal name is required")
 	}
-	if in.RevenueShareBPS < 0 || in.RevenueShareBPS > 10000 {
+	if in.RateMinorPerGB < 0 {
 		return Operator{}, invalid(
-			"revenue share %d is not between 0 and 10000 basis points", in.RevenueShareBPS)
+			"a rate of %d is not a price", in.RateMinorPerGB)
 	}
 
 	var op Operator
 	err := a.inTx(ctx, func(tx pgx.Tx) error {
+		// revenue_share_bps is not written. It still exists, unread, so that a
+		// rollback to the previous binary works — see migration 0014. Its
+		// default of 0 is what new rows get.
 		const q = `
-			INSERT INTO operators (id, legal_name, revenue_share_bps, status)
-			VALUES ($1, $2, $3, 'active')
-			RETURNING id, legal_name, status, revenue_share_bps, onboarded_at, created_at`
+			INSERT INTO operators (id, legal_name, status)
+			VALUES ($1, $2, 'active')
+			RETURNING id, legal_name, status, onboarded_at, created_at`
 
-		if err := tx.QueryRow(ctx, q, uuid.New(), in.LegalName, in.RevenueShareBPS).
-			Scan(&op.ID, &op.LegalName, &op.Status, &op.RevenueShareBPS,
+		if err := tx.QueryRow(ctx, q, uuid.New(), in.LegalName).
+			Scan(&op.ID, &op.LegalName, &op.Status,
 				&op.OnboardedAt, &op.CreatedAt); err != nil {
 			return fmt.Errorf("insert operator: %w", err)
+		}
+
+		after := map[string]any{
+			"legalName": op.LegalName,
+			"status":    op.Status,
+		}
+
+		// The rate goes in the same transaction. An operator created with a
+		// price, whose price then failed to save, is an operator somebody
+		// believes has a rate and who cannot be invoiced.
+		if in.RateMinorPerGB > 0 {
+			from := in.RateFrom
+			if from.IsZero() {
+				from = Today()
+			}
+			from = from.In(billingLoc)
+			from = time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, billingLoc)
+
+			const rate = `
+				INSERT INTO operator_rates
+				    (id, operator_id, minor_per_gb, effective_from, created_by)
+				VALUES ($1, $2, $3, $4, $5)`
+
+			if _, err := tx.Exec(ctx, rate, uuid.New(), op.ID,
+				in.RateMinorPerGB, from, actor.ID); err != nil {
+				return fmt.Errorf("insert initial rate: %w", err)
+			}
+
+			// Recorded in this row rather than a second operator.rate_set one.
+			//
+			// Not a style choice: audit.Log cannot safely write two rows in one
+			// transaction. `at` comes from now(), which in PostgreSQL is the
+			// transaction's start time and so identical for both, and the chain
+			// orders by (at, id) with id being a random UUIDv4 — so insertion
+			// order and verification order disagree at random and Verify reports
+			// the chain as broken.
+			//
+			// One row is also the more honest record: the rate was part of
+			// creating this operator, not a separate decision. A later change to
+			// it is its own operator.rate_set row, in its own transaction.
+			after["rateMinorPerGb"] = in.RateMinorPerGB
+			after["rateEffectiveFrom"] = from.Format("2006-01-02")
+			op.RateMinorPerGB = &in.RateMinorPerGB
 		}
 
 		e := actor.Entry(audit.OperatorCreated)
 		e.TargetType = "operator"
 		e.TargetID = &op.ID
-		e.After = map[string]any{
-			"legalName":       op.LegalName,
-			"revenueShareBps": op.RevenueShareBPS,
-			"status":          op.Status,
-		}
+		e.After = after
 		return audit.Log(ctx, tx, e)
 	})
 	return op, err
@@ -168,10 +227,12 @@ func (a *Admin) CreateOperator(ctx context.Context, actor audit.Actor,
 // Pointers rather than values, because zero is a real revenue share — it is
 // what every operator starts on — and a struct of values cannot distinguish
 // "set the share to nothing" from "do not touch the share".
+// The rate is deliberately not here. It is effective-dated and append-only, so
+// "change the rate" is not a patch to the operator — it is a new row, with its
+// own date and its own audit entry. See SetOperatorRate.
 type OperatorPatch struct {
-	LegalName       *string
-	Status          *string
-	RevenueShareBPS *int
+	LegalName *string
+	Status    *string
 }
 
 // operatorStatuses is the set the operators table's CHECK constraint allows.
@@ -191,13 +252,8 @@ func (a *Admin) UpdateOperator(ctx context.Context, actor audit.Actor,
 	if !actor.Valid() {
 		return Operator{}, ErrBadActor
 	}
-	if patch.LegalName == nil && patch.Status == nil && patch.RevenueShareBPS == nil {
+	if patch.LegalName == nil && patch.Status == nil {
 		return Operator{}, ErrNothingToSet
-	}
-	if patch.RevenueShareBPS != nil &&
-		(*patch.RevenueShareBPS < 0 || *patch.RevenueShareBPS > 10000) {
-		return Operator{}, invalid(
-			"revenue share %d is not between 0 and 10000 basis points", *patch.RevenueShareBPS)
 	}
 	if patch.Status != nil && !operatorStatuses[*patch.Status] {
 		return Operator{}, invalid(
@@ -208,16 +264,15 @@ func (a *Admin) UpdateOperator(ctx context.Context, actor audit.Actor,
 	var op Operator
 	err := a.inTx(ctx, func(tx pgx.Tx) error {
 		// Read the old values first, inside the transaction. The audit row has
-		// to say what the share was as well as what it became: "changed to 25%"
-		// is not evidence of anything without the number it replaced.
+		// to say what a field was as well as what it became: "changed to
+		// suspended" is not evidence of anything without the value it replaced.
 		var before Operator
 		const read = `
-			SELECT id, legal_name, status, revenue_share_bps, onboarded_at, created_at
+			SELECT id, legal_name, status, onboarded_at, created_at
 			FROM operators WHERE id = $1 FOR UPDATE`
 
 		if err := tx.QueryRow(ctx, read, id).Scan(&before.ID, &before.LegalName,
-			&before.Status, &before.RevenueShareBPS, &before.OnboardedAt,
-			&before.CreatedAt); err != nil {
+			&before.Status, &before.OnboardedAt, &before.CreatedAt); err != nil {
 
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("%w: %s", ErrNoOperator, id)
@@ -229,15 +284,18 @@ func (a *Admin) UpdateOperator(ctx context.Context, actor audit.Actor,
 		// of fields instead of assembling SQL from strings.
 		const q = `
 			UPDATE operators
-			SET legal_name        = COALESCE($2, legal_name),
-			    status            = COALESCE($3, status),
-			    revenue_share_bps = COALESCE($4, revenue_share_bps)
+			SET legal_name = COALESCE($2, legal_name),
+			    status     = COALESCE($3, status)
 			WHERE id = $1
-			RETURNING id, legal_name, status, revenue_share_bps, onboarded_at, created_at`
+			RETURNING id, legal_name, status, onboarded_at, created_at,
+			          (SELECT r.minor_per_gb FROM operator_rates r
+			            WHERE r.operator_id = operators.id
+			              AND r.effective_from <= $4
+			            ORDER BY r.effective_from DESC LIMIT 1)`
 
-		if err := tx.QueryRow(ctx, q, id, patch.LegalName, patch.Status,
-			patch.RevenueShareBPS).Scan(&op.ID, &op.LegalName, &op.Status,
-			&op.RevenueShareBPS, &op.OnboardedAt, &op.CreatedAt); err != nil {
+		if err := tx.QueryRow(ctx, q, id, patch.LegalName, patch.Status, Today()).
+			Scan(&op.ID, &op.LegalName, &op.Status, &op.OnboardedAt,
+				&op.CreatedAt, &op.RateMinorPerGB); err != nil {
 			return fmt.Errorf("update operator: %w", err)
 		}
 
@@ -245,14 +303,12 @@ func (a *Admin) UpdateOperator(ctx context.Context, actor audit.Actor,
 		e.TargetType = "operator"
 		e.TargetID = &op.ID
 		e.Before = map[string]any{
-			"legalName":       before.LegalName,
-			"status":          before.Status,
-			"revenueShareBps": before.RevenueShareBPS,
+			"legalName": before.LegalName,
+			"status":    before.Status,
 		}
 		e.After = map[string]any{
-			"legalName":       op.LegalName,
-			"status":          op.Status,
-			"revenueShareBps": op.RevenueShareBPS,
+			"legalName": op.LegalName,
+			"status":    op.Status,
 		}
 		return audit.Log(ctx, tx, e)
 	})
@@ -263,15 +319,18 @@ func (a *Admin) ListOperators(ctx context.Context) ([]Operator, error) {
 	// The counts come from the same query. Two round trips per operator is what
 	// turns a list of forty into a page that takes a second to open.
 	const q = `
-		SELECT o.id, o.legal_name, o.status, o.revenue_share_bps,
+		SELECT o.id, o.legal_name, o.status,
 		       o.onboarded_at, o.created_at,
+		       (SELECT r.minor_per_gb FROM operator_rates r
+		         WHERE r.operator_id = o.id AND r.effective_from <= $1
+		         ORDER BY r.effective_from DESC LIMIT 1),
 		       (SELECT count(*) FROM sites   s WHERE s.operator_id = o.id),
 		       (SELECT count(*) FROM routers r WHERE r.operator_id = o.id
 		                                         AND r.status <> 'removed')
 		FROM operators o
 		ORDER BY o.legal_name`
 
-	rows, err := a.p.db.Query(ctx, q)
+	rows, err := a.p.db.Query(ctx, q, Today())
 	if err != nil {
 		return nil, err
 	}
@@ -280,8 +339,9 @@ func (a *Admin) ListOperators(ctx context.Context) ([]Operator, error) {
 	out := []Operator{}
 	for rows.Next() {
 		var o Operator
-		if err := rows.Scan(&o.ID, &o.LegalName, &o.Status, &o.RevenueShareBPS,
-			&o.OnboardedAt, &o.CreatedAt, &o.Sites, &o.Routers); err != nil {
+		if err := rows.Scan(&o.ID, &o.LegalName, &o.Status,
+			&o.OnboardedAt, &o.CreatedAt, &o.RateMinorPerGB,
+			&o.Sites, &o.Routers); err != nil {
 			return nil, err
 		}
 		out = append(out, o)
@@ -291,16 +351,19 @@ func (a *Admin) ListOperators(ctx context.Context) ([]Operator, error) {
 
 func (a *Admin) GetOperator(ctx context.Context, id uuid.UUID) (Operator, error) {
 	const q = `
-		SELECT o.id, o.legal_name, o.status, o.revenue_share_bps,
+		SELECT o.id, o.legal_name, o.status,
 		       o.onboarded_at, o.created_at,
+		       (SELECT r.minor_per_gb FROM operator_rates r
+		         WHERE r.operator_id = o.id AND r.effective_from <= $2
+		         ORDER BY r.effective_from DESC LIMIT 1),
 		       (SELECT count(*) FROM sites   s WHERE s.operator_id = o.id),
 		       (SELECT count(*) FROM routers r WHERE r.operator_id = o.id
 		                                         AND r.status <> 'removed')
 		FROM operators o WHERE o.id = $1`
 
 	var o Operator
-	err := a.p.db.QueryRow(ctx, q, id).Scan(&o.ID, &o.LegalName, &o.Status,
-		&o.RevenueShareBPS, &o.OnboardedAt, &o.CreatedAt, &o.Sites, &o.Routers)
+	err := a.p.db.QueryRow(ctx, q, id, Today()).Scan(&o.ID, &o.LegalName, &o.Status,
+		&o.OnboardedAt, &o.CreatedAt, &o.RateMinorPerGB, &o.Sites, &o.Routers)
 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Operator{}, fmt.Errorf("%w: %s", ErrNoOperator, id)

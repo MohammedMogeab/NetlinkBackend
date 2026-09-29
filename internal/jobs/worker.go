@@ -50,6 +50,12 @@ const (
 	KindBalanceReconcile = "balance.reconcile"
 	KindAuditVerify      = "audit.verify"
 	KindIPAMQuarantine   = "ipam.quarantine"
+	KindClaimReconcile   = "statement.reconcile"
+
+	// Two halves of ending a session: decide, then deliver. Separate because
+	// a switched-off router must not stop the rest of the sweep.
+	KindSessionSweep      = "session.sweep"
+	KindSessionDisconnect = "session.disconnect"
 )
 
 // Config is how the worker behaves. The zero value is not useful; New fills in

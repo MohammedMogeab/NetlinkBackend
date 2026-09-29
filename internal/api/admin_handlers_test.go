@@ -58,7 +58,7 @@ func adminMuxWith(t *testing.T, v Verifier, enrol AdminEnroller) http.Handler {
 	t.Helper()
 
 	log := slog.New(slog.NewTextHandler(nopWriter{}, nil))
-	srv := NewServer(log, DefaultMetaConfig(), metrics.NewRegistry())
+	srv := NewServer(log, DefaultMetaConfig(), metrics.NewRegistry(), healthyDB{})
 
 	NewAdminHandler(nil, enrol, log).
 		Register(srv.Mux(), v, nil, srv.Metrics())
@@ -97,6 +97,29 @@ var adminRoutes = []struct {
 	{"GET", "/v1/admin/operators", "staff"},
 	{"GET", "/v1/admin/operators/" + uuid.Nil.String(), "staff"},
 	{"PATCH", "/v1/admin/operators/" + uuid.Nil.String(), "admin"},
+
+	// admin to set: this number decides every invoice we ever pay an operator,
+	// which is the same reason revenue share was admin-only before it.
+	// staff to read: the operator list and detail screens they already use
+	// show the current rate.
+	{"POST", "/v1/admin/operators/" + uuid.Nil.String() + "/rates", "admin"},
+	{"GET", "/v1/admin/operators/" + uuid.Nil.String() + "/rates", "staff"},
+
+	// Statements.
+	//
+	// admin to issue, because it freezes a number the company will pay and there
+	// is no undo — the same line every other money write sits on. admin to mark
+	// paid or disputed, because that is a claim about whether money moved.
+	//
+	// staff to preview and to read: checking a month before it is invoiced is
+	// ordinary work, and looking up an issued one is how somebody answers an
+	// operator asking about their bill.
+	{"GET", "/v1/admin/operators/" + uuid.Nil.String() + "/statements/preview", "staff"},
+	{"POST", "/v1/admin/operators/" + uuid.Nil.String() + "/statements", "admin"},
+	{"GET", "/v1/admin/statements", "staff"},
+	{"GET", "/v1/admin/statements/" + uuid.Nil.String(), "staff"},
+	{"PATCH", "/v1/admin/statements/" + uuid.Nil.String(), "admin"},
+	{"PUT", "/v1/admin/statements/" + uuid.Nil.String() + "/claim", "admin"},
 
 	{"POST", "/v1/admin/sites", "staff"},
 	{"GET", "/v1/admin/sites", "staff"},

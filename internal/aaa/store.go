@@ -97,8 +97,31 @@ type Store interface {
 	AcquireLease(ctx context.Context, cardID, routerID, operatorID uuid.UUID,
 		a Allowance, now time.Time) (LeaseResult, error)
 
+	// RenewLease extends the lease a live session is holding.
+	//
+	// This is called on every accounting update, and it is what makes "one
+	// code, one session" true for longer than LeaseTTL. Without it the lease
+	// expires mid-session, AcquireLease treats an expired lease as free, and
+	// the same code works on a second router while the first customer is
+	// still connected.
+	//
+	// The token is checked, not just the card id. A renewal from a session
+	// whose lease has since been granted to somebody else must fail — and
+	// that failure is how this service learns the session should be dropped.
+	//
+	// ok=false means the lease is gone or held by another router. It is not
+	// an error: it is the answer.
+	RenewLease(ctx context.Context, cardID uuid.UUID, token int64,
+		a Allowance, now time.Time) (ok bool, err error)
+
 	// ReleaseLease gives the card back when a session ends.
 	ReleaseLease(ctx context.Context, cardID uuid.UUID, token int64) error
+
+	// BalanceByCard reads what is left on a card.
+	//
+	// Needed on the accounting path for a session that reported no new usage,
+	// where there is no ApplyUsage call to return it.
+	BalanceByCard(ctx context.Context, cardID uuid.UUID) (domain.Balance, error)
 
 	// ActivateCard is the first successful login of an unused card.
 	// Validity starts here, not at purchase.
@@ -113,18 +136,68 @@ type Store interface {
 	// (routerID, acctSessionID), because routers repeat packets.
 	OpenSession(ctx context.Context, s SessionOpen) (uuid.UUID, error)
 
-	// SessionCounters returns the last counters we saw, so a delta can be
-	// worked out. Returns ok=false for a session we have not seen.
-	SessionCounters(ctx context.Context, routerID uuid.UUID,
-		acctSessionID string) (c domain.SessionCounters, id uuid.UUID, ok bool, err error)
+	// LiveSession returns what the accounting path needs about a session it is
+	// already tracking. Returns ok=false for a session we have not seen.
+	LiveSession(ctx context.Context, routerID uuid.UUID,
+		acctSessionID string) (s Session, ok bool, err error)
 
 	// ApplyUsage removes the delta from the balance and records the usage,
 	// in one transaction.
-	ApplyUsage(ctx context.Context, u Usage) error
+	//
+	// It returns the balance as it stands afterwards. The row is already
+	// locked by the update inside the transaction, so returning it costs
+	// nothing and saves a second query on the hot path — and the caller needs
+	// it to decide whether the card is now exhausted.
+	ApplyUsage(ctx context.Context, u Usage) (domain.Balance, error)
 
-	// CloseSession records an Accounting-Stop.
+	// CloseSession records an Accounting-Stop and releases the lease, using
+	// the token the session recorded, so a late Stop cannot free a lease that
+	// now belongs to another router.
 	CloseSession(ctx context.Context, sessionID uuid.UUID, cause string,
 		at time.Time) error
+
+	// RecordUnattributed records usage that cannot be charged to any card.
+	//
+	// Accounting arrived for a code that does not resolve, so there is nobody
+	// to bill — but the bytes were served and the operator will invoice us for
+	// them either way. Dropping this is money out with nothing written down.
+	//
+	// Must be idempotent on (router, acct session): routers repeat packets, and
+	// the counters are absolute so the newest is the total.
+	RecordUnattributed(ctx context.Context, u UnattributedUsage) error
+
+	// RequestDisconnect records that a live session should be ended.
+	//
+	// It records the decision rather than acting on it. Delivery is a UDP round
+	// trip to a router across a tunnel, and nothing on this path should wait for
+	// that: a router that is switched off would hold up the accounting packet
+	// queued behind it, charging nothing while it waited.
+	//
+	// internal/jobs drains these every minute through internal/coa.
+	RequestDisconnect(ctx context.Context, sessionID uuid.UUID, reason string,
+		at time.Time) error
+}
+
+// Session is a session we are already tracking, read in one query.
+//
+// Everything the accounting path needs comes from here, because every field is
+// on the same row: the counters to work out a delta, the card to charge, and
+// the lease grant this session belongs to.
+type Session struct {
+	ID     uuid.UUID
+	CardID uuid.UUID
+
+	// Counters are the last absolute values we recorded.
+	Counters domain.SessionCounters
+
+	// FencingToken is the card_leases grant this session was opened under.
+	//
+	// Zero means unknown — the session was opened without a lease visible,
+	// which happens when the Start packet was lost and the session had to be
+	// created from an interim update. A zero token must never be used to
+	// renew or release a lease: doing that on the card id alone is exactly
+	// the bug the token exists to prevent.
+	FencingToken int64
 }
 
 // SessionOpen is an Accounting-Start.
@@ -135,17 +208,45 @@ type SessionOpen struct {
 	AcctSessionID string
 	FramedIP      string
 	NASPortID     string
-	At            time.Time
+
+	// At is when we learned about this session, and becomes last_seen_at.
+	At time.Time
+
+	// StartedAt is when the session really began. Zero means At.
+	//
+	// They differ for a session recovered from an interim update, where the
+	// Start packet was lost: the customer has already been connected for
+	// Acct-Session-Time seconds. Recording started_at as "now" there would
+	// produce a row whose duration is longer than the time between its start
+	// and its end, which is impossible and makes every report built on it
+	// wrong.
+	StartedAt time.Time
+}
+
+// UnattributedUsage is accounting that belongs to no card we can find.
+type UnattributedUsage struct {
+	RouterID      uuid.UUID
+	OperatorID    uuid.UUID
+	AcctSessionID string
+
+	// CodeLookup is the keyed hash of the login as the router sent it, never
+	// the code. It joins to cards.code_lookup if the card turns up later.
+	CodeLookup []byte
+
+	Counters domain.SessionCounters
+	At       time.Time
 }
 
 // Disconnector ends a live session on a router.
 //
-// This is RADIUS CoA/Disconnect-Message on UDP 3799. Today nothing in the
-// system can do this, which means:
+// This is RADIUS Disconnect-Message on UDP 3799, and internal/coa implements it.
+// The three things it used to leave unenforced — rotate-code dropping the session
+// it promises to drop, a card an admin disabled, and time or validity running out
+// mid-session — are handled by the session.sweep and session.disconnect jobs.
 //
-//   - rotate-code cannot drop the session it promises to drop
-//   - a card disabled by an admin keeps browsing until it reconnects
-//   - time and validity running out mid-session are not enforced
+// Kept as an interface and deliberately not called from this package. Requesting
+// a disconnect is a row (see RequestDisconnect above); sending one is a job. An
+// accounting packet must never wait on a router that may be switched off.
 type Disconnector interface {
 	Disconnect(ctx context.Context, routerID uuid.UUID, acctSessionID string) error
 }

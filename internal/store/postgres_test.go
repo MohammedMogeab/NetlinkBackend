@@ -103,12 +103,26 @@ func contains(s, sub string) bool {
 	})()
 }
 
+// truncate resets the database between tests.
+//
+// jobs and audit_log are in the list because leaving them out made the suite
+// pass once and fail the second time on the same database:
+//
+//   - the jobs tests claim from a shared queue, and once a few hundred rows
+//     have piled up the job they just enqueued is not in the first fifty
+//     claimed, so they fail looking for it
+//   - audit_log is a hash chain, and the chain verification walks whatever is
+//     there, so rows from earlier runs decide whether a later run passes
+//
+// Both showed up as "tests broken" in a mutation run that had changed nothing,
+// which is the kind of false signal that makes a test suite worth less than no
+// test suite.
 func truncate(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	const q = `
 		TRUNCATE usage_events, card_leases, sessions, card_balances,
 		         card_entitlements, cards, packages, routers, sites,
-		         operators, users
+		         operators, users, jobs, audit_log, unattributed_usage
 		CASCADE`
 	if _, err := pool.Exec(context.Background(), q); err != nil {
 		t.Fatalf("truncate: %v", err)
@@ -146,8 +160,8 @@ func seed(t *testing.T) *fixture {
 		lookup:   []byte("lookup-value-16b"),
 	}
 
-	exec(t, pool, `INSERT INTO operators (id, legal_name, revenue_share_bps, status)
-	               VALUES ($1, 'Test Operator', 1500, 'active')`, f.operator)
+	exec(t, pool, `INSERT INTO operators (id, legal_name, status)
+	               VALUES ($1, 'Test Operator', 'active')`, f.operator)
 
 	exec(t, pool, `INSERT INTO sites (id, operator_id, name, city)
 	               VALUES ($1, $2, 'Test Site', 'Taiz')`, f.site, f.operator)
@@ -584,11 +598,22 @@ func TestApplyUsageMovesTheBalance(t *testing.T) {
 	}
 	delta := domain.Delta{InputBytes: raw.InputBytes(), Seconds: 600}
 
-	if err := f.pg.ApplyUsage(ctx, aaa.Usage{
+	after, err := f.pg.ApplyUsage(ctx, aaa.Usage{
 		SessionID: sid, RouterID: f.routerA, OperatorID: f.operator,
 		Delta: delta, Raw: raw, At: now,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
+	}
+
+	// The returned balance is what the accounting path judges the card on, so
+	// it has to be the state after this update, not before it.
+	if want := int64(5) << 30; after.DataUsed != want {
+		t.Errorf("returned balance says data_used = %d, want %d",
+			after.DataUsed, want)
+	}
+	if after.DataEntitled == nil || *after.DataEntitled != int64(5)<<30 {
+		t.Errorf("returned balance lost the entitlement: %v", after.DataEntitled)
 	}
 
 	var used, timeUsed int64

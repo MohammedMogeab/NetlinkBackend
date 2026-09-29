@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/billing"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/provision"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
@@ -38,9 +40,10 @@ import (
 //	staff   sites, routers, and reading everything
 //	admin   operators, packages, logins, and the audit log
 //
-// The line is not seniority, it is money. Setting an operator's revenue share
-// decides who gets paid how much; creating a login decides who can do any of
-// this at all. Enrolling a router is field work and happens every week.
+// The line is not seniority, it is money. Setting an operator's cost per GB
+// decides how much we pay them every month, and issuing a statement decides
+// what we actually owe; creating a login decides who can do any of this at
+// all. Enrolling a router is field work and happens every week.
 //
 // Reading the audit log is admin because it carries every action anybody took,
 // which is the record staff would have a reason to want edited.
@@ -109,6 +112,37 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 		staff(http.HandlerFunc(h.getOperator)))
 	mux.Handle("PATCH /v1/admin/operators/{id}",
 		admin(write(http.HandlerFunc(h.updateOperator))))
+
+	// What we pay per GB. Admin to set, because it decides every invoice we
+	// ever pay — the same line revenue share was on. Staff may read it, since
+	// the list and detail screens they already use show it.
+	mux.Handle("POST /v1/admin/operators/{id}/rates",
+		admin(write(http.HandlerFunc(h.setOperatorRate))))
+	mux.Handle("GET /v1/admin/operators/{id}/rates",
+		staff(http.HandlerFunc(h.listOperatorRates)))
+
+	// ─── Statements — what we owe ────────────────────────────────────────
+	//
+	// Issuing is admin: it freezes a number the company will pay, and it cannot
+	// be undone. Previewing and reading are staff, because checking a month
+	// before it is issued is ordinary work and seeing an issued one is how
+	// support answers an operator's question.
+	mux.Handle("GET /v1/admin/operators/{id}/statements/preview",
+		staff(http.HandlerFunc(h.previewStatement)))
+	mux.Handle("POST /v1/admin/operators/{id}/statements",
+		admin(write(http.HandlerFunc(h.issueStatement))))
+	mux.Handle("GET /v1/admin/statements",
+		staff(http.HandlerFunc(h.listStatements)))
+	mux.Handle("GET /v1/admin/statements/{id}",
+		staff(http.HandlerFunc(h.getStatement)))
+	mux.Handle("PATCH /v1/admin/statements/{id}",
+		admin(write(http.HandlerFunc(h.patchStatement))))
+
+	// Recording what the operator invoiced. admin, because the number it is
+	// compared against decides what we pay, and because a claim entered wrong
+	// makes a real disagreement look like agreement.
+	mux.Handle("PUT /v1/admin/statements/{id}/claim",
+		admin(write(http.HandlerFunc(h.recordClaim))))
 
 	// ─── Sites ───────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/admin/sites",
@@ -199,32 +233,44 @@ func reasonOf(r *http.Request) string {
 type operatorRequest struct {
 	LegalName string `json:"legalName"`
 
-	// RevenueShareBps is basis points: 1500 is 15%. A pointer on the patch so
-	// "set it to zero" and "leave it alone" are different requests.
-	RevenueShareBps *int    `json:"revenueShareBps"`
-	Status          *string `json:"status"`
+	// RateMinorPerGb is what we pay this operator per GB, in minor units per
+	// 10^9 bytes. 15000 is 150.00 YER per GB. Only honoured on create, as the
+	// starting rate; afterwards a rate is a dated row of its own, so changing
+	// one goes through POST /operators/{id}/rates rather than a PATCH.
+	//
+	// It replaced revenueShareBps, which could not express this business at all:
+	// we buy bandwidth per GB rather than share revenue, and a percentage cannot
+	// hold "150 YER per GB".
+	RateMinorPerGb *int64  `json:"rateMinorPerGb"`
+	RateFrom       string  `json:"rateFrom"`
+	Status         *string `json:"status"`
 }
 
 type operatorResponse struct {
-	ID              string `json:"id"`
-	LegalName       string `json:"legalName"`
-	Status          string `json:"status"`
-	RevenueShareBps int    `json:"revenueShareBps"`
-	Sites           int    `json:"sites"`
-	Routers         int    `json:"routers"`
-	OnboardedAt     string `json:"onboardedAt,omitempty"`
-	CreatedAt       string `json:"createdAt"`
+	ID        string `json:"id"`
+	LegalName string `json:"legalName"`
+	Status    string `json:"status"`
+
+	// RateMinorPerGb is the rate in force today, omitted when none has been
+	// agreed. Omitted rather than zero on purpose: an operator with no rate
+	// cannot be invoiced, and a zero would render as a real price of nothing.
+	RateMinorPerGb *int64 `json:"rateMinorPerGb,omitempty"`
+
+	Sites       int    `json:"sites"`
+	Routers     int    `json:"routers"`
+	OnboardedAt string `json:"onboardedAt,omitempty"`
+	CreatedAt   string `json:"createdAt"`
 }
 
 func toOperator(o store.Operator) operatorResponse {
 	out := operatorResponse{
-		ID:              o.ID.String(),
-		LegalName:       o.LegalName,
-		Status:          o.Status,
-		RevenueShareBps: o.RevenueShareBPS,
-		Sites:           o.Sites,
-		Routers:         o.Routers,
-		CreatedAt:       rfc3339(o.CreatedAt),
+		ID:             o.ID.String(),
+		LegalName:      o.LegalName,
+		Status:         o.Status,
+		RateMinorPerGb: o.RateMinorPerGB,
+		Sites:          o.Sites,
+		Routers:        o.Routers,
+		CreatedAt:      rfc3339(o.CreatedAt),
 	}
 	if o.OnboardedAt != nil {
 		out.OnboardedAt = rfc3339(*o.OnboardedAt)
@@ -239,8 +285,16 @@ func (h *AdminHandler) createOperator(w http.ResponseWriter, r *http.Request) {
 	}
 
 	in := store.NewOperator{LegalName: req.LegalName}
-	if req.RevenueShareBps != nil {
-		in.RevenueShareBPS = *req.RevenueShareBps
+	if req.RateMinorPerGb != nil {
+		in.RateMinorPerGB = *req.RateMinorPerGb
+	}
+	if req.RateFrom != "" {
+		from, err := parseBillingDate(req.RateFrom)
+		if err != nil {
+			Fail(w, r, ValidationFailed, err.Error())
+			return
+		}
+		in.RateFrom = from
 	}
 
 	op, err := h.store.CreateOperator(r.Context(), actorOf(r), in)
@@ -262,7 +316,17 @@ func (h *AdminHandler) updateOperator(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	patch := store.OperatorPatch{Status: req.Status, RevenueShareBPS: req.RevenueShareBps}
+	// A rate is not patchable. Silently ignoring one sent here would look like
+	// it worked and change nothing, which on a number that decides every invoice
+	// is the worst of the three options.
+	if req.RateMinorPerGb != nil {
+		Fail(w, r, ValidationFailed,
+			"a rate applies from a date, so it cannot be changed here; "+
+				"POST /v1/admin/operators/{id}/rates instead")
+		return
+	}
+
+	patch := store.OperatorPatch{Status: req.Status}
 	if req.LegalName != "" {
 		patch.LegalName = &req.LegalName
 	}
@@ -273,6 +337,412 @@ func (h *AdminHandler) updateOperator(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	OK(w, toOperator(op))
+}
+
+// ─── What we pay per GB ──────────────────────────────────────────────────
+
+type rateRequest struct {
+	// MinorPerGb is minor units per 10^9 bytes. 15000 is 150.00 YER per GB.
+	MinorPerGb int64 `json:"minorPerGb"`
+
+	// EffectiveFrom is a date, YYYY-MM-DD, in Asia/Aden. Empty means today.
+	//
+	// A date and not a timestamp because a price changes on a day boundary, not
+	// at a moment, and because billing months are Asia/Aden months — a boundary
+	// taken in UTC puts three hours of usage in the wrong month.
+	EffectiveFrom string `json:"effectiveFrom"`
+
+	Note string `json:"note"`
+}
+
+type rateResponse struct {
+	ID            string `json:"id"`
+	OperatorID    string `json:"operatorId"`
+	MinorPerGb    int64  `json:"minorPerGb"`
+	Currency      string `json:"currency"`
+	EffectiveFrom string `json:"effectiveFrom"`
+	Note          string `json:"note,omitempty"`
+	CreatedAt     string `json:"createdAt"`
+}
+
+func toRate(r store.Rate) rateResponse {
+	return rateResponse{
+		ID:            r.ID.String(),
+		OperatorID:    r.OperatorID.String(),
+		MinorPerGb:    r.MinorPerGB,
+		Currency:      r.Currency,
+		EffectiveFrom: r.EffectiveFrom.Format("2006-01-02"),
+		Note:          r.Note,
+		CreatedAt:     rfc3339(r.CreatedAt),
+	}
+}
+
+// parseBillingDate reads a YYYY-MM-DD date as a civil date in Asia/Aden.
+//
+// Parsed in the billing location, not UTC. "2026-10-01" parsed as UTC is
+// 03:00 on the 1st in Aden, which puts a rate change three hours late and, on
+// the first of a month, in the wrong billing period entirely.
+func parseBillingDate(s string) (time.Time, error) {
+	loc, err := billing.Location()
+	if err != nil {
+		return time.Time{}, err
+	}
+	d, err := time.ParseInLocation("2006-01-02", s, loc)
+	if err != nil {
+		return time.Time{}, fmt.Errorf(
+			"%q is not a date; use YYYY-MM-DD", s)
+	}
+	return d, nil
+}
+
+func (h *AdminHandler) setOperatorRate(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r, "operator")
+	if !ok {
+		return
+	}
+
+	var req rateRequest
+	if !jsonBody(w, r, &req) {
+		return
+	}
+
+	from := store.Today()
+	if req.EffectiveFrom != "" {
+		parsed, err := parseBillingDate(req.EffectiveFrom)
+		if err != nil {
+			Fail(w, r, ValidationFailed, err.Error())
+			return
+		}
+		from = parsed
+	}
+
+	rate, err := h.store.SetOperatorRate(r.Context(), actorOf(r), id,
+		req.MinorPerGb, from, req.Note)
+	if err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+	Created(w, toRate(rate))
+}
+
+func (h *AdminHandler) listOperatorRates(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r, "operator")
+	if !ok {
+		return
+	}
+
+	list, err := h.store.OperatorRates(r.Context(), id)
+	if err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+
+	out := make([]rateResponse, 0, len(list))
+	for _, rt := range list {
+		out = append(out, toRate(rt))
+	}
+	OK(w, map[string]any{"rates": out})
+}
+
+// ─── Statements ──────────────────────────────────────────────────────────
+
+type statementResponse struct {
+	ID           string `json:"id,omitempty"`
+	OperatorID   string `json:"operatorId"`
+	OperatorName string `json:"operatorName"`
+
+	// Period is the billing month as YYYY-MM. PeriodStart and PeriodEnd are the
+	// half-open day range it covers, in Asia/Aden, so a reader never has to
+	// guess whether the last day is included.
+	Period      string `json:"period"`
+	PeriodStart string `json:"periodStart"`
+	PeriodEnd   string `json:"periodEnd"`
+
+	TotalBytes  int64  `json:"totalBytes"`
+	AmountMinor int64  `json:"amountMinor"`
+	Currency    string `json:"currency"`
+
+	// UnattributedBytes is traffic we could not charge to any card. Not part of
+	// the amount; we owe it either way.
+	UnattributedBytes int64 `json:"unattributedBytes"`
+
+	// Issued is false for a preview, which is computed live and stored nowhere.
+	// Without it a preview and an invoice look identical in a response body.
+	Issued bool `json:"issued"`
+
+	// ─── What the operator says ──────────────────────────────────────────
+	//
+	// Absent means they have not invoiced yet, which is not the same as claiming
+	// zero: one is waiting, the other is a disagreement. The drift fields are
+	// absent for the same reason — there is nothing to compare against.
+	ClaimedBytes       *int64   `json:"claimedBytes,omitempty"`
+	ClaimedAmountMinor *int64   `json:"claimedAmountMinor,omitempty"`
+	ClaimRecordedAt    string   `json:"claimRecordedAt,omitempty"`
+	ClaimNote          string   `json:"claimNote,omitempty"`
+	DriftBytes         *int64   `json:"driftBytes,omitempty"`
+	DriftPercent       *float64 `json:"driftPercent,omitempty"`
+	DriftAmountMinor   *int64   `json:"driftAmountMinor,omitempty"`
+
+	Status   string `json:"status,omitempty"`
+	IssuedAt string `json:"issuedAt,omitempty"`
+	PaidAt   string `json:"paidAt,omitempty"`
+	Note     string `json:"note,omitempty"`
+
+	Lines []statementLineResponse `json:"lines,omitempty"`
+}
+
+type statementLineResponse struct {
+	Day         string `json:"day"`
+	RouterID    string `json:"routerId"`
+	RouterName  string `json:"routerName"`
+	InBytes     int64  `json:"inBytes"`
+	OutBytes    int64  `json:"outBytes"`
+	MinorPerGb  int64  `json:"minorPerGb"`
+	AmountMinor int64  `json:"amountMinor"`
+}
+
+func toStatement(s store.Statement) statementResponse {
+	out := statementResponse{
+		OperatorID:        s.OperatorID.String(),
+		OperatorName:      s.OperatorName,
+		Period:            s.PeriodStart.Format("2006-01"),
+		PeriodStart:       s.PeriodStart.Format("2006-01-02"),
+		PeriodEnd:         s.PeriodEnd.Format("2006-01-02"),
+		TotalBytes:        s.TotalBytes,
+		AmountMinor:       s.AmountMinor,
+		Currency:          s.Currency,
+		UnattributedBytes: s.UnattributedBytes,
+		Status:            s.Status,
+		Note:              s.Note,
+	}
+	if s.ID != uuid.Nil {
+		out.ID = s.ID.String()
+		out.Issued = true
+		out.IssuedAt = rfc3339(s.IssuedAt)
+	}
+	if s.PaidAt != nil {
+		out.PaidAt = rfc3339(*s.PaidAt)
+	}
+
+	// Computed here rather than left to every caller. Three clients subtracting
+	// the same two numbers is three chances to get the sign the wrong way round,
+	// and the sign is the whole meaning: positive is the operator claiming more
+	// than we recorded.
+	if s.ClaimedBytes != nil {
+		out.ClaimedBytes = s.ClaimedBytes
+		out.ClaimedAmountMinor = s.ClaimedAmountMinor
+		out.ClaimNote = s.ClaimNote
+		if s.ClaimRecordedAt != nil {
+			out.ClaimRecordedAt = rfc3339(*s.ClaimRecordedAt)
+		}
+		if drift, ok := s.ByteDrift(); ok {
+			out.DriftBytes = &drift
+		}
+		if pct, ok := s.DriftPercent(); ok {
+			out.DriftPercent = &pct
+		}
+		if amount, ok := s.AmountDrift(); ok {
+			out.DriftAmountMinor = &amount
+		}
+	}
+	for _, l := range s.Lines {
+		out.Lines = append(out.Lines, statementLineResponse{
+			Day:         l.Day.Format("2006-01-02"),
+			RouterID:    l.RouterID.String(),
+			RouterName:  l.RouterName,
+			InBytes:     l.InBytes,
+			OutBytes:    l.OutBytes,
+			MinorPerGb:  l.MinorPerGB,
+			AmountMinor: l.AmountMinor,
+		})
+	}
+	return out
+}
+
+// periodOf reads ?period=YYYY-MM, defaulting to the month just finished.
+//
+// The default is deliberate: last month is the one worth a statement, because it
+// is over and late packets have landed.
+func periodOf(r *http.Request) (store.StatementPeriod, error) {
+	raw := r.URL.Query().Get("period")
+	if raw == "" {
+		return store.LastMonth(), nil
+	}
+
+	loc, err := billing.Location()
+	if err != nil {
+		return store.StatementPeriod{}, err
+	}
+	// Parsed in Aden, not UTC. "2026-10" as UTC is 03:00 on the 1st locally,
+	// which is inside the month either way — but the same mistake on a day
+	// boundary elsewhere is how three hours end up in the wrong month.
+	t, err := time.ParseInLocation("2006-01", raw, loc)
+	if err != nil {
+		return store.StatementPeriod{}, fmt.Errorf(
+			"%q is not a month; use YYYY-MM", raw)
+	}
+	return store.MonthOf(t), nil
+}
+
+func (h *AdminHandler) previewStatement(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r, "operator")
+	if !ok {
+		return
+	}
+	p, err := periodOf(r)
+	if err != nil {
+		Fail(w, r, ValidationFailed, err.Error())
+		return
+	}
+
+	got, err := h.store.Preview(r.Context(), id, p)
+	if err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+	OK(w, toStatement(got))
+}
+
+type issueStatementRequest struct {
+	// Period is YYYY-MM. Empty means the month just finished.
+	Period string `json:"period"`
+	Note   string `json:"note"`
+}
+
+func (h *AdminHandler) issueStatement(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r, "operator")
+	if !ok {
+		return
+	}
+
+	var req issueStatementRequest
+	if !jsonBody(w, r, &req) {
+		return
+	}
+
+	// The body's period wins if given, so issuing is explicit about which month
+	// is being frozen rather than depending on the day somebody clicked.
+	p := store.LastMonth()
+	if req.Period != "" {
+		loc, err := billing.Location()
+		if err != nil {
+			FailInternal(w, r, h.log, err)
+			return
+		}
+		t, err := time.ParseInLocation("2006-01", req.Period, loc)
+		if err != nil {
+			Fail(w, r, ValidationFailed,
+				fmt.Sprintf("%q is not a month; use YYYY-MM", req.Period))
+			return
+		}
+		p = store.MonthOf(t)
+	}
+
+	got, err := h.store.Issue(r.Context(), actorOf(r), id, p, req.Note)
+	if err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+	Created(w, toStatement(got))
+}
+
+func (h *AdminHandler) listStatements(w http.ResponseWriter, r *http.Request) {
+	var operator *uuid.UUID
+	if raw := r.URL.Query().Get("operatorId"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			Fail(w, r, ValidationFailed, "operatorId is not an id")
+			return
+		}
+		operator = &id
+	}
+
+	list, err := h.store.ListStatements(r.Context(), operator)
+	if err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+
+	out := make([]statementResponse, 0, len(list))
+	for _, s := range list {
+		out = append(out, toStatement(s))
+	}
+	OK(w, map[string]any{"statements": out})
+}
+
+func (h *AdminHandler) getStatement(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r, "statement")
+	if !ok {
+		return
+	}
+
+	got, err := h.store.StatementByID(r.Context(), id)
+	if err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+	OK(w, toStatement(got))
+}
+
+type statementPatchRequest struct {
+	// Status is issued, disputed or paid. The amount is never patchable: a
+	// disagreement is recorded beside an invoice, not by editing it.
+	Status string `json:"status"`
+}
+
+func (h *AdminHandler) patchStatement(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r, "statement")
+	if !ok {
+		return
+	}
+
+	var req statementPatchRequest
+	if !jsonBody(w, r, &req) {
+		return
+	}
+	if req.Status == "" {
+		Fail(w, r, ValidationFailed, "status is required")
+		return
+	}
+
+	got, err := h.store.SetStatementStatus(r.Context(), actorOf(r), id, req.Status)
+	if err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+	OK(w, toStatement(got))
+}
+
+type claimRequest struct {
+	// ClaimedBytes and ClaimedAmountMinor are what the operator's invoice says.
+	//
+	// Both required, and recorded as sent rather than recomputed: if they have
+	// applied the agreed rate differently to their own byte count, that is the
+	// thing worth seeing, and recomputing the amount from their bytes would hide
+	// it.
+	ClaimedBytes       int64  `json:"claimedBytes"`
+	ClaimedAmountMinor int64  `json:"claimedAmountMinor"`
+	Note               string `json:"note"`
+}
+
+func (h *AdminHandler) recordClaim(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r, "statement")
+	if !ok {
+		return
+	}
+
+	var req claimRequest
+	if !jsonBody(w, r, &req) {
+		return
+	}
+
+	got, err := h.store.RecordOperatorClaim(r.Context(), actorOf(r), id,
+		req.ClaimedBytes, req.ClaimedAmountMinor, req.Note)
+	if err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+	OK(w, toStatement(got))
 }
 
 func (h *AdminHandler) listOperators(w http.ResponseWriter, r *http.Request) {
@@ -1013,6 +1483,14 @@ func (h *AdminHandler) failAdmin(w http.ResponseWriter, r *http.Request, err err
 		Fail(w, r, NotFound, "We cannot find that account.")
 	case errors.Is(err, store.ErrNoRouterRow):
 		Fail(w, r, NotFound, "We cannot find that router.")
+	case errors.Is(err, store.ErrNoStatement):
+		Fail(w, r, NotFound, "We cannot find that statement.")
+	case errors.Is(err, store.ErrAlreadyIssued):
+		// 409, not 400. Nothing about the request was wrong — the month has
+		// already been invoiced, and the right next step is to open the one that
+		// exists rather than to correct anything.
+		Fail(w, r, Conflict,
+			"That month has already been invoiced for this operator.")
 	case errors.Is(err, store.ErrPhoneTaken):
 		Fail(w, r, PhoneAlreadyRegistered, "An account with that phone number already exists.")
 	case errors.Is(err, store.ErrNothingToSet):

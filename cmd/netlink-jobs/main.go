@@ -23,6 +23,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -37,6 +38,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/coa"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/jobs"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
@@ -106,12 +109,35 @@ func run() error {
 	})
 
 	checks := jobs.Checks{
-		Q:     pg.Jobs(),
-		Audit: pg.Admin(),
-		Log:   log,
-		M:     reg,
+		Q:          pg.Jobs(),
+		Audit:      pg.Admin(),
+		Statements: pg.Admin(),
+		Log:        log,
+		M:          reg,
 	}
 	checks.Register(w)
+
+	// ─── Cutting off sessions ────────────────────────────────────────────
+	//
+	// Only when PROVISION_VAULT_KEY is set, because without it no router's
+	// shared secret can be opened and every attempt would fail. Off and said out
+	// loud beats on and failing silently every minute.
+	schedule := jobs.DefaultSchedule()
+
+	disconnects, err := newDisconnects(pg, log, reg)
+	if err != nil {
+		return err
+	}
+	if disconnects != nil {
+		disconnects.Register(w)
+		schedule = append(schedule, jobs.SessionSchedule()...)
+	} else {
+		// The symptom of this being off is a customer who keeps working after
+		// their card expired, which reads as an accounting bug and is not one.
+		log.Warn("PROVISION_VAULT_KEY is not set, so no router's shared secret " +
+			"can be opened and sessions cannot be cut off. An expired or " +
+			"disabled card will keep working until its session ends on its own.")
+	}
 
 	// ─── Metrics ─────────────────────────────────────────────────────────
 	//
@@ -155,12 +181,66 @@ func run() error {
 	// ─── Work ────────────────────────────────────────────────────────────
 
 	go w.Maintain(ctx, envDuration("JOBS_MAINTAIN", time.Minute))
-	go checks.Scheduler(ctx, jobs.DefaultSchedule())
+	go checks.Scheduler(ctx, schedule)
 
 	w.Run(ctx)
 
 	log.Info("netlink-jobs stopped")
 	return nil
+}
+
+// newDisconnects builds the pair of jobs that cut a session off.
+//
+// Returns nil, nil when PROVISION_VAULT_KEY is absent. That is not an error: a
+// development or staging deployment without the key is a real configuration, and
+// failing to start would be worse than running without the ability to disconnect.
+// The caller says so in the log and leaves the two jobs unscheduled.
+//
+// ─── What holding this key means ─────────────────────────────────────────
+//
+// PROVISION_VAULT_KEY opens every router's RADIUS shared secret. This process now
+// needs it, which makes netlink-jobs the second process holding it after
+// netlink-api. The shared env_file means it was already in this container's
+// environment and simply unused — the same note cmd/netlink-api makes about the
+// same key. One env file per service is the actual fix and is a deployment
+// change, not a code one.
+func newDisconnects(pg *store.Postgres, log *slog.Logger,
+	reg *metrics.Registry) (*jobs.Disconnects, error) {
+
+	raw := os.Getenv("PROVISION_VAULT_KEY")
+	if raw == "" {
+		return nil, nil
+	}
+
+	key, err := hex.DecodeString(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, fmt.Errorf("PROVISION_VAULT_KEY is not hex: %w", err)
+	}
+	vault, err := code.NewVault(key)
+	if err != nil {
+		return nil, fmt.Errorf("PROVISION_VAULT_KEY: %w", err)
+	}
+
+	client := coa.New()
+	client.Timeout = envDuration("COA_TIMEOUT", 2*time.Second)
+	client.Retries = envInt("COA_RETRIES", 2)
+
+	return &jobs.Disconnects{
+		Store: pg,
+		Vault: vault,
+		Send:  client,
+		Log:   log,
+		M:     reg,
+
+		// Five attempts at one a minute. A router unreachable for five minutes is
+		// not coming back inside the window that matters, and the session ends on
+		// its own when ReapStaleSessions closes it.
+		MaxAttempts: envInt("COA_MAX_ATTEMPTS", 5),
+
+		// Two hundred per run, so a whole site going dark cannot hold the worker
+		// for minutes while every other check waits behind it.
+		Batch: envInt("COA_BATCH", 200),
+	}, nil
 }
 
 // checkHealth asks the running process, not the database.

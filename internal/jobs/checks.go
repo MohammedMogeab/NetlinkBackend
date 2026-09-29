@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
@@ -28,12 +29,23 @@ type Auditor interface {
 	VerifyAudit(ctx context.Context) (*audit.Break, error)
 }
 
+// Reconciler is the statement side of the store.
+//
+// An interface for the same reason Auditor is one: this package needs two methods
+// to publish a number, and depending on the whole admin surface to get them makes
+// the job harder to test than the thing it is checking.
+type Reconciler interface {
+	WorstClaimDrift(ctx context.Context, since time.Time) (pct float64, statements int, err error)
+	StatementsAwaitingClaim(ctx context.Context, before time.Time) (int, error)
+}
+
 // Checks holds what the handlers need.
 type Checks struct {
-	Q     *store.Jobs
-	Audit Auditor
-	Log   *slog.Logger
-	M     *metrics.Registry
+	Q          *store.Jobs
+	Audit      Auditor
+	Statements Reconciler
+	Log        *slog.Logger
+	M          *metrics.Registry
 }
 
 // Register wires every check into a worker.
@@ -45,6 +57,60 @@ func (c Checks) Register(w *Worker) {
 	w.Handle(KindBalanceReconcile, c.ReconcileBalances)
 	w.Handle(KindAuditVerify, c.VerifyAuditChain)
 	w.Handle(KindIPAMQuarantine, c.ReleaseQuarantine)
+	w.Handle(KindClaimReconcile, c.ReconcileOperatorClaims)
+}
+
+// ─── statement.reconcile ─────────────────────────────────────────────────
+
+// ReconcileOperatorClaims publishes how far operator invoices are from our own
+// numbers.
+//
+// The two are never expected to match. A router counts bytes on its interface,
+// RADIUS counts what a session reported, and traffic before a customer logs in
+// crosses the router belonging to no session at all. So this does not look for
+// zero — it looks for a month that disagrees by more than the others do.
+//
+// ─── Why it publishes a count as well ────────────────────────────────────
+//
+// A drift of zero reads as "everything agrees" and can equally mean "no operator
+// has invoiced us, so there is nothing to compare". Those need opposite actions,
+// and one gauge cannot say which. netlink_operator_claims_recorded is how an
+// alert can tell: a drift figure with a count of zero means nothing at all.
+func (c Checks) ReconcileOperatorClaims(ctx context.Context, _ json.RawMessage) error {
+	// Six months. Long enough to include a month that arrived late, short enough
+	// that one bad month two years ago does not hold an alert on for ever.
+	since := time.Now().AddDate(0, -6, 0)
+
+	pct, recorded, err := c.Statements.WorstClaimDrift(ctx, since)
+	if err != nil {
+		return err
+	}
+
+	// Rounded to basis points, because the registry stores int64 and whole
+	// percents cannot express a threshold of "more than 5%".
+	bps := int64(math.Round(pct * 100))
+	c.M.Set("netlink_operator_claim_drift_bps", bps)
+	c.M.Set("netlink_operator_claims_recorded", int64(recorded))
+
+	// Months we issued and nobody has billed us for. Only up to last month, so
+	// the one that just ended is not counted as late the day it closes.
+	cutoff := time.Now().AddDate(0, 0, -1)
+	awaiting, err := c.Statements.StatementsAwaitingClaim(ctx, cutoff)
+	if err != nil {
+		return err
+	}
+	c.M.Set("netlink_operator_claims_awaiting", int64(awaiting))
+
+	c.Log.Info("operator claims reconciled",
+		slog.Int64("worstDriftBps", bps),
+		slog.Int("claimsCompared", recorded),
+		slog.Int("awaitingClaim", awaiting))
+
+	// Deliberately never an error, for the same reason ReconcileBalances is not:
+	// the job measured and published, which is all it was asked to do. A
+	// disagreement needs a person, and the alert is how a person is told.
+	// Returning an error would retry it every few minutes and change nothing.
+	return nil
 }
 
 // ─── balance.reconcile ───────────────────────────────────────────────────
@@ -195,6 +261,34 @@ func DefaultSchedule() []Schedule {
 
 		// Cheap and not urgent. Addresses are already excluded once expired.
 		{Kind: KindIPAMQuarantine, Every: 6 * time.Hour},
+
+		// Daily is often enough: an operator invoice arrives once a month, and
+		// the number this publishes only moves when somebody records one.
+		{Kind: KindClaimReconcile, Every: 24 * time.Hour},
+	}
+}
+
+// SessionSchedule is the two jobs that cut off a session.
+//
+// Deliberately NOT part of DefaultSchedule. They need PROVISION_VAULT_KEY to open
+// a router's shared secret, and a deployment without it must not schedule them:
+// the worker claims whatever is in the queue, so a kind with no registered
+// handler fails every minute for ever and buries every real failure in the log.
+//
+// So the caller adds these only when it has the key, which makes "sessions cannot
+// be cut off on this deployment" a visible decision in main rather than a silent
+// stream of failures.
+//
+// ─── Why every minute ────────────────────────────────────────────────────
+//
+// This is the only thing enforcing an expired or disabled card, and the cost of
+// being slow is customer data we decided not to sell and are still delivering. A
+// minute is also about the interim interval, so a card that runs out mid-session
+// is cut off roughly as fast as the accounting path could have noticed.
+func SessionSchedule() []Schedule {
+	return []Schedule{
+		{Kind: KindSessionSweep, Every: time.Minute},
+		{Kind: KindSessionDisconnect, Every: time.Minute},
 	}
 }
 

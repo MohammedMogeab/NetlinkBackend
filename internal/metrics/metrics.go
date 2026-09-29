@@ -100,6 +100,24 @@ func (r *Registry) declare() {
 		"netlink_last_accounting_timestamp":     "Unix time of the last accounting packet. Stale means customers may be using data nobody is charging for.",
 		"netlink_balance_reconciliation_drift":  "Rows where the ledger and the balance snapshot disagree. Must be zero.",
 
+		// Operator invoices against our own numbers. Never expected to be zero
+		// — a router counts its interface and we count what sessions reported,
+		// so a few percent is normal. What counts as too much belongs in the
+		// alert rule, not here: it is a judgement that will change as we learn
+		// what normal looks like, and a threshold in code needs a deploy to tune.
+		//
+		// Basis points, not percent, because this registry stores int64. At
+		// whole percents a 2.5% drift rounds to 2 and an alert written for
+		// "more than 5%" cannot tell 5.4 from 5.0. 250 is 2.5%.
+		"netlink_operator_claim_drift_bps": "Largest disagreement between an operator's invoice and our own byte count, in basis points of ours. 250 is 2.5%.",
+		"netlink_operator_claims_recorded": "Recent statements an operator has invoiced for, which the drift above is computed from. Zero means the drift figure means nothing yet.",
+		"netlink_operator_claims_awaiting": "Issued statements no operator invoice has arrived for. Money we have not paid.",
+
+		// Sessions we decided to cut off and could not reach. Every one is a
+		// customer using data on a card we have already decided to stop, and it
+		// stays that way until the stale-session reaper closes it.
+		"netlink_sessions_undeliverable_disconnect": "Open sessions marked to be cut off that cannot be reached: no tunnel peer, no RADIUS client row, or out of attempts.",
+
 		// Stays at zero when no SMS gateway is configured, and the alert on it
 		// is written to ignore zero for that reason — a development server
 		// must not be permanently alarming.

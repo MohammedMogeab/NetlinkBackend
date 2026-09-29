@@ -7,9 +7,18 @@
 //
 //	netlinkctl login          -phone +967771234567 -password ...
 //
-//	netlinkctl operator add   -name "Al-Noor Internet" [-share-bps 1500]
+//	netlinkctl operator add   -name "Al-Noor Internet" [-rate-minor-per-gb 15000]
 //	netlinkctl operator list
-//	netlinkctl operator set   -id <id> [-share-bps N] [-status active] [-name ...]
+//	netlinkctl operator set   -id <id> [-status active] [-name ...]
+//	netlinkctl operator rate  -id <id> -minor-per-gb 15000 [-from 2026-10-01]
+//	netlinkctl operator rates -id <id>
+//
+//	netlinkctl statement preview -operator <id> [-period 2026-09] [-lines]
+//	netlinkctl statement issue   -operator <id> [-period 2026-09] [-note ...]
+//	netlinkctl statement list    [-operator <id>]
+//	netlinkctl statement show    -id <id>
+//	netlinkctl statement status  -id <id> -status paid
+//	netlinkctl statement claim   -id <id> -gb 1483.22 -amount-minor 22248300
 //
 //	netlinkctl site add       -operator <id> -name "Main branch" -city Sanaa
 //	netlinkctl site list      [-operator <id>]
@@ -122,9 +131,18 @@ func commands() map[string]func([]string) error {
 	return map[string]func([]string) error{
 		"login": cmdLogin,
 
-		"operator add":  cmdOperatorAdd,
-		"operator list": cmdOperatorList,
-		"operator set":  cmdOperatorSet,
+		"operator add":   cmdOperatorAdd,
+		"operator list":  cmdOperatorList,
+		"operator set":   cmdOperatorSet,
+		"operator rate":  cmdOperatorRate,
+		"operator rates": cmdOperatorRates,
+
+		"statement preview": cmdStatementPreview,
+		"statement issue":   cmdStatementIssue,
+		"statement list":    cmdStatementList,
+		"statement show":    cmdStatementShow,
+		"statement status":  cmdStatementStatus,
+		"statement claim":   cmdStatementClaim,
 
 		"site add":  cmdSiteAdd,
 		"site list": cmdSiteList,
@@ -152,9 +170,18 @@ const usageText = `netlinkctl — NetLink, from a laptop
 
   login          -phone -password
 
-  operator add   -name [-share-bps]
+  operator add   -name [-rate-minor-per-gb] [-rate-from]
   operator list
-  operator set   -id [-name] [-share-bps] [-status]
+  operator set   -id [-name] [-status]
+  operator rate  -id -minor-per-gb [-from] [-note]
+  operator rates -id
+
+  statement preview -operator [-period] [-lines]
+  statement issue   -operator [-period] [-note] [-reason]
+  statement list    [-operator]
+  statement show    -id
+  statement status  -id -status issued|disputed|paid [-reason]
+  statement claim   -id -gb -amount-minor [-note] [-reason]
 
   site add       -operator -name -city [-district]
   site list      [-operator]
@@ -421,25 +448,67 @@ func cmdLogin(args []string) error {
 // ─── Operators ───────────────────────────────────────────────────────────
 
 type operator struct {
-	ID              string `json:"id"`
-	LegalName       string `json:"legalName"`
-	Status          string `json:"status"`
-	RevenueShareBps int    `json:"revenueShareBps"`
-	Sites           int    `json:"sites"`
-	Routers         int    `json:"routers"`
+	ID        string `json:"id"`
+	LegalName string `json:"legalName"`
+	Status    string `json:"status"`
+
+	// RateMinorPerGb is absent when no rate has been agreed, which is why it is
+	// a pointer. Printing 0 there would read as "we pay nothing per GB" rather
+	// than "nobody has set a price yet", and those need different actions.
+	RateMinorPerGb *int64 `json:"rateMinorPerGb"`
+
+	Sites   int `json:"sites"`
+	Routers int `json:"routers"`
+}
+
+type rate struct {
+	MinorPerGb    int64  `json:"minorPerGb"`
+	Currency      string `json:"currency"`
+	EffectiveFrom string `json:"effectiveFrom"`
+	Note          string `json:"note"`
+}
+
+// money formats minor units as a decimal amount. 15000 becomes "150.00".
+func money(minor int64) string {
+	neg := minor < 0
+	if neg {
+		minor = -minor
+	}
+	s := fmt.Sprintf("%d.%02d", minor/100, minor%100)
+	if neg {
+		return "-" + s
+	}
+	return s
+}
+
+// rateOf prints a rate per GB, or says plainly that there is not one.
+func rateOf(minorPerGb *int64) string {
+	if minorPerGb == nil {
+		return "no rate set"
+	}
+	return money(*minorPerGb) + "/GB"
 }
 
 func cmdOperatorAdd(args []string) error {
 	fs := flag.NewFlagSet("operator add", flag.ExitOnError)
 	name := fs.String("name", "", "legal name")
-	share := fs.Int("share-bps", 0, "revenue share in basis points; 1500 is 15%")
+	rateFlag := fs.Int64("rate-minor-per-gb", 0,
+		"what we pay per GB in minor units per 10^9 bytes; 15000 is 150.00 YER. "+
+			"0 means no rate agreed yet")
+	from := fs.String("rate-from", "", "date the rate applies from, YYYY-MM-DD in Asia/Aden; default today")
 	reason := fs.String("reason", "", "why, recorded with the action")
 	_ = fs.Parse(args)
 
+	body := map[string]any{"legalName": *name}
+	if *rateFlag > 0 {
+		body["rateMinorPerGb"] = *rateFlag
+	}
+	if *from != "" {
+		body["rateFrom"] = *from
+	}
+
 	var out operator
-	if err := send(http.MethodPost, "/v1/admin/operators", map[string]any{
-		"legalName": *name, "revenueShareBps": *share,
-	}, &out, *reason); err != nil {
+	if err := send(http.MethodPost, "/v1/admin/operators", body, &out, *reason); err != nil {
 		return err
 	}
 	fmt.Println(out.ID)
@@ -451,7 +520,6 @@ func cmdOperatorSet(args []string) error {
 	id := fs.String("id", "", "operator id")
 	name := fs.String("name", "", "new legal name")
 	status := fs.String("status", "", "pending, active, suspended or ended")
-	share := fs.Int("share-bps", -1, "revenue share in basis points; -1 leaves it alone")
 	reason := fs.String("reason", "", "why, recorded with the action")
 	_ = fs.Parse(args)
 
@@ -459,8 +527,8 @@ func cmdOperatorSet(args []string) error {
 		return errors.New("-id is required")
 	}
 
-	// Only what was actually given. Sending every field would overwrite the two
-	// the caller did not mean to touch — and one of them decides a payout.
+	// Only what was actually given. Sending every field would overwrite the one
+	// the caller did not mean to touch.
 	body := map[string]any{}
 	if *name != "" {
 		body["legalName"] = *name
@@ -468,18 +536,350 @@ func cmdOperatorSet(args []string) error {
 	if *status != "" {
 		body["status"] = *status
 	}
-	if *share >= 0 {
-		body["revenueShareBps"] = *share
-	}
 	if len(body) == 0 {
-		return errors.New("nothing to change: give -name, -status or -share-bps")
+		return errors.New(
+			"nothing to change: give -name or -status. " +
+				"The rate is not set here, because it applies from a date: " +
+				"use `netlinkctl operator rate`")
 	}
 
 	var out operator
 	if err := send(http.MethodPatch, "/v1/admin/operators/"+*id, body, &out, *reason); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "%s — %s, share %d bps\n", out.LegalName, out.Status, out.RevenueShareBps)
+	fmt.Fprintf(os.Stderr, "%s — %s, %s\n", out.LegalName, out.Status, rateOf(out.RateMinorPerGb))
+	return nil
+}
+
+// cmdOperatorRate sets what we pay one operator per GB, from a date.
+//
+// A separate command from `operator set`, because a rate is not a field on an
+// operator: it is a dated row, and the old ones stay so that a past invoice can
+// still be explained.
+func cmdOperatorRate(args []string) error {
+	fs := flag.NewFlagSet("operator rate", flag.ExitOnError)
+	id := fs.String("id", "", "operator id")
+	perGB := fs.Int64("minor-per-gb", 0,
+		"minor units per 10^9 bytes; 15000 is 150.00 YER per GB")
+	from := fs.String("from", "", "date it applies from, YYYY-MM-DD in Asia/Aden; default today")
+	note := fs.String("note", "", "free text kept with the rate")
+	reason := fs.String("reason", "", "why, recorded with the action")
+	_ = fs.Parse(args)
+
+	if *id == "" {
+		return errors.New("-id is required")
+	}
+	if *perGB <= 0 {
+		return errors.New("-minor-per-gb is required and must be more than zero")
+	}
+
+	body := map[string]any{"minorPerGb": *perGB}
+	if *from != "" {
+		body["effectiveFrom"] = *from
+	}
+	if *note != "" {
+		body["note"] = *note
+	}
+
+	var out rate
+	if err := send(http.MethodPost, "/v1/admin/operators/"+*id+"/rates",
+		body, &out, *reason); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "%s %s/GB from %s\n",
+		out.Currency, money(out.MinorPerGb), out.EffectiveFrom)
+	return nil
+}
+
+func cmdOperatorRates(args []string) error {
+	fs := flag.NewFlagSet("operator rates", flag.ExitOnError)
+	id := fs.String("id", "", "operator id")
+	_ = fs.Parse(args)
+
+	if *id == "" {
+		return errors.New("-id is required")
+	}
+
+	var out struct{ Rates []rate }
+	if err := send(http.MethodGet, "/v1/admin/operators/"+*id+"/rates",
+		nil, &out, ""); err != nil {
+		return err
+	}
+	if len(out.Rates) == 0 {
+		fmt.Fprintln(os.Stderr, "no rate has been agreed for this operator, "+
+			"so they cannot be invoiced yet")
+		return nil
+	}
+
+	w := tab()
+	fmt.Fprintln(w, "FROM\tPER GB\tNOTE")
+	for _, rt := range out.Rates {
+		fmt.Fprintf(w, "%s\t%s %s\t%s\n",
+			rt.EffectiveFrom, rt.Currency, money(rt.MinorPerGb), rt.Note)
+	}
+	return w.Flush()
+}
+
+// ─── Statements — what we owe ────────────────────────────────────────────
+
+type statement struct {
+	ID                string `json:"id"`
+	OperatorName      string `json:"operatorName"`
+	Period            string `json:"period"`
+	PeriodStart       string `json:"periodStart"`
+	PeriodEnd         string `json:"periodEnd"`
+	TotalBytes        int64  `json:"totalBytes"`
+	AmountMinor       int64  `json:"amountMinor"`
+	Currency          string `json:"currency"`
+	UnattributedBytes int64  `json:"unattributedBytes"`
+	Issued            bool   `json:"issued"`
+	Status            string `json:"status"`
+
+	// Absent until the operator has invoiced us. Pointers, because "no claim
+	// yet" and "claims zero" need different answers from whoever reads it.
+	ClaimedBytes       *int64   `json:"claimedBytes"`
+	ClaimedAmountMinor *int64   `json:"claimedAmountMinor"`
+	DriftBytes         *int64   `json:"driftBytes"`
+	DriftPercent       *float64 `json:"driftPercent"`
+	DriftAmountMinor   *int64   `json:"driftAmountMinor"`
+	Lines              []struct {
+		Day         string `json:"day"`
+		RouterName  string `json:"routerName"`
+		InBytes     int64  `json:"inBytes"`
+		OutBytes    int64  `json:"outBytes"`
+		MinorPerGb  int64  `json:"minorPerGb"`
+		AmountMinor int64  `json:"amountMinor"`
+	} `json:"lines"`
+}
+
+// gb formats bytes as GB of 10^9, which is the unit we actually bill in.
+//
+// Not 2^30. Printing one and billing the other is how somebody checks an invoice
+// by hand, finds a 7% gap, and concludes the system is wrong.
+func gb(bytes int64) string {
+	return fmt.Sprintf("%.3f", float64(bytes)/1e9)
+}
+
+func printStatement(s statement) {
+	what := "PREVIEW (not issued)"
+	if s.Issued {
+		what = "issued, " + s.Status
+	}
+	fmt.Fprintf(os.Stderr, "%s — %s  [%s]\n", s.OperatorName, s.Period, what)
+	fmt.Fprintf(os.Stderr, "  covers      %s to %s (Aden)\n", s.PeriodStart, s.PeriodEnd)
+	fmt.Fprintf(os.Stderr, "  billed      %s GB\n", gb(s.TotalBytes))
+	fmt.Fprintf(os.Stderr, "  amount      %s %s\n", s.Currency, money(s.AmountMinor))
+	if s.UnattributedBytes > 0 {
+		// Said plainly, because it is money out with nothing coming in and this
+		// is the one moment anybody looks.
+		fmt.Fprintf(os.Stderr,
+			"  WARNING     %s GB could not be charged to any card, and we pay for it anyway\n",
+			gb(s.UnattributedBytes))
+	}
+	if s.ClaimedBytes != nil {
+		fmt.Fprintf(os.Stderr, "  they claim  %s GB", gb(*s.ClaimedBytes))
+		if s.ClaimedAmountMinor != nil {
+			fmt.Fprintf(os.Stderr, ", %s %s", s.Currency, money(*s.ClaimedAmountMinor))
+		}
+		fmt.Fprintln(os.Stderr)
+
+		// The sign carries the meaning: positive is the operator claiming more
+		// than we recorded, which is the usual direction and not by itself wrong.
+		if s.DriftBytes != nil && s.DriftPercent != nil {
+			fmt.Fprintf(os.Stderr, "  difference  %+.2f%% (%s GB)\n",
+				*s.DriftPercent, signedGB(*s.DriftBytes))
+		}
+		if s.DriftAmountMinor != nil && *s.DriftAmountMinor != 0 {
+			fmt.Fprintf(os.Stderr, "  on amount   %s %s\n",
+				s.Currency, money(*s.DriftAmountMinor))
+		}
+	} else if s.Issued {
+		fmt.Fprintln(os.Stderr, "  they claim  nothing yet — no invoice recorded")
+	}
+	if s.ID != "" {
+		fmt.Fprintf(os.Stderr, "  id          %s\n", s.ID)
+	}
+}
+
+// signedGB keeps the sign visible on a difference, which is the whole point:
+// "+12.4" and "-12.4" are opposite problems.
+func signedGB(bytes int64) string {
+	if bytes >= 0 {
+		return "+" + gb(bytes)
+	}
+	return "-" + gb(-bytes)
+}
+
+// cmdStatementClaim records what the operator invoiced us for.
+//
+// Our number is not touched. Both are kept so the difference can be looked at
+// every month rather than compared in a spreadsheet once — the month somebody
+// is busy is the month it does not get done.
+func cmdStatementClaim(args []string) error {
+	fs := flag.NewFlagSet("statement claim", flag.ExitOnError)
+	id := fs.String("id", "", "statement id")
+	bytesGB := fs.Float64("gb", 0, "GB the operator says they served, of 10^9 bytes")
+	amount := fs.Int64("amount-minor", 0, "what they are asking for, in minor units")
+	note := fs.String("note", "", "their invoice number, or anything worth keeping")
+	reason := fs.String("reason", "", "why, recorded with the action")
+	_ = fs.Parse(args)
+
+	if *id == "" {
+		return errors.New("-id is required")
+	}
+	if *bytesGB <= 0 || *amount <= 0 {
+		return errors.New("-gb and -amount-minor are both required")
+	}
+
+	var out statement
+	if err := send(http.MethodPut, "/v1/admin/statements/"+*id+"/claim",
+		map[string]any{
+			"claimedBytes":       int64(*bytesGB * 1e9),
+			"claimedAmountMinor": *amount,
+			"note":               *note,
+		}, &out, *reason); err != nil {
+		return err
+	}
+	printStatement(out)
+	return nil
+}
+
+func cmdStatementPreview(args []string) error {
+	fs := flag.NewFlagSet("statement preview", flag.ExitOnError)
+	id := fs.String("operator", "", "operator id")
+	period := fs.String("period", "", "month as YYYY-MM; default the month just finished")
+	lines := fs.Bool("lines", false, "print the per-day, per-router breakdown")
+	_ = fs.Parse(args)
+
+	if *id == "" {
+		return errors.New("-operator is required")
+	}
+
+	path := "/v1/admin/operators/" + *id + "/statements/preview"
+	if *period != "" {
+		path += "?period=" + neturl.QueryEscape(*period)
+	}
+
+	var out statement
+	if err := send(http.MethodGet, path, nil, &out, ""); err != nil {
+		return err
+	}
+	printStatement(out)
+
+	if *lines {
+		w := tab()
+		fmt.Fprintln(w, "DAY\tROUTER\tGB\tPER GB\tAMOUNT")
+		for _, l := range out.Lines {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
+				l.Day, l.RouterName, gb(l.InBytes+l.OutBytes),
+				money(l.MinorPerGb), money(l.AmountMinor))
+		}
+		return w.Flush()
+	}
+	return nil
+}
+
+func cmdStatementIssue(args []string) error {
+	fs := flag.NewFlagSet("statement issue", flag.ExitOnError)
+	id := fs.String("operator", "", "operator id")
+	period := fs.String("period", "", "month as YYYY-MM; default the month just finished")
+	note := fs.String("note", "", "free text kept on the statement")
+	reason := fs.String("reason", "", "why, recorded with the action")
+	_ = fs.Parse(args)
+
+	if *id == "" {
+		return errors.New("-operator is required")
+	}
+
+	body := map[string]any{}
+	if *period != "" {
+		body["period"] = *period
+	}
+	if *note != "" {
+		body["note"] = *note
+	}
+
+	var out statement
+	if err := send(http.MethodPost, "/v1/admin/operators/"+*id+"/statements",
+		body, &out, *reason); err != nil {
+		return err
+	}
+	printStatement(out)
+	fmt.Println(out.ID)
+	return nil
+}
+
+func cmdStatementList(args []string) error {
+	fs := flag.NewFlagSet("statement list", flag.ExitOnError)
+	operator := fs.String("operator", "", "only this operator's statements")
+	_ = fs.Parse(args)
+
+	path := "/v1/admin/statements"
+	if *operator != "" {
+		path += "?operatorId=" + neturl.QueryEscape(*operator)
+	}
+
+	var out struct{ Statements []statement }
+	if err := send(http.MethodGet, path, nil, &out, ""); err != nil {
+		return err
+	}
+	if len(out.Statements) == 0 {
+		fmt.Fprintln(os.Stderr, "no statements have been issued yet")
+		return nil
+	}
+
+	w := tab()
+	fmt.Fprintln(w, "PERIOD\tOPERATOR\tGB\tAMOUNT\tSTATUS\tID")
+	for _, s := range out.Statements {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s %s\t%s\t%s\n",
+			s.Period, s.OperatorName, gb(s.TotalBytes),
+			s.Currency, money(s.AmountMinor), s.Status, s.ID)
+	}
+	return w.Flush()
+}
+
+func cmdStatementShow(args []string) error {
+	fs := flag.NewFlagSet("statement show", flag.ExitOnError)
+	id := fs.String("id", "", "statement id")
+	_ = fs.Parse(args)
+
+	if *id == "" {
+		return errors.New("-id is required")
+	}
+
+	var out statement
+	if err := send(http.MethodGet, "/v1/admin/statements/"+*id, nil, &out, ""); err != nil {
+		return err
+	}
+	printStatement(out)
+
+	w := tab()
+	fmt.Fprintln(w, "DAY\tROUTER\tGB\tPER GB\tAMOUNT")
+	for _, l := range out.Lines {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
+			l.Day, l.RouterName, gb(l.InBytes+l.OutBytes),
+			money(l.MinorPerGb), money(l.AmountMinor))
+	}
+	return w.Flush()
+}
+
+func cmdStatementStatus(args []string) error {
+	fs := flag.NewFlagSet("statement status", flag.ExitOnError)
+	id := fs.String("id", "", "statement id")
+	status := fs.String("status", "", "issued, disputed or paid")
+	reason := fs.String("reason", "", "why, recorded with the action")
+	_ = fs.Parse(args)
+
+	if *id == "" || *status == "" {
+		return errors.New("-id and -status are required")
+	}
+
+	var out statement
+	if err := send(http.MethodPatch, "/v1/admin/statements/"+*id,
+		map[string]any{"status": *status}, &out, *reason); err != nil {
+		return err
+	}
+	printStatement(out)
 	return nil
 }
 
@@ -497,10 +897,10 @@ func cmdOperatorList(args []string) error {
 	}
 
 	w := tab()
-	fmt.Fprintln(w, "ID\tNAME\tSTATUS\tSHARE\tSITES\tROUTERS")
+	fmt.Fprintln(w, "ID\tNAME\tSTATUS\tPER GB\tSITES\tROUTERS")
 	for _, o := range out.Operators {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d bps\t%d\t%d\n",
-			o.ID, o.LegalName, o.Status, o.RevenueShareBps, o.Sites, o.Routers)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%d\n",
+			o.ID, o.LegalName, o.Status, rateOf(o.RateMinorPerGb), o.Sites, o.Routers)
 	}
 	return w.Flush()
 }

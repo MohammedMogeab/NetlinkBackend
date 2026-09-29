@@ -169,14 +169,15 @@ func cliActor(what string) audit.Actor {
 //
 // They used to have one each, which meant the HTTP API and this tool were two
 // implementations of the same rule — and only one of them would have got the
-// audit row, the revenue-share range check, and the "this site belongs to a
-// different operator" refusal. Two implementations of a money rule is the shape
-// of bug that takes months to find.
+// audit row, the rate validation, and the "this site belongs to a different
+// operator" refusal. Two implementations of a money rule is the shape of bug
+// that takes months to find.
 func cmdOperator(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("operator", flag.ExitOnError)
 	name := fs.String("name", "", "legal name")
-	share := fs.Int("revenue-share-bps", 0,
-		"the operator's share in basis points; 1500 is 15%")
+	rate := fs.Int64("rate-minor-per-gb", 0,
+		"what we pay this operator per GB, in minor units per 10^9 bytes; "+
+			"15000 is 150.00 YER per GB. 0 means no rate agreed yet")
 	_ = fs.Parse(args)
 
 	if *name == "" {
@@ -190,7 +191,7 @@ func cmdOperator(ctx context.Context, args []string) error {
 	defer db.Close()
 
 	op, err := store.New(db).Admin().CreateOperator(ctx, cliActor("operator add"),
-		store.NewOperator{LegalName: *name, RevenueShareBPS: *share})
+		store.NewOperator{LegalName: *name, RateMinorPerGB: *rate})
 	if err != nil {
 		return err
 	}

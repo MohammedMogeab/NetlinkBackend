@@ -61,6 +61,27 @@ const (
 const (
 	OperatorCreated = "operator.created"
 	OperatorUpdated = "operator.updated"
+
+	// OperatorRateSet is what we agreed to pay this operator per GB. It decides
+	// every invoice we ever pay them, so it is recorded with who set it and why
+	// — the same reason revenue share was admin-only rather than staff.
+	OperatorRateSet = "operator.rate_set"
+
+	// OperatorStatementIssued is a month's bill, frozen. This is the moment a
+	// number becomes something we owe, so it is the single most important row in
+	// here for answering "why did we pay that".
+	OperatorStatementIssued = "operator.statement_issued"
+
+	// OperatorStatementStatusChanged is paid, or disputed. Never the amount: a
+	// disagreement is recorded beside an invoice, not by editing it.
+	OperatorStatementStatusChanged = "operator.statement_status_changed"
+
+	// OperatorClaimRecorded is what the operator invoiced us for, written down
+	// beside our own number. Recorded because a claim that is entered, then
+	// corrected, then entered again is exactly the sequence somebody will later
+	// need to reconstruct.
+	OperatorClaimRecorded = "operator.claim_recorded"
+
 	SiteCreated     = "site.created"
 	RouterEnrolled  = "router.enrolled"
 	RouterConfirmed = "router.confirmed"

@@ -147,7 +147,11 @@ func run() error {
 	// ─── Routes ──────────────────────────────────────────────────────────
 
 	pg := store.New(db)
-	srv := api.NewServer(log, metaConfig(), reg)
+
+	// pg is the health probe. /v1/meta/health used to answer a hardcoded "ok",
+	// so both deploy paths — Ansible and the workflow's rollback — were gated
+	// on a check that passed with the database unreachable.
+	srv := api.NewServer(log, metaConfig(), reg, pg)
 
 	api.NewAuthHandler(authSvc, log).Register(srv.Mux())
 

@@ -267,10 +267,85 @@ export interface Operator {
   id: string;
   legalName: string;
   status: 'pending' | 'active' | 'suspended' | 'ended';
-  revenueShareBps: number;
+
+  /**
+   * What we pay this operator per GB, in minor units per 10^9 bytes.
+   * 15000 is 150.00 YER per GB.
+   *
+   * Absent when no rate has been agreed, which is not the same as zero: an
+   * operator with no rate cannot be invoiced, while zero would render as a real
+   * price of nothing. Always check for undefined before formatting.
+   *
+   * It replaced revenueShareBps, which could not express this business — we buy
+   * bandwidth per GB rather than share revenue.
+   */
+  rateMinorPerGb?: number;
+
   sites: number;
   routers: number;
   onboardedAt?: string;
+  createdAt: string;
+}
+
+/**
+ * What we owe one operator for one month.
+ *
+ * Frozen once issued: `issued: false` is a preview, computed live and stored
+ * nowhere. The two look almost identical in a response, which is exactly why the
+ * flag exists — showing a preview as though it were an invoice is how somebody
+ * pays a number that was never agreed.
+ */
+export interface Statement {
+  id?: string;
+  operatorId: string;
+  operatorName: string;
+
+  /** The billing month, YYYY-MM. */
+  period: string;
+  /** Half-open day range in Asia/Aden: periodEnd is NOT included. */
+  periodStart: string;
+  periodEnd: string;
+
+  totalBytes: number;
+  amountMinor: number;
+  currency: string;
+
+  /**
+   * Traffic we could not charge to any card. NOT part of amountMinor — we owe
+   * the operator for it either way, so adding it would bill it twice.
+   */
+  unattributedBytes: number;
+
+  issued: boolean;
+  status?: 'issued' | 'disputed' | 'paid';
+  issuedAt?: string;
+  paidAt?: string;
+  note?: string;
+
+  lines?: StatementLine[];
+}
+
+/** One day of one router. The statement total is exactly the sum of these. */
+export interface StatementLine {
+  day: string;
+  routerId: string;
+  routerName: string;
+  inBytes: number;
+  outBytes: number;
+  /** The rate that applied on this day, frozen at issue. */
+  minorPerGb: number;
+  amountMinor: number;
+}
+
+/** What we pay one operator per GB, from a date. Append-only. */
+export interface OperatorRate {
+  id: string;
+  operatorId: string;
+  minorPerGb: number;
+  currency: string;
+  /** A civil date in Asia/Aden, YYYY-MM-DD. */
+  effectiveFrom: string;
+  note?: string;
   createdAt: string;
 }
 
@@ -395,14 +470,62 @@ export const api = {
     list: () => request<{ operators: Operator[] }>('/v1/admin/operators'),
     get: (id: string) => request<Operator>(`/v1/admin/operators/${id}`),
 
-    create: (input: { legalName: string; revenueShareBps: number }, reason?: string) =>
-      request<Operator>('/v1/admin/operators', { method: 'POST', body: input, reason }),
+    create: (
+      input: { legalName: string; rateMinorPerGb?: number; rateFrom?: string },
+      reason?: string,
+    ) => request<Operator>('/v1/admin/operators', { method: 'POST', body: input, reason }),
 
+    // The rate is deliberately not patchable here. It applies from a date, so
+    // changing it is a new dated row rather than an edit — see setRate.
     update: (
       id: string,
-      patch: { legalName?: string; revenueShareBps?: number; status?: string },
+      patch: { legalName?: string; status?: string },
       reason?: string,
     ) => request<Operator>(`/v1/admin/operators/${id}`, { method: 'PATCH', body: patch, reason }),
+
+    rates: (id: string) =>
+      request<{ rates: OperatorRate[] }>(`/v1/admin/operators/${id}/rates`),
+
+    setRate: (
+      id: string,
+      input: { minorPerGb: number; effectiveFrom?: string; note?: string },
+      reason?: string,
+    ) =>
+      request<OperatorRate>(`/v1/admin/operators/${id}/rates`, {
+        method: 'POST',
+        body: input,
+        reason,
+      }),
+  },
+
+  statements: {
+    list: (operatorId?: string) =>
+      request<{ statements: Statement[] }>(`/v1/admin/statements${query({ operatorId })}`),
+
+    get: (id: string) => request<Statement>(`/v1/admin/statements/${id}`),
+
+    // Live every time and stored nowhere, so it can be called as often as you
+    // like. `period` is YYYY-MM; omitted means the month that just finished.
+    preview: (operatorId: string, period?: string) =>
+      request<Statement>(
+        `/v1/admin/operators/${operatorId}/statements/preview${query({ period })}`,
+      ),
+
+    // Freezes the number for good. There is no undo and a month can only be
+    // issued once.
+    issue: (operatorId: string, input: { period?: string; note?: string }, reason?: string) =>
+      request<Statement>(`/v1/admin/operators/${operatorId}/statements`, {
+        method: 'POST',
+        body: input,
+        reason,
+      }),
+
+    setStatus: (id: string, status: 'issued' | 'disputed' | 'paid', reason?: string) =>
+      request<Statement>(`/v1/admin/statements/${id}`, {
+        method: 'PATCH',
+        body: { status },
+        reason,
+      }),
   },
 
   sites: {

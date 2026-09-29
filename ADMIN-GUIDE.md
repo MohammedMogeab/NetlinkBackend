@@ -164,7 +164,7 @@ Two things to know about `login`:
 
 The line is **money**, not seniority.
 
-- Setting an operator's revenue share decides who gets paid how much.
+- Setting an operator's cost per GB decides how much we pay them every month.
 - Creating a login decides who can do any of this at all.
 - Reading the audit log means reading the record of everything anybody did —
   including your own mistakes.
@@ -238,13 +238,26 @@ This is the whole flow for one new shop.
 ### 1. The operator — the business that owns the routers
 
 ```bash
-netlinkctl operator add -name "Al-Noor Internet" -share-bps 1500 \
+netlinkctl operator add -name "Al-Noor Internet" -rate-minor-per-gb 15000 \
                         -reason "signed today"
 ```
 
-`-share-bps` is basis points. **1500 is 15%.** Never a decimal — a share stored
-as `0.15` becomes `0.1499999` somewhere and then a payout that does not
-reconcile. Leave it out and they get 0, which is what every operator starts on.
+`-rate-minor-per-gb` is **what we pay them for each GB our customers use**, in
+minor units. `15000` is 150.00 YER per GB. We buy their bandwidth; this is the
+price.
+
+**A GB is 1,000,000,000 bytes**, not 2^30. The two differ by 7.4%, which on a
+bandwidth bill is the difference between a margin and no margin — so it is
+written into the operator agreement in words, not left to whichever one somebody
+assumed.
+
+Leave the flag out and they have **no rate**, which is normal: the paperwork
+often comes before the price. An operator with no rate cannot be invoiced at the
+end of the month, and every screen says so in words rather than showing a price
+of zero.
+
+`-rate-from YYYY-MM-DD` sets the date it applies from, in Aden time. The default
+is today.
 
 It prints the operator id — and only the id, on stdout, so `OP=$(netlinkctl
 operator add -name ...)` works. Keep it.
@@ -280,7 +293,7 @@ has something else on the default already.
 > the router's NAS-Identifier. Wrong here means the money goes to the wrong
 > person. It cannot be changed later by pointing it at a different operator —
 > the server refuses, because that is either a mistake or an attempt to
-> redirect somebody's revenue.
+> redirect somebody's money.
 
 > If the shop's hotspot profile is not the default `hsprof1`, add
 > `-hotspot-profile <name>`. The script cannot guess it, and getting it wrong
@@ -368,13 +381,62 @@ Router statuses you will see: **`enrolling`** (created, not yet live),
 
 ```bash
 netlinkctl operator set -id <ID> -name "Al-Noor Internet Co."
-netlinkctl operator set -id <ID> -share-bps 2000 -reason "renegotiated"
 netlinkctl operator set -id <ID> -status suspended -reason "not paying"
 ```
 
-Admin only, all of it, because all three touch money or whether a business is
-trading. Only the flags you give are changed — the others are left alone, which
-is why `operator set` cannot accidentally reset somebody's revenue share to zero.
+Admin only, because both touch whether a business is trading. Only the flags you
+give are changed — the others are left alone.
+
+**The cost per GB is not changed here.** It applies from a date, so it is not a
+field you edit; see the next section.
+
+---
+
+## What we pay an operator per GB
+
+```bash
+netlinkctl operator rate  -id <ID> -minor-per-gb 30000 \
+                          -from 2026-11-01 -reason "renegotiated"
+netlinkctl operator rates -id <ID>
+```
+
+`-minor-per-gb` is minor units per 1,000,000,000 bytes. `30000` is 300.00 YER.
+`-from` is a date in Aden time; the default is today. `-note` is free text kept
+with the rate, for the detail `-reason` will not hold.
+
+`operator rates` prints the history, newest first.
+
+### Why it is dated instead of just a number
+
+Because a single number rewrites the past. Raise a price on the 15th and every
+day you have already billed is suddenly priced at the new rate — including months
+you have already paid for.
+
+So each rate is a row with a start date, and old ones stay. **The rate in force
+on any day is the newest one starting on or before it.** Last March keeps March's
+price, for ever.
+
+```
+150.00/GB from 2026-09-01     <- what September and October cost
+300.00/GB from 2026-11-01     <- what November costs
+```
+
+### What you cannot do
+
+**Change a rate whose date has already passed.** It may already have been
+invoiced, and rewriting it changes what you owed for a settled month. The command
+refuses it and tells you to add a new rate from a later date, which is how a
+renegotiation is recorded.
+
+**Today's** rate can still be corrected, as often as you like — nothing has been
+billed with it yet, so a typo does not mean waiting a day.
+
+### Why the month boundary is in Aden time
+
+Yemen is UTC+3. A month that starts at midnight in UTC starts at 03:00 in Aden,
+so three hours of every month would be billed in the wrong one — every month, on
+both sides of an invoice. Every date in these commands is a civil date in
+`Asia/Aden`.
 
 | `-status` | Means |
 |---|---|
@@ -492,12 +554,234 @@ It does not touch the customer's balance. It only makes them log in again.
 
 ---
 
+## Paying an operator: the monthly statement
+
+At the end of each month you work out what each operator is owed for the
+bandwidth our customers used at their routers, and pay it.
+
+### 1. Look at it first
+
+```bash
+netlinkctl statement preview -operator <ID>
+netlinkctl statement preview -operator <ID> -period 2026-09 -lines
+```
+
+`-period` is the month as `YYYY-MM`. Leave it out and it uses **the month that
+just finished**, which is the one you normally want. `-lines` prints the
+breakdown: one row per day per router.
+
+A preview is computed fresh every time and **stored nowhere**. Run it as often
+as you like.
+
+### 2. Issue it
+
+```bash
+netlinkctl statement issue -operator <ID> -period 2026-09 \
+                           -note "paid by transfer on the 5th" \
+                           -reason "September, agreed on the call"
+```
+
+Admin only. This is the moment the number becomes something we owe, so it is
+**frozen**: from here on the statement says the same thing for ever, even if
+late usage arrives for that month afterwards.
+
+There is no undo. A month can only be issued **once** — trying again is refused,
+because two statements for one month means paying twice and the second one looks
+just as official as the first.
+
+### 3. Mark it paid
+
+```bash
+netlinkctl statement list
+netlinkctl statement list   -operator <ID>
+netlinkctl statement show   -id <STATEMENT>
+netlinkctl statement status -id <STATEMENT> -status paid -reason "transfer 4471"
+```
+
+`-status` is `issued`, `disputed` or `paid`. Marking it paid records **when**.
+
+### Why you cannot edit the amount
+
+If an operator disagrees, mark it `disputed` and sort it out. The amount does not
+change, because an invoice that changes when somebody complains is not a record
+of anything. If the number really was wrong, the fix is a correction on the next
+month's statement, with a `-note` saying why.
+
+### When to run it
+
+**Not on the 1st.** Late `Accounting-Stop` packets and the stale-session reaper
+are still adding usage to the month that just ended. The 2nd or the 3rd gives a
+settled number.
+
+A month that has not finished yet cannot be issued at all — the command refuses
+it, because a partial number frozen for ever is the worst of both.
+
+### What the statement tells you
+
+```
+Al-Noor Internet — 2026-09  [issued, paid]
+  covers      2026-09-01 to 2026-10-01 (Aden)
+  billed      1483.220 GB
+  amount      YER 222483.00
+  id          7f3c...
+```
+
+- **billed** is upload plus download, in GB of 1,000,000,000 bytes.
+- **amount** is each day priced at the rate in force *that day*. If you changed
+  the rate mid-month, the two halves are billed differently and the breakdown
+  shows it.
+- **covers** is a half-open range: the 1st of October is *not* in September.
+
+Sometimes there is one more line:
+
+```
+  WARNING     12.400 GB could not be charged to any card, and we pay for it anyway
+```
+
+That is traffic that arrived for a code we could not find — so no customer was
+billed for it, and the operator still charges us. A small number is normal. A
+large or growing one means something is wrong, usually a router sending
+`User-Name` in a format we do not recognise. Worth chasing, because it is pure
+loss.
+
+### 4. Record what they invoiced
+
+When the operator sends their own invoice, write it down next to ours:
+
+```bash
+netlinkctl statement claim -id <STATEMENT> -gb 1483.22 -amount-minor 22248300 \
+                           -note "their invoice 4471" \
+                           -reason "arrived by email on the 4th"
+```
+
+`-gb` is what **they** say they served, in GB of 1,000,000,000 bytes.
+`-amount-minor` is what they are asking for, exactly as their invoice says it —
+not recomputed from their GB. If they have applied the rate differently, that is
+the thing worth seeing.
+
+Our numbers do not change. Both sit side by side:
+
+```
+Al-Noor Internet — 2026-09  [issued, paid]
+  billed      1483.220 GB
+  amount      YER 222483.00
+  they claim  1501.400 GB, YER 225210.00
+  difference  +1.23% (+18.180 GB)
+  on amount   YER 2727.00
+```
+
+### The two numbers will never match, and that is fine
+
+A router counts bytes on its own interface. We count what a RADIUS session
+reported. They are measuring different things:
+
+- **layer-2 overhead** is on their counter and not on ours
+- **traffic before a customer logs in**, and anything in the walled garden,
+  crosses their router belonging to no session at all
+- **a lost `Accounting-Stop`** means we recorded less than really happened —
+  which is exactly what the "could not be charged" line is telling you
+
+So the question is never *do they agree*. It is **do they disagree by more than
+usual**, which is why both numbers are kept for every month instead of compared
+once in a spreadsheet. The month somebody is busy is the month that does not get
+done.
+
+A **positive** difference means they claim more than we counted. That is the
+normal direction. A **negative** one is rarer and more interesting: it usually
+means we are counting something twice.
+
+### What to check when a month looks wrong
+
+1. **The "could not be charged" figure for that month.** Those bytes are on their
+   invoice and not in our total, so they explain part of every gap. A large or
+   growing number usually means a router is sending `User-Name` in a format we do
+   not recognise.
+2. **The day-by-day breakdown**, against theirs. One bad day is a router problem;
+   every day being off by the same percentage is a measurement difference.
+3. **Whether the rate changed mid-month.** Our statement prices each day at the
+   rate in force that day. If they billed the whole month at one rate, the bytes
+   will agree and the amount will not.
+
+If you cannot resolve it, mark the statement `disputed` and pay nothing until you
+can. The amount never changes; a correction goes on next month's statement with a
+note saying why.
+
+---
+
+## Cutting a customer off
+
+Until now, nothing could end a session that was already running. A card you
+disabled kept working. A card whose validity ran out kept working. Both only
+stopped when the customer happened to reconnect — which on an unlimited package
+could be hours.
+
+That is fixed, and it needs nothing from you: two jobs run every minute in
+`netlink-jobs`.
+
+```
+session.sweep       finds open sessions whose card is disabled or expired
+session.disconnect  sends the router a RADIUS Disconnect-Request on port 3799
+```
+
+**Data running out was already handled** and still is, by the router itself, from
+the limit we send it at login. What these two add is everything a date or an
+admin decision causes, which no packet ever announced.
+
+### What it needs to work
+
+`PROVISION_VAULT_KEY` must be set for `netlink-jobs`. It is what opens each
+router's RADIUS shared secret, and without the secret no Disconnect-Request can
+be signed.
+
+If it is missing, the jobs are **not scheduled at all** and the log says so once
+at start-up:
+
+```
+PROVISION_VAULT_KEY is not set, so no router's shared secret can be opened
+and sessions cannot be cut off.
+```
+
+That is deliberate. Scheduling work that can only fail would bury every real
+failure in a minute-by-minute stream of the same error.
+
+### When a customer stays online anyway
+
+Three different problems, and the session row tells you which:
+
+| What you see | What it means |
+|---|---|
+| nothing requested | nothing decided this session should end |
+| requested, never sent | we decided and could not deliver — tunnel down, router off, or the shared secret will not open |
+| sent, still connected | the router took the packet and ignored it. A RouterOS or configuration problem |
+
+The alert to watch is on the middle one. Every session in that state is a
+customer using data on a card you have already decided to stop.
+
+### What the router answers
+
+A **Disconnect-NAK** — "I have no such session" — is recorded as `refused` and is
+**not** a failure. It almost always means the customer had already gone, which is
+the outcome you wanted, reached without you.
+
+A reply that is not signed with the router's shared secret is recorded and
+flagged. It means either the secret is wrong or something else on the tunnel is
+answering for the router, and both are worth looking at the same day.
+
+### Retrying
+
+Five attempts, one a minute. After that the session is left alone and counted as
+undeliverable: a router that has been unreachable for five minutes is not coming
+back inside the window that matters, and the session closes on its own once the
+stale-session reaper notices it stopped reporting.
+
+---
+
 ## `-reason`, and why to bother
 
 Almost every command takes it:
 
 ```bash
-netlinkctl operator set -id <ID> -share-bps 2000 \
+netlinkctl operator rate -id <ID> -minor-per-gb 30000 \
                         -reason "renegotiated, see the signed addendum"
 ```
 
@@ -637,7 +921,7 @@ journalctl -u netlink-sync.service --since '1 hour ago'
 The message says what is wrong and carries a request id:
 
 ```
-error: revenue share 12000 is not between 0 and 10000 basis points
+error: a rate of 0 is not a price; what we pay per GB must be more than zero
   (request a1a5c366...)
 ```
 
@@ -653,7 +937,11 @@ in the log.
 | `no public key recorded yet, run confirm first` | the operator has not run the script, or you have not confirmed |
 | `That request is still being processed` | your retry arrived before the first finished; wait and retry |
 | `"suspend" is not an operator status` | it lists the four; you probably want `suspended` |
-| `nothing to change: give -name, -status or -share-bps` | `operator set` with no change to make |
+| `nothing to change: give -name or -status` | `operator set` with no change to make |
+| `a rate from <date> is already in the past and may have been billed at` | Add a new rate from a later date |
+| `That month has already been invoiced for this operator.` | Open the statement that exists; a month is issued once |
+| `the month starting <date> has not finished yet` | Wait until it is over — the 2nd or 3rd |
+| `there is N bytes of usage on <date> but no agreed rate for that day` | Set a rate covering that day, then issue |
 | `no token came back` | that account needs an SMS code, which this tool does not do |
 | `not signed in` | no token yet; run `netlinkctl login` |
 
@@ -675,11 +963,19 @@ The complete list. `netlinkctl` with no arguments prints a short version of this
 
 | | |
 |---|---|
-| `operator add` | **`-name`** `-share-bps 0` `-reason` |
+| `operator add` | **`-name`** `-rate-minor-per-gb 0` `-rate-from` `-reason` |
 | `operator list` | *(staff)* |
-| `operator set` | **`-id`** `-name` `-share-bps` `-status` `-reason` |
+| `operator set` | **`-id`** `-name` `-status` `-reason` |
+| `operator rate` | **`-id`** **`-minor-per-gb`** `-from` `-note` `-reason` |
+| `operator rates` | **`-id`** |
+| `statement preview` | **`-operator`** `-period` `-lines` |
+| `statement issue` | **`-operator`** `-period` `-note` `-reason` |
+| `statement list` | `-operator` |
+| `statement show` | **`-id`** |
+| `statement status` | **`-id`** **`-status`** `-reason` |
+| `statement claim` | **`-id`** **`-gb`** **`-amount-minor`** `-note` `-reason` |
 
-`operator set` changes only the flags you give. `-share-bps` accepts 0, which is
+`operator set` changes only the flags you give. `operator rate` refuses 0, which is
 why it is left alone unless named rather than defaulted to zero.
 
 ### site — staff

@@ -1,6 +1,7 @@
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
+  ReceiptText,
   Building2,
   Store,
   Router as RouterIcon,
@@ -40,6 +41,7 @@ const items: Item[] = [
   { to: '/routers', label: 'nav.routers', icon: RouterIcon },
   { to: '/sites', label: 'nav.sites', icon: Store },
   { to: '/operators', label: 'nav.operators', icon: Building2 },
+  { to: '/statements', label: 'nav.statements', icon: ReceiptText },
   { to: '/packages', label: 'nav.packages', icon: PackageIcon, adminOnly: true },
   { to: '/staff', label: 'nav.staff', icon: Users, adminOnly: true },
   { to: '/audit', label: 'nav.audit', icon: ScrollText, adminOnly: true },
