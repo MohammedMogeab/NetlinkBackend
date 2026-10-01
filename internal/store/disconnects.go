@@ -62,6 +62,7 @@ func (p *Postgres) PendingDisconnects(ctx context.Context, maxAttempts, limit in
 		JOIN radius_clients c ON c.router_id = s.router_id
 		WHERE s.ended_at IS NULL
 		  AND s.disconnect_requested_at IS NOT NULL
+		  AND s.disconnect_result IS DISTINCT FROM 'acked'
 		  AND s.disconnect_attempts < $1
 		  AND w.public_key IS NOT NULL
 		ORDER BY s.disconnect_requested_at
