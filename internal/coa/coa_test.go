@@ -139,12 +139,23 @@ type server struct {
 	// wrongSecret signs the reply with something else, to prove the client
 	// checks.
 	wrongSecret bool
+	// wrongIdentifier answers with a different identifier, signed correctly
+	// over that identifier — so the only thing left to reject it is the
+	// client's own identifier check.
+	wrongIdentifier bool
 }
 
 func listen(t *testing.T, replyAs byte) *server {
 	t.Helper()
+	return listenOn(t, replyAs, 0)
+}
 
-	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+// listenOn binds a chosen port. Only the default-port test needs one, and it
+// needs 3799 specifically, because that is the number under test.
+func listenOn(t *testing.T, replyAs byte, port int) *server {
+	t.Helper()
+
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,6 +199,9 @@ func (s *server) serve() {
 		reply := make([]byte, headerLen)
 		reply[0] = s.replyAs
 		reply[1] = packet[1]
+		if s.wrongIdentifier {
+			reply[1] = packet[1] + 1
+		}
 		binary.BigEndian.PutUint16(reply[2:4], headerLen)
 
 		sum := md5.New()
@@ -435,26 +449,60 @@ func TestWhatIsRefusedOutright(t *testing.T) {
 
 // A port is added when the address has none, because every caller reads it out of
 // wg_peers.allowed_ip, which is a bare address.
+// This is the only address shape production ever uses. PendingDisconnects
+// returns `host(w.allowed_ip)` — a bare tunnel address with no port — so if the
+// default is not applied, every disconnect in the system fails at net.Dial.
+//
+// ─── Why this binds 3799 instead of asserting a failure ──────────────────
+//
+// It used to point the client at a bare 127.0.0.1 and assert the packet never
+// arrived at a server listening on a random port. That passes whether or not
+// the default is applied: with no port, net.Dial fails on the address itself,
+// so nothing arrives either way. A mutation removing the default survived it.
+//
+// Proving a default port means something has to be listening on that port.
 func TestAnAddressWithNoPortGetsTheDefault(t *testing.T) {
-	s := listen(t, codeDisconnectACK)
-
-	host, port, err := net.SplitHostPort(s.addr)
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3799})
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("cannot bind 127.0.0.1:3799 on this machine: %v", err)
 	}
-	_ = port
+	_ = conn.Close()
 
-	// The fake server is not on 3799, so this must fail to reach it — proving
-	// the default was applied rather than the address being used bare.
+	s := listenOn(t, codeDisconnectACK, 3799)
+	tg := Target{Addr: "127.0.0.1", NASIdentifier: "nl-sanaa-01", Secret: testSecret}
+
+	if err := clientFor(s).Disconnect(context.Background(), tg, "abc"); err != nil {
+		t.Fatalf("err = %v, want nil. A bare address must reach 3799 — that is "+
+			"the only form PendingDisconnects produces.", err)
+	}
+	if len(s.got) != 1 {
+		t.Errorf("%d packets arrived on 3799, want 1", len(s.got))
+	}
+}
+
+// Each attempt uses its own identifier so a late reply to an earlier one cannot
+// answer for the current one. That only holds if the reply's identifier is
+// checked — otherwise a stale ACK from an attempt we had given up on would be
+// accepted, and we would record a session as ended while the customer browsed.
+//
+// The reply here is signed correctly over its own wrong identifier, so the
+// authenticator check cannot be what rejects it.
+func TestAReplyForAnotherIdentifierIsRefused(t *testing.T) {
+	s := listen(t, codeDisconnectACK)
+	s.wrongIdentifier = true
+
 	c := clientFor(s)
-	tg := Target{Addr: host, NASIdentifier: "nl-sanaa-01", Secret: testSecret}
+	c.Retries = 0 // one attempt, so the error is about the identifier
 
-	err = c.Disconnect(context.Background(), tg, "abc")
+	err := c.Disconnect(context.Background(), target(s), "abc")
 	if err == nil {
-		t.Skip("something is listening on 127.0.0.1:3799 on this machine")
+		t.Fatal("a reply for a different identifier was accepted as success")
 	}
-	if len(s.got) != 0 {
-		t.Error("the packet reached the test server, so no default port was added")
+	if errors.Is(err, ErrRefused) {
+		t.Errorf("err = %v; a mismatched identifier is not a refusal", err)
+	}
+	if !strings.Contains(err.Error(), "identifier") {
+		t.Errorf("err = %v, want it to say the identifier did not match", err)
 	}
 }
 
