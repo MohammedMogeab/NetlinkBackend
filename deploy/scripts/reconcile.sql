@@ -46,21 +46,52 @@ WHERE b.data_entitled IS DISTINCT FROM
 \echo '=== 2. Usage: does data_used match what was recorded? ==='
 \echo 'Expect no rows. A card here has been charged the wrong amount.'
 
+-- ─── Why sessions is in this query ───────────────────────────────────────
+--
+-- usage_events is no longer written on every accounting packet. Migration 0018
+-- accumulates usage on the session row and flushes it as one row every fifteen
+-- minutes, because 0004 sized the hypertable for that and nobody built it.
+--
+-- card_balances is still charged on every packet. So for up to fifteen minutes
+-- the snapshot legitimately runs ahead of usage_events by whatever is waiting in
+-- the accumulator. Without adding it back, every card with an open session reads
+-- as drifted, netlink_balance_reconciliation_drift is never zero, and the
+-- LedgerDrift alert fires from the first session forever — which is how an alert
+-- stops being read.
+--
+-- Only open sessions are counted. CloseSession and ReapStaleSessions both flush
+-- before they clear, so a CLOSED session holding a leftover accumulator means
+-- usage was charged and its row never written. Excluding those here is what
+-- makes that show up as drift instead of hiding it.
 WITH used AS (
     SELECT card_id,
            sum(delta_in_bytes + delta_out_bytes) AS bytes,
            sum(delta_seconds)                    AS seconds
     FROM usage_events
     GROUP BY card_id
+),
+waiting AS (
+    SELECT card_id,
+           sum(pending_in_bytes + pending_out_bytes) AS bytes,
+           sum(pending_seconds)                      AS seconds
+    FROM sessions
+    WHERE ended_at IS NULL
+    GROUP BY card_id
 )
+-- LEFT JOIN on used, where this was an inner join. A card whose first window has
+-- not flushed yet has a moved balance and no usage_events row at all, and an
+-- inner join skipped it — so introducing the accumulator would have introduced a
+-- blind spot exactly where the numbers are newest.
 SELECT b.card_id,
-       b.data_used AS snapshot_bytes,
-       u.bytes     AS ledger_bytes,
-       b.data_used - u.bytes AS difference
+       b.data_used                   AS snapshot_bytes,
+       COALESCE(u.bytes, 0)          AS recorded_bytes,
+       COALESCE(w.bytes, 0)          AS waiting_bytes,
+       b.data_used - COALESCE(u.bytes, 0) - COALESCE(w.bytes, 0) AS difference
 FROM card_balances b
-JOIN used u ON u.card_id = b.card_id
-WHERE b.data_used <> u.bytes
-   OR b.time_used <> u.seconds;
+LEFT JOIN used    u ON u.card_id = b.card_id
+LEFT JOIN waiting w ON w.card_id = b.card_id
+WHERE b.data_used <> COALESCE(u.bytes, 0) + COALESCE(w.bytes, 0)
+   OR b.time_used <> COALESCE(u.seconds, 0) + COALESCE(w.seconds, 0);
 
 \echo ''
 \echo '=== 3. Wallets: does the balance match the entries? ==='
@@ -103,11 +134,18 @@ WHERE s.id IS NULL;
 \echo '=== 6. The single number for monitoring ==='
 \echo 'netlink_balance_reconciliation_drift. Anything but 0 needs a person.'
 
+-- The first term must stay in step with section 2, including the accumulator
+-- and the LEFT JOINs. It was the same query with count(*) around it, and the two
+-- disagreeing would mean the gauge and the list of offending cards told
+-- different stories.
 SELECT (
     (SELECT count(*) FROM card_balances b
-      JOIN (SELECT card_id, sum(delta_in_bytes + delta_out_bytes) AS bytes
-              FROM usage_events GROUP BY card_id) u ON u.card_id = b.card_id
-     WHERE b.data_used <> u.bytes)
+      LEFT JOIN (SELECT card_id, sum(delta_in_bytes + delta_out_bytes) AS bytes
+                   FROM usage_events GROUP BY card_id) u ON u.card_id = b.card_id
+      LEFT JOIN (SELECT card_id, sum(pending_in_bytes + pending_out_bytes) AS bytes
+                   FROM sessions WHERE ended_at IS NULL
+                  GROUP BY card_id) w ON w.card_id = b.card_id
+     WHERE b.data_used <> COALESCE(u.bytes, 0) + COALESCE(w.bytes, 0))
   + (SELECT count(*) FROM wallets w
       LEFT JOIN (SELECT wallet_id, sum(delta_minor) AS total
                    FROM wallet_entries GROUP BY wallet_id) l ON l.wallet_id = w.id

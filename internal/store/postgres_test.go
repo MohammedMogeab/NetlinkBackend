@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/aaa"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/billing"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/domain"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
@@ -632,14 +633,22 @@ func TestApplyUsageMovesTheBalance(t *testing.T) {
 		t.Errorf("time_used = %d, want 600", timeUsed)
 	}
 
-	// And the usage row, which is what operator revenue share is built on.
-	var events int
-	if err := f.pool.QueryRow(ctx,
-		`SELECT count(*) FROM usage_events WHERE session_id=$1`, sid).Scan(&events); err != nil {
-		t.Fatal(err)
+	// One packet writes no usage_events row. It used to write one per packet,
+	// which is fifteen times what migration 0004 sized the table for. The usage
+	// is in the accumulator instead, and the test below proves it comes out.
+	rows, _, _ := recorded(t, f, sid)
+	if rows != 0 {
+		t.Errorf("%d usage rows after one packet, want 0 — usage accumulates "+
+			"on the session row until the window is up", rows)
 	}
-	if events != 1 {
-		t.Errorf("%d usage rows, want 1", events)
+
+	in, _, secs, since := pendingOn(t, f, sid)
+	if in != delta.InputBytes || secs != 600 {
+		t.Errorf("accumulator holds %d bytes and %d seconds, want %d and 600",
+			in, secs, delta.InputBytes)
+	}
+	if since == nil {
+		t.Error("pending_since was not set, so nothing will ever flush this window")
 	}
 }
 
@@ -738,5 +747,358 @@ func TestReapStaleSessions(t *testing.T) {
 	}
 	if !res.Granted {
 		t.Error("the card is still locked after its session was reaped")
+	}
+}
+
+// ─── The usage accumulator ───────────────────────────────────────────────
+//
+// Migration 0004 sized usage_events for one row per session every fifteen
+// minutes and wrote, above the table, that the Go service would keep the
+// numbers in memory to achieve it. Nothing did: a row went in on every
+// accounting packet, and internal/aaa asks routers for one a minute.
+//
+// What follows is the behaviour migration 0018 introduced. Two things are
+// being protected at once, and they pull in opposite directions:
+//
+//	fewer rows      the table has to stop growing fifteen times too fast
+//	no lost bytes   every byte charged to a customer is a byte an operator
+//	                invoices us for, so usage that never reaches usage_events
+//	                is money we pay twice and cannot explain
+//
+// So most of these tests are about the second one.
+
+// pendingOn reads the accumulator straight from the row, on a connection the
+// code under test is not holding.
+//
+// That is the point of the test as much as the values are: if these numbers
+// were kept in memory, as 0004 proposed, there would be nothing here to read
+// and a restart would drop them.
+func pendingOn(t *testing.T, f *fixture, sessionID uuid.UUID) (in, out, secs int64, since *time.Time) {
+	t.Helper()
+	const q = `
+		SELECT pending_in_bytes, pending_out_bytes, pending_seconds, pending_since
+		FROM sessions WHERE id = $1`
+	if err := f.pool.QueryRow(context.Background(), q, sessionID).
+		Scan(&in, &out, &secs, &since); err != nil {
+		t.Fatalf("read accumulator: %v", err)
+	}
+	return in, out, secs, since
+}
+
+// recorded is what reached usage_events for a session: how many rows, and the
+// totals carried on them.
+func recorded(t *testing.T, f *fixture, sessionID uuid.UUID) (rows int, bytes, secs int64) {
+	t.Helper()
+	const q = `
+		SELECT count(*),
+		       COALESCE(sum(delta_in_bytes + delta_out_bytes), 0),
+		       COALESCE(sum(delta_seconds), 0)
+		FROM usage_events WHERE session_id = $1`
+	if err := f.pool.QueryRow(context.Background(), q, sessionID).
+		Scan(&rows, &bytes, &secs); err != nil {
+		t.Fatalf("read usage rows: %v", err)
+	}
+	return rows, bytes, secs
+}
+
+func dataUsed(t *testing.T, f *fixture) (bytes, secs int64) {
+	t.Helper()
+	if err := f.pool.QueryRow(context.Background(),
+		`SELECT data_used, time_used FROM card_balances WHERE card_id = $1`,
+		f.card).Scan(&bytes, &secs); err != nil {
+		t.Fatalf("read balance: %v", err)
+	}
+	return bytes, secs
+}
+
+// stream sends one accounting packet a minute, the way a router does.
+//
+// RADIUS counters are cumulative for the life of a session, so each packet
+// carries the running total and the delta is the increment. bytesEach is kept
+// small enough that the 32-bit octets field never wraps, because the gigaword
+// pairing is tested elsewhere and is not what these tests are about.
+func stream(t *testing.T, f *fixture, sessionID uuid.UUID, start time.Time,
+	packets int, bytesEach, secsEach int64) (lastAt time.Time) {
+	t.Helper()
+	ctx := context.Background()
+
+	var totalBytes, totalSecs int64
+	for i := 0; i < packets; i++ {
+		totalBytes += bytesEach
+		totalSecs += secsEach
+		lastAt = start.Add(time.Duration(i) * time.Minute)
+
+		_, err := f.pg.ApplyUsage(ctx, aaa.Usage{
+			SessionID:  sessionID,
+			CardID:     f.card,
+			RouterID:   f.routerA,
+			OperatorID: f.operator,
+			Delta:      domain.Delta{InputBytes: bytesEach, Seconds: secsEach},
+			Raw: domain.SessionCounters{
+				InputOctets:    uint32(totalBytes),
+				SessionSeconds: totalSecs,
+			},
+			At: lastAt,
+		})
+		if err != nil {
+			t.Fatalf("packet %d of %d: %v", i+1, packets, err)
+		}
+	}
+	return lastAt
+}
+
+// openAt is a session started at a chosen moment, so a test can place one
+// either side of a date boundary.
+func openAt(t *testing.T, f *fixture, acct string, at time.Time) uuid.UUID {
+	t.Helper()
+	id, err := f.pg.OpenSession(context.Background(), aaa.SessionOpen{
+		CardID: f.card, RouterID: f.routerA, OperatorID: f.operator,
+		AcctSessionID: acct, At: at,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// The headline: twenty packets used to be twenty rows.
+func TestAnHourOfPacketsIsNotAnHourOfRows(t *testing.T) {
+	f := seed(t)
+	start := time.Now().Add(-time.Hour).Truncate(time.Minute)
+	sid := openAt(t, f, "8a2f0010", start)
+
+	const perMinute = 1_000_000 // 1 MB a minute, nowhere near a wrap
+	stream(t, f, sid, start, 20, perMinute, 60)
+
+	rows, _, _ := recorded(t, f, sid)
+
+	// Twenty packets cross the fifteen-minute mark once, so exactly one row.
+	// Before 0018 this was twenty — which at 50,000 customers is the 72 million
+	// rows a day migration 0004 warned about in writing.
+	if rows != 1 {
+		t.Errorf("%d usage rows from 20 packets, want 1", rows)
+	}
+}
+
+// The invariant the nightly reconciliation depends on. If this is ever false,
+// netlink_balance_reconciliation_drift is non-zero and somebody is woken up.
+func TestWhatWasChargedIsEitherRecordedOrStillWaiting(t *testing.T) {
+	f := seed(t)
+	start := time.Now().Add(-time.Hour).Truncate(time.Minute)
+	sid := openAt(t, f, "8a2f0011", start)
+
+	const perMinute = 1_000_000
+	stream(t, f, sid, start, 20, perMinute, 60)
+
+	usedBytes, usedSecs := dataUsed(t, f)
+	_, recBytes, recSecs := recorded(t, f, sid)
+	in, out, pendSecs, _ := pendingOn(t, f, sid)
+
+	// data_used moves on every packet; usage_events lags by whatever is in the
+	// accumulator. The two must add up to it exactly, because that sum is what
+	// reconcile.sql section 2 compares and what an operator is paid from.
+	if got := recBytes + in + out; got != usedBytes {
+		t.Errorf("recorded %d + waiting %d = %d bytes, but the customer was "+
+			"charged %d. The difference is usage nobody will ever be paid for.",
+			recBytes, in+out, got, usedBytes)
+	}
+	if got := recSecs + pendSecs; got != usedSecs {
+		t.Errorf("recorded %d + waiting %d = %d seconds, charged %d",
+			recSecs, pendSecs, got, usedSecs)
+	}
+	if want := int64(20) * perMinute; usedBytes != want {
+		t.Errorf("data_used = %d, want %d — the balance must still move on "+
+			"every packet, or a customer who runs out is not cut off",
+			usedBytes, want)
+	}
+}
+
+// Statements bucket usage by Asia/Aden day, so which timestamp the flushed row
+// carries decides which day — and at a month end, which invoice.
+func TestTheFlushedRowIsStampedWhenTheWindowOpened(t *testing.T) {
+	f := seed(t)
+	start := time.Now().Add(-time.Hour).Truncate(time.Minute)
+	sid := openAt(t, f, "8a2f0012", start)
+
+	const perMinute = 1_000_000
+	stream(t, f, sid, start, 16, perMinute, 60)
+
+	var at time.Time
+	if err := f.pool.QueryRow(context.Background(),
+		`SELECT time FROM usage_events WHERE session_id = $1`, sid).
+		Scan(&at); err != nil {
+		t.Fatalf("expected one flushed row: %v", err)
+	}
+
+	// The window opened on the first packet. Stamping it at the flush instead
+	// would move fifteen minutes of traffic forward, and a window that opened
+	// before midnight into the next day.
+	if !at.Equal(start) {
+		t.Errorf("row stamped %s, want the window start %s",
+			at.UTC().Format(time.RFC3339), start.UTC().Format(time.RFC3339))
+	}
+}
+
+// The expensive case: a window left to span midnight on the first of a month
+// puts its whole content into the wrong invoice.
+func TestAWindowIsClosedAtTheAdenDayBoundary(t *testing.T) {
+	f := seed(t)
+	aden := billing.MustLocation()
+
+	// Five minutes before the end of October, Aden time. Two packets, seven
+	// minutes apart — far short of fifteen, so only the date can flush this.
+	start := time.Date(2026, 10, 31, 23, 55, 0, 0, aden)
+	sid := openAt(t, f, "8a2f0013", start)
+
+	const perMinute = 1_000_000
+	stream(t, f, sid, start, 1, perMinute, 60)
+
+	if rows, _, _ := recorded(t, f, sid); rows != 0 {
+		t.Fatalf("%d rows after one packet, want 0", rows)
+	}
+
+	// 00:02 on 1 November: a different day, a different month, a different
+	// statement.
+	stream(t, f, sid, start.Add(7*time.Minute), 1, perMinute, 60)
+
+	var at time.Time
+	if err := f.pool.QueryRow(context.Background(),
+		`SELECT time FROM usage_events WHERE session_id = $1`, sid).
+		Scan(&at); err != nil {
+		t.Fatalf("the window was not closed at the date boundary: %v", err)
+	}
+
+	y, m, d := at.In(aden).Date()
+	if y != 2026 || m != time.October || d != 31 {
+		t.Errorf("the flushed row falls on %04d-%02d-%02d in Aden, want "+
+			"2026-10-31. October's traffic has been billed to November.",
+			y, m, d)
+	}
+}
+
+// Most sessions do not last a multiple of fifteen minutes, so most end with
+// usage still waiting. On a short session that is all of it.
+func TestClosingASessionWritesTheUsageStillWaiting(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	start := time.Now().Add(-10 * time.Minute).Truncate(time.Minute)
+	sid := openAt(t, f, "8a2f0014", start)
+
+	const perMinute = 1_000_000
+	last := stream(t, f, sid, start, 5, perMinute, 60)
+
+	if rows, _, _ := recorded(t, f, sid); rows != 0 {
+		t.Fatalf("%d rows before the Stop, want 0", rows)
+	}
+
+	if err := f.pg.CloseSession(ctx, sid, "User-Request", last); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, bytes, secs := recorded(t, f, sid)
+	if rows != 1 {
+		t.Fatalf("%d usage rows after the Stop, want 1. A five-minute session "+
+			"would otherwise be served, charged, and never billed.", rows)
+	}
+	if want := int64(5) * perMinute; bytes != want {
+		t.Errorf("the flushed row carries %d bytes, want %d", bytes, want)
+	}
+	if secs != 300 {
+		t.Errorf("the flushed row carries %d seconds, want 300", secs)
+	}
+
+	in, out, pendSecs, since := pendingOn(t, f, sid)
+	if in != 0 || out != 0 || pendSecs != 0 || since != nil {
+		t.Errorf("the accumulator was not cleared: %d/%d/%d since=%v. "+
+			"Left behind, it is counted again at the next flush and an "+
+			"operator is paid twice.", in, out, pendSecs, since)
+	}
+}
+
+// A router retransmits when our answer is lost. Paying an operator twice for
+// the same bytes is the failure to avoid.
+func TestARepeatedStopDoesNotWriteTheUsageTwice(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	start := time.Now().Add(-10 * time.Minute).Truncate(time.Minute)
+	sid := openAt(t, f, "8a2f0015", start)
+
+	const perMinute = 1_000_000
+	last := stream(t, f, sid, start, 5, perMinute, 60)
+
+	for i := 0; i < 3; i++ {
+		if err := f.pg.CloseSession(ctx, sid, "User-Request", last); err != nil {
+			t.Fatalf("Stop %d: %v", i+1, err)
+		}
+	}
+
+	rows, bytes, _ := recorded(t, f, sid)
+	if rows != 1 {
+		t.Errorf("%d usage rows after three Stop packets, want 1", rows)
+	}
+	if want := int64(5) * perMinute; bytes != want {
+		t.Errorf("%d bytes recorded, want %d", bytes, want)
+	}
+}
+
+// The worst case to lose: a router that loses power sends no Stop at all, so
+// the only thing that closes the session is the reaper.
+func TestAReapedSessionKeepsTheUsageItHadWaiting(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Minute)
+	start := now.Add(-20 * time.Minute)
+
+	sid := openAt(t, f, "8a2f0016", start)
+
+	// Five minutes of traffic, then the power goes. last_seen_at stays at the
+	// final packet, which is what makes the session stale.
+	const perMinute = 1_000_000
+	stream(t, f, sid, start, 5, perMinute, 60)
+
+	if rows, _, _ := recorded(t, f, sid); rows != 0 {
+		t.Fatalf("%d rows before the reap, want 0", rows)
+	}
+
+	if _, err := f.pg.ReapStaleSessions(ctx, now, 3*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, bytes, secs := recorded(t, f, sid)
+	if rows != 1 {
+		t.Fatalf("%d usage rows after the reap, want 1. The usage was charged "+
+			"to the customer and would never have been billed to us.", rows)
+	}
+	if want := int64(5) * perMinute; bytes != want {
+		t.Errorf("the flushed row carries %d bytes, want %d", bytes, want)
+	}
+	if secs != 300 {
+		t.Errorf("the flushed row carries %d seconds, want 300", secs)
+	}
+
+	// And the reconciliation invariant still holds afterwards.
+	usedBytes, _ := dataUsed(t, f)
+	in, out, _, _ := pendingOn(t, f, sid)
+	if got := bytes + in + out; got != usedBytes {
+		t.Errorf("recorded %d + waiting %d = %d, charged %d",
+			bytes, in+out, got, usedBytes)
+	}
+}
+
+// A session with nothing waiting must not produce an empty row. A zero-byte
+// usage_events row is a row somebody has to explain.
+func TestClosingAnIdleSessionWritesNoUsageRow(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Minute)
+
+	sid := openAt(t, f, "8a2f0017", now)
+
+	if err := f.pg.CloseSession(ctx, sid, "User-Request", now); err != nil {
+		t.Fatal(err)
+	}
+
+	if rows, _, _ := recorded(t, f, sid); rows != 0 {
+		t.Errorf("%d usage rows for a session that used nothing, want 0", rows)
 	}
 }

@@ -539,14 +539,131 @@ func (p *Postgres) RequestDisconnect(ctx context.Context, sessionID uuid.UUID,
 	return err
 }
 
-// ApplyUsage removes the delta from the balance and records the usage.
+// ─── The usage accumulator ───────────────────────────────────────────────
 //
-// All of it in one transaction. If the balance moves but the usage row is
-// lost, the two disagree and the nightly reconciliation raises an alarm for
+// Migration 0004 sized usage_events for one row per session every 15 minutes
+// and said the Go service would keep the numbers in memory to achieve it.
+// Nothing did, so a row went in on every accounting packet — fifteen times the
+// planned volume, because internal/aaa asks for Acct-Interim-Interval: 60.
+//
+// The accumulator lives on the session row rather than in memory, which is
+// migration 0018's subject. The short version: a crash would drop up to fifteen
+// minutes of usage for every open session at once, and that usage is money owed
+// to an operator.
+
+// flushEvery is how long usage waits on the session row before it becomes a
+// usage_events row.
+//
+// Fifteen minutes because that is the figure migration 0004 sized the
+// hypertable, its compression policy and its retention policy for. Changing it
+// here without revisiting those is how the table quietly outgrows them again.
+const flushEvery = 15 * time.Minute
+
+// The Aden timezone this uses is billingLoc, declared once in rates.go. It is
+// resolved at package init rather than per call because flushDue runs on every
+// accounting packet, which is the busiest path in the system.
+
+// pendingUsage is one accumulated window, ready to become a row.
+type pendingUsage struct {
+	SessionID  uuid.UUID
+	CardID     uuid.UUID
+	RouterID   uuid.UUID
+	OperatorID uuid.UUID
+
+	// Since is the window start, and the timestamp the row carries. See
+	// flushPending for why it is not the flush moment.
+	Since time.Time
+
+	InBytes  int64
+	OutBytes int64
+	Seconds  int64
+}
+
+func (w pendingUsage) empty() bool {
+	return w.Since.IsZero() ||
+		(w.InBytes == 0 && w.OutBytes == 0 && w.Seconds == 0)
+}
+
+// flushDue says whether an accumulated window should become a row now.
+//
+// Two reasons, and the second one is about money.
+//
+//	the window is full          fifteen minutes, the whole point
+//	the Aden day has changed    a window may not span two billing days
+//
+// The day check matters because store.Statements buckets usage by Asia/Aden day
+// and sums those days into a month. A window left to span midnight on the first
+// of a month would put its whole content — up to fifteen minutes for every
+// session online at the time — into the wrong invoice.
+//
+// Flushing at the boundary bounds that error to one interim interval, which is
+// the single packet that genuinely straddles midnight and cannot be split
+// without per-second data no router sends us.
+func flushDue(since, at time.Time) bool {
+	if since.IsZero() {
+		return false
+	}
+	if at.Sub(since) >= flushEvery {
+		return true
+	}
+
+	sy, sm, sd := since.In(billingLoc).Date()
+	ay, am, ad := at.In(billingLoc).Date()
+	return sy != ay || sm != am || sd != ad
+}
+
+// flushPending writes an accumulated window as one usage_events row and clears
+// the accumulator.
+//
+// Both statements, always in the caller's transaction. If the row went in and
+// the clearing did not, the usage would be written again at the next flush and
+// an operator would be paid twice for it; if the clearing went in and the row
+// did not, we would pay nothing for bytes we had already charged a customer
+// for. Neither is allowed to happen alone.
+//
+// The row is timestamped at the window START, not at the flush. Statements
+// bucket by Asia/Aden day, so a window that opened at 23:52 and flushes at
+// 00:07 belongs to the earlier day — which is the day its traffic was served.
+func flushPending(ctx context.Context, tx pgx.Tx, w pendingUsage) error {
+	const ev = `
+		INSERT INTO usage_events (
+			time, card_id, router_id, operator_id, session_id,
+			delta_in_bytes, delta_out_bytes, delta_seconds)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
+
+	if _, err := tx.Exec(ctx, ev,
+		w.Since, w.CardID, w.RouterID, w.OperatorID, w.SessionID,
+		w.InBytes, w.OutBytes, w.Seconds); err != nil {
+		return fmt.Errorf("flush usage: %w", err)
+	}
+
+	const clear = `
+		UPDATE sessions
+		SET pending_in_bytes  = 0,
+		    pending_out_bytes = 0,
+		    pending_seconds   = 0,
+		    pending_since     = NULL
+		WHERE id = $1`
+
+	if _, err := tx.Exec(ctx, clear, w.SessionID); err != nil {
+		return fmt.Errorf("clear usage accumulator: %w", err)
+	}
+	return nil
+}
+
+// ApplyUsage removes the delta from the balance and accumulates the usage.
+//
+// All of it in one transaction. If the balance moves but the accumulator does
+// not, the two disagree and the nightly reconciliation raises an alarm for
 // something that was really a crash halfway through.
+//
 // It returns the balance after the update. The row is already locked by that
 // update inside this transaction, so RETURNING it costs nothing and saves the
 // caller a second query on the busiest path in the system.
+//
+// The usage_events row is written every fifteenth packet or so rather than every
+// packet — see flushEvery. The balance is still charged on every one, so nothing
+// about when a customer is cut off has changed.
 func (p *Postgres) ApplyUsage(ctx context.Context, u aaa.Usage) (domain.Balance, error) {
 	var zero domain.Balance
 
@@ -556,24 +673,42 @@ func (p *Postgres) ApplyUsage(ctx context.Context, u aaa.Usage) (domain.Balance,
 	}
 	defer tx.Rollback(ctx)
 
-	// 1. The session's absolute counters, from the raw RADIUS pairs.
+	// 1. The session's absolute counters, from the raw RADIUS pairs, and the
+	//    accumulator in the same statement — this UPDATE was happening anyway.
+	//
+	//    COALESCE on pending_since opens a window on the first packet after a
+	//    flush and leaves it alone afterwards, so it stays the window start.
+	//
+	//    router_id and operator_id are read back rather than taken from the
+	//    caller: the accumulated window belongs to the session, and a flush
+	//    must credit the session's own router even if it is triggered by a
+	//    packet that resolved one some other way.
 	const sess = `
 		UPDATE sessions
-		SET input_bytes      = $2,
-		    output_bytes     = $3,
-		    duration_seconds = $4,
-		    last_seen_at     = $5
+		SET input_bytes       = $2,
+		    output_bytes      = $3,
+		    duration_seconds  = $4,
+		    last_seen_at      = $5,
+		    pending_in_bytes  = pending_in_bytes  + $6,
+		    pending_out_bytes = pending_out_bytes + $7,
+		    pending_seconds   = pending_seconds   + $8,
+		    pending_since     = COALESCE(pending_since, $5)
 		WHERE id = $1
-		RETURNING card_id`
+		RETURNING card_id, router_id, operator_id,
+		          pending_in_bytes, pending_out_bytes, pending_seconds,
+		          pending_since`
 
-	var cardID uuid.UUID
+	window := pendingUsage{SessionID: u.SessionID}
 	err = tx.QueryRow(ctx, sess,
 		u.SessionID, u.Raw.InputBytes(), u.Raw.OutputBytes(),
 		u.Raw.SessionSeconds, u.At,
-	).Scan(&cardID)
+		u.Delta.InputBytes, u.Delta.OutputBytes, u.Delta.Seconds,
+	).Scan(&window.CardID, &window.RouterID, &window.OperatorID,
+		&window.InBytes, &window.OutBytes, &window.Seconds, &window.Since)
 	if err != nil {
 		return zero, fmt.Errorf("update session: %w", err)
 	}
+	cardID := window.CardID
 
 	// 2. The balance. Only the delta, never the absolute value.
 	const bal = `
@@ -598,17 +733,12 @@ func (p *Postgres) ApplyUsage(ctx context.Context, u aaa.Usage) (domain.Balance,
 		return zero, fmt.Errorf("update balance: %w", err)
 	}
 
-	// 3. The usage row, for reports and operator revenue share.
-	const ev = `
-		INSERT INTO usage_events (
-			time, card_id, router_id, operator_id, session_id,
-			delta_in_bytes, delta_out_bytes, delta_seconds)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
-
-	if _, err := tx.Exec(ctx, ev,
-		u.At, cardID, u.RouterID, u.OperatorID, u.SessionID,
-		u.Delta.InputBytes, u.Delta.OutputBytes, u.Delta.Seconds); err != nil {
-		return zero, fmt.Errorf("insert usage: %w", err)
+	// 3. The usage row, for reports and what we owe operators — but only when
+	//    the window is up. Fourteen packets out of fifteen stop at step 1.
+	if flushDue(window.Since, u.At) {
+		if err := flushPending(ctx, tx, window); err != nil {
+			return zero, err
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -617,7 +747,20 @@ func (p *Postgres) ApplyUsage(ctx context.Context, u aaa.Usage) (domain.Balance,
 	return after, nil
 }
 
-// CloseSession records an Accounting-Stop and frees the lease.
+// CloseSession records an Accounting-Stop, flushes the accumulator and frees
+// the lease.
+//
+// ─── Why the accumulator is read before the row is closed ────────────────
+//
+// Most sessions do not last a multiple of fifteen minutes, so most end with
+// usage still waiting. Without this, every session would lose its last partial
+// window — usage already charged to the customer and already owed to an
+// operator, with no row to show for it. On short sessions that is all of it.
+//
+// It cannot be done in the UPDATE below, because an UPDATE's RETURNING gives
+// the new values and this needs the old ones. So the row is locked and read
+// first, in the same transaction, and FOR UPDATE is what stops a late
+// accounting packet adding to a window between the read and the clearing.
 func (p *Postgres) CloseSession(ctx context.Context, sessionID uuid.UUID,
 	cause string, at time.Time) error {
 
@@ -627,9 +770,49 @@ func (p *Postgres) CloseSession(ctx context.Context, sessionID uuid.UUID,
 	}
 	defer tx.Rollback(ctx)
 
+	const take = `
+		SELECT card_id, router_id, operator_id,
+		       pending_in_bytes, pending_out_bytes, pending_seconds, pending_since
+		FROM sessions
+		WHERE id = $1 AND ended_at IS NULL
+		FOR UPDATE`
+
+	// pending_since is NULL whenever nothing is waiting — a session that used
+	// no data, or one closing immediately after a flush. ApplyUsage can scan it
+	// straight into a time.Time because its COALESCE always writes a value;
+	// here there may be none, so it is read as a pointer and left zero.
+	// pendingUsage.empty() treats a zero Since as nothing to flush.
+	window := pendingUsage{SessionID: sessionID}
+	var since *time.Time
+
+	err = tx.QueryRow(ctx, take, sessionID).Scan(
+		&window.CardID, &window.RouterID, &window.OperatorID,
+		&window.InBytes, &window.OutBytes, &window.Seconds, &since)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Already closed, or never existed. A repeated Stop packet lands here,
+		// and its accumulator was flushed by the first one.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if since != nil {
+		window.Since = *since
+	}
+
+	if !window.empty() {
+		if err := flushPending(ctx, tx, window); err != nil {
+			return err
+		}
+	}
+
 	const q = `
 		UPDATE sessions
-		SET ended_at = $2, terminate_cause = NULLIF($3,'')
+		SET ended_at = $2, terminate_cause = NULLIF($3,''),
+		    pending_in_bytes  = 0,
+		    pending_out_bytes = 0,
+		    pending_seconds   = 0,
+		    pending_since     = NULL
 		WHERE id = $1 AND ended_at IS NULL
 		RETURNING card_id, fencing_token`
 
@@ -688,15 +871,58 @@ func (p *Postgres) CloseSession(ctx context.Context, sessionID uuid.UUID,
 // is removed. A NULL token matches nothing, which is the right answer: a
 // session we cannot tie to a grant leaves the lease alone and it expires on
 // its own.
+// ─── Why the accumulator is flushed here too ─────────────────────────────
+//
+// This is the path a router that lost power takes, and it is the path where
+// losing the accumulator would hurt most: nobody sent a Stop, so CloseSession
+// never runs, and whatever was waiting on the row is the usage from the minutes
+// before the power went. Dropping it would mean the busiest failure in the
+// system is also the one that quietly stops billing.
+//
+// ─── Why it is all one statement ─────────────────────────────────────────
+//
+// `stale` is a CTE with FOR UPDATE, so every row is locked before anything is
+// written, and it is referenced twice — which stops PostgreSQL inlining it. The
+// two writers therefore both read the same materialised snapshot of the rows as
+// they were: `flushed` sees the accumulator, `closed` then clears it. Splitting
+// this into two statements would leave a gap in which a late accounting packet
+// could add to a window that the second statement then zeroed.
 func (p *Postgres) ReapStaleSessions(ctx context.Context, now time.Time,
 	older time.Duration) (int64, error) {
 
 	const q = `
-		WITH dead AS (
-			UPDATE sessions
-			SET ended_at = last_seen_at, terminate_cause = 'Lost-Carrier'
+		WITH stale AS (
+			SELECT id, card_id, router_id, operator_id, fencing_token,
+			       last_seen_at,
+			       pending_in_bytes, pending_out_bytes, pending_seconds,
+			       pending_since
+			FROM sessions
 			WHERE ended_at IS NULL AND last_seen_at < $1
-			RETURNING card_id, fencing_token
+			FOR UPDATE
+		),
+		flushed AS (
+			INSERT INTO usage_events (
+				time, card_id, router_id, operator_id, session_id,
+				delta_in_bytes, delta_out_bytes, delta_seconds)
+			SELECT pending_since, card_id, router_id, operator_id, id,
+			       pending_in_bytes, pending_out_bytes, pending_seconds
+			FROM stale
+			WHERE pending_since IS NOT NULL
+			  AND (pending_in_bytes > 0
+			    OR pending_out_bytes > 0
+			    OR pending_seconds > 0)
+		),
+		dead AS (
+			UPDATE sessions s
+			SET ended_at          = s.last_seen_at,
+			    terminate_cause   = 'Lost-Carrier',
+			    pending_in_bytes  = 0,
+			    pending_out_bytes = 0,
+			    pending_seconds   = 0,
+			    pending_since     = NULL
+			FROM stale
+			WHERE s.id = stale.id
+			RETURNING s.card_id, stale.fencing_token
 		)
 		DELETE FROM card_leases l
 		USING dead d
