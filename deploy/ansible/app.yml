@@ -484,6 +484,22 @@
     #
     # Run before the new code starts, and as a role that may change the
     # schema — which the application role deliberately cannot.
+    #
+    # Tagged, so the schema can be moved without the rest of a deploy:
+    #
+    #   ansible-playbook -i inventory.ini app.yml --tags migrations \
+    #       -e @../secrets/production.yaml
+    #
+    # That is a real situation and not a convenience. Every migration so far is
+    # additive — new tables, new columns that are nullable or have a default —
+    # so the running containers keep working on the new schema and simply do not
+    # read the new parts. Applying the schema first and the code after means the
+    # window where the two disagree is one the OLD code is in, which it can
+    # survive; the other order gives new code a column that is not there yet.
+    #
+    # It also keeps the one implementation of "what a migration run is". A
+    # hand-rolled psql loop over the files would skip the checksum ledger below,
+    # and then the next full deploy would have no record that these ever ran.
 
     - name: Somewhere postgres can read
       ansible.builtin.file:
@@ -492,6 +508,7 @@
         owner: postgres
         group: postgres
         mode: "0750"
+      tags: migrations
 
     - name: Copy migrations
       ansible.builtin.copy:
@@ -500,6 +517,7 @@
         owner: postgres
         group: postgres
         mode: "0640"
+      tags: migrations
 
     # Apply only what has not been applied, and record what was.
     #
@@ -568,6 +586,13 @@
         executable: /bin/bash
       register: migrate
       changed_when: "'MIGRATIONS_APPLIED=0' not in migrate.stdout"
+      tags: migrations
+
+    # So a --tags migrations run says what it did instead of only "changed".
+    - name: What the migration run reported
+      ansible.builtin.debug:
+        var: migrate.stdout_lines
+      tags: migrations
 
     # ─── Start ───────────────────────────────────────────────────────────
 
