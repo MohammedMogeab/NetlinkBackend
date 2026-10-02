@@ -1127,7 +1127,7 @@ func toAdminPackage(p store.Package) adminPackageResponse {
 }
 
 func describeAdminLimit(dataBytes, timeSeconds *int64) string {
-	const gb = 1024 * 1024 * 1024
+	const gb = billing.BytesPerGB
 	switch {
 	case dataBytes == nil && timeSeconds == nil:
 		return "unlimited"

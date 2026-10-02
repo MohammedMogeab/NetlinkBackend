@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/billing"
 )
 
 // Admin is the write side of everything the team does.
@@ -816,7 +817,7 @@ func (a *Admin) ListPackages(ctx context.Context, includeRetired bool) ([]Packag
 
 // describePackageLimit says what a package gives, in words.
 func describePackageLimit(dataBytes, timeSeconds *int64) string {
-	const gb = 1024 * 1024 * 1024
+	const gb = billing.BytesPerGB
 	switch {
 	case dataBytes == nil && timeSeconds == nil:
 		return "unlimited"

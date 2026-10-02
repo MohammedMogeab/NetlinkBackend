@@ -66,6 +66,15 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	// The only non-stdlib import in this file, and it is one constant.
+	//
+	// netlinkctl is otherwise deliberately stdlib-only, because it is
+	// cross-compiled for five platforms and lands on laptops that have never
+	// had Go. One shared definition of what a GB is beats keeping that
+	// property: this file used to say 1024*1024*1024 while internal/billing
+	// said 10^9, so a package was sold in GiB and invoiced in GB.
+	"github.com/MohammedMogeab/NetlinkBackend/internal/billing"
 )
 
 // version is stamped in at build time:
@@ -1174,7 +1183,7 @@ func cmdPackageAdd(args []string) error {
 	// unlimited — they are different answers and this is where a person types
 	// the difference.
 	if *dataGB > 0 {
-		body["dataLimitBytes"] = int64(*dataGB * 1024 * 1024 * 1024)
+		body["dataLimitBytes"] = int64(*dataGB * billing.BytesPerGB)
 	}
 	if *hours > 0 {
 		body["timeLimitSeconds"] = int64(*hours * 3600)
