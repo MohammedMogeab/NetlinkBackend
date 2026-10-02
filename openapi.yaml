@@ -8,10 +8,18 @@
 #  are called out in the description text rather than smoothed over, because
 #  the point of this file is to be given to a client developer.
 #
-#  View it with any of:
-#    npx @redocly/cli preview-docs openapi.yaml
+#  Checked against Redocly CLI 2.57.0. Each of these was run:
+#
 #    npx @redocly/cli lint openapi.yaml
-#    docker run -p 8080:8080 -e SWAGGER_JSON=/s/openapi.yaml -v "$PWD:/s" swaggerapi/swagger-ui
+#    npx @redocly/cli build-docs openapi.yaml -o api.html
+#    npx @redocly/cli bundle openapi.yaml -o openapi.json
+#
+#  build-docs writes one self-contained HTML file — no server, no network once
+#  it exists, so it can be sent to somebody who does not have the repo.
+#
+#  `preview-docs` is NOT the command. It was the name in Redocly CLI 1.x and
+#  was removed in 2.x; it now exits 255 and prints the usage. The replacements
+#  are `build-docs` for a file and `preview` for a live Redocly project.
 
 openapi: 3.1.0
 
