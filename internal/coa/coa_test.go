@@ -145,14 +145,29 @@ type server struct {
 	wrongIdentifier bool
 }
 
-func listen(t *testing.T, replyAs byte) *server {
+// The misbehaviours a test can ask the fake router for.
+//
+// They are options rather than fields a test sets afterwards because serve()
+// reads them on another goroutine. Two tests used to do
+//
+//	s := listen(t, codeDisconnectACK)
+//	s.wrongSecret = true
+//
+// which writes a field the listener is already reading — a data race, and one
+// that only showed up under `go test -race` in CI. Passing them in means the
+// server is fully configured before anything can read it, so the race cannot
+// be written in the first place.
+func signWithTheWrongSecret(s *server)      { s.wrongSecret = true }
+func answerWithAnotherIdentifier(s *server) { s.wrongIdentifier = true }
+
+func listen(t *testing.T, replyAs byte, opts ...func(*server)) *server {
 	t.Helper()
-	return listenOn(t, replyAs, 0)
+	return listenOn(t, replyAs, 0, opts...)
 }
 
 // listenOn binds a chosen port. Only the default-port test needs one, and it
 // needs 3799 specifically, because that is the number under test.
-func listenOn(t *testing.T, replyAs byte, port int) *server {
+func listenOn(t *testing.T, replyAs byte, port int, opts ...func(*server)) *server {
 	t.Helper()
 
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
@@ -166,8 +181,12 @@ func listenOn(t *testing.T, replyAs byte, port int) *server {
 		replyAs: replyAs,
 		secret:  testSecret,
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
 	t.Cleanup(func() { _ = conn.Close() })
 
+	// Last, so every field serve() reads is already set.
 	go s.serve()
 	return s
 }
@@ -352,8 +371,7 @@ func TestANAKIsRefusedAndNotRetried(t *testing.T) {
 // record a session as disconnected while the customer kept browsing — the exact
 // failure this package exists to remove, one layer up.
 func TestAReplySignedWithTheWrongSecretIsRefused(t *testing.T) {
-	s := listen(t, codeDisconnectACK)
-	s.wrongSecret = true
+	s := listen(t, codeDisconnectACK, signWithTheWrongSecret)
 
 	err := clientFor(s).Disconnect(context.Background(), target(s), "abc")
 	if !errors.Is(err, ErrForged) {
@@ -488,8 +506,7 @@ func TestAnAddressWithNoPortGetsTheDefault(t *testing.T) {
 // The reply here is signed correctly over its own wrong identifier, so the
 // authenticator check cannot be what rejects it.
 func TestAReplyForAnotherIdentifierIsRefused(t *testing.T) {
-	s := listen(t, codeDisconnectACK)
-	s.wrongIdentifier = true
+	s := listen(t, codeDisconnectACK, answerWithAnotherIdentifier)
 
 	c := clientFor(s)
 	c.Retries = 0 // one attempt, so the error is about the identifier
