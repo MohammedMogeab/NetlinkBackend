@@ -40,6 +40,7 @@ import (
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/billing"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
 
@@ -190,7 +191,7 @@ func optionalBytes(gb float64) *int64 {
 	if gb <= 0 {
 		return nil
 	}
-	v := int64(gb * 1024 * 1024 * 1024)
+	v := int64(gb * billing.BytesPerGB)
 	return &v
 }
 
@@ -263,7 +264,7 @@ func listPackages(ctx context.Context, args []string) error {
 }
 
 func describeLimit(dataBytes, timeSeconds *int64) string {
-	const gb = 1024 * 1024 * 1024
+	const gb = billing.BytesPerGB
 	switch {
 	case dataBytes == nil && timeSeconds == nil:
 		return "unlimited"

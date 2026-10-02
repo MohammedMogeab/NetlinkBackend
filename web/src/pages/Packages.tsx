@@ -20,7 +20,16 @@ import {
 } from '../components/ui';
 import { FormDialog } from '../components/FormDialog';
 
-const GB = 1024 * 1024 * 1024;
+// A GB is 10^9 bytes, not 2^30.
+//
+// This said 1024*1024*1024 while internal/billing says 10^9. So a package
+// created here granted 1,073,741,824 bytes and the operator was invoiced for
+// 1.0737 GB of it — 7.4% of every package given away, on every package ever
+// created. It was invisible because the list column divided by 2^30 as well,
+// so "1" went in and "1.00 GB" came back out.
+//
+// The server-side constant is internal/billing.BytesPerGB. Keep them equal.
+const GB = 1_000_000_000;
 
 export function Packages() {
   const { t, num, money } = useI18n();
