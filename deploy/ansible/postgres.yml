@@ -348,6 +348,30 @@
         - { type: table, objs: ALL_IN_SCHEMA, privs: "SELECT,INSERT,UPDATE,DELETE", schema: public }
         - { type: sequence, objs: ALL_IN_SCHEMA, privs: "USAGE,SELECT", schema: public }
 
+    # ─── And on anything a later migration creates ───────────────────────
+    #
+    # The grants above are point-in-time: ALL_IN_SCHEMA means "everything that
+    # exists right now". Anything a migration adds afterwards has no grant, so
+    # these two exist to cover the future.
+    #
+    # SEQUENCES was missing, and the cost of that was the whole product.
+    #
+    # Migration 0012 added `CREATE SEQUENCE card_lease_tokens` for the fencing
+    # token. The sequence was created long after this play last ran, so the
+    # application role had no USAGE on it. The table grants were fine, because
+    # the TABLES default below already existed. The result:
+    #
+    #   authorize failed: acquire lease:
+    #   ERROR: permission denied for sequence card_lease_tokens (SQLSTATE 42501)
+    #
+    # Every Access-Request answered 500. Nobody could get online at all, on any
+    # router. Accounting still worked, the API still answered /meta/health, all
+    # three containers reported healthy — so every signal we had said the system
+    # was fine while its one job was completely broken. Found by a dry run that
+    # pretended to be a router, not by any check we had.
+    #
+    # The task was even named "Same rights on tables created later". It did
+    # exactly what it said. The lesson is that a schema is not only tables.
     - name: Same rights on tables created later
       become_user: postgres
       community.postgresql.postgresql_privs:
@@ -356,6 +380,31 @@
         type: default_privs
         objs: TABLES
         privs: "SELECT,INSERT,UPDATE,DELETE"
+        schema: public
+
+    - name: Same rights on sequences created later
+      become_user: postgres
+      community.postgresql.postgresql_privs:
+        db: netlink
+        role: netlink
+        type: default_privs
+        objs: SEQUENCES
+        privs: "USAGE,SELECT"
+        schema: public
+
+    # A default privilege only applies to objects created from now on, so it
+    # cannot repair a sequence that already exists without one. This re-grants
+    # across everything present, and is why it runs after the defaults rather
+    # than before: on a server that is already behind, this is the task that
+    # fixes it, and it is idempotent on one that is not.
+    - name: Catch up anything created before those defaults existed
+      become_user: postgres
+      community.postgresql.postgresql_privs:
+        db: netlink
+        role: netlink
+        type: sequence
+        objs: ALL_IN_SCHEMA
+        privs: "USAGE,SELECT"
         schema: public
 
     # ─── Backups ─────────────────────────────────────────────────────────
