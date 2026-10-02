@@ -132,7 +132,8 @@ const en: Dict = {
     'ended; the 2nd or 3rd gives a settled number.',
   'operators.rate': 'Cost per GB',
   'operators.rateHint':
-    'What we pay this operator for each GB our customers use, in minor units. ' +
+    'What we pay this operator for each GB our customers use, in minor units — ' +
+    'the rial price times 100, so 150 rials per GB is 15000. ' +
     'A GB is 1,000,000,000 bytes, agreed in writing with the operator.',
   'operators.rateFrom': 'Applies from',
   'operators.rateFromHint': 'A date in Aden time. Leave empty for today.',
@@ -206,7 +207,9 @@ const en: Dict = {
   'packages.nameArHint': 'Not optional. Most customers cannot read the English name.',
   'packages.nameEn': 'English name',
   'packages.price': 'Price',
-  'packages.priceHint': 'Minor units, no decimal point. 150000 is 150,000 rials.',
+  'packages.priceHint':
+    'Minor units, no decimal point. Multiply the rial price by 100: ' +
+    '1,500 rials is 150000.',
   'packages.days': 'Valid for (days)',
   'packages.daysHint': 'Counted from first use, not from the sale.',
   'packages.data': 'Data (GB)',
@@ -364,7 +367,8 @@ const ar: Dict = {
     'الثاني أو الثالث يعطي رقمًا مستقرًا.',
   'operators.rate': 'التكلفة لكل غيغابايت',
   'operators.rateHint':
-    'ما ندفعه لهذا المشغّل مقابل كل غيغابايت يستخدمه عملاؤنا، بالوحدات الصغرى. ' +
+    'ما ندفعه لهذا المشغّل مقابل كل غيغابايت يستخدمه عملاؤنا، بالوحدات الصغرى — ' +
+    'السعر بالريال مضروبًا في 100، أي أن 150 ريالًا لكل غيغابايت تعني 15000. ' +
     'الغيغابايت هو 1,000,000,000 بايت، وهذا متفق عليه كتابةً مع المشغّل.',
   'operators.rateFrom': 'يبدأ من تاريخ',
   'operators.rateFromHint': 'تاريخ بتوقيت عدن. اتركه فارغًا ليبدأ اليوم.',
@@ -437,7 +441,9 @@ const ar: Dict = {
   'packages.nameArHint': 'ليس اختيارياً. معظم العملاء لا يقرؤون الاسم الإنجليزي.',
   'packages.nameEn': 'الاسم بالإنجليزية',
   'packages.price': 'السعر',
-  'packages.priceHint': 'بالوحدات الصغرى، بدون فاصلة عشرية. 150000 تعني 150,000 ريال.',
+  'packages.priceHint':
+    'بالوحدات الصغرى، بدون فاصلة عشرية. اضرب السعر بالريال في 100: ' +
+    '1,500 ريال تعني 150000.',
   'packages.days': 'صالحة لـ (أيام)',
   'packages.daysHint': 'تُحسب من أول استخدام، لا من تاريخ البيع.',
   'packages.data': 'البيانات (غيغا)',
@@ -504,7 +510,13 @@ interface I18n {
   t: (key: keyof typeof en) => string;
   /** Dates, always with Western digits. See the note at the top. */
   date: (iso?: string) => string;
-  /** A price in minor units. */
+  /**
+   * A price, given in minor units and shown in whole currency.
+   *
+   * Minor units are hundredths. `migrations/0003` says so on the column:
+   * "150000 = 1500.00 YER". So this divides by 100, and every caller passes
+   * the number the API gave it, untouched.
+   */
   money: (minor: number, currency?: string) => string;
   num: (n: number) => string;
 }
@@ -550,6 +562,20 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     const locale = lang === 'ar' ? 'ar' : 'en-GB';
     const numbers = new Intl.NumberFormat(locale, { numberingSystem: 'latn' });
 
+    // Money gets its own formatter, with the two decimals always shown.
+    //
+    // Always, even on a round 1500.00, for two reasons. A column of prices
+    // lines up on the point, which is what `tabular` is for. And a statement
+    // line is billing.Amount() rounded to the nearest minor unit, so it is
+    // routinely not round — hiding the .45 would make the lines stop adding up
+    // to the total printed under them, and somebody would go looking for a bug
+    // that was only ever in the formatting.
+    const moneys = new Intl.NumberFormat(locale, {
+      numberingSystem: 'latn',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+
     return {
       lang,
       dir,
@@ -572,7 +598,11 @@ export function I18nProvider({ children }: { children: ReactNode }) {
           numberingSystem: 'latn',
         }).format(d);
       },
-      money: (minor, currency = 'YER') => `${numbers.format(minor)} ${currency}`,
+      // minor / 100 in floating point is exact enough here and nowhere near
+      // the limit: the error only reaches a whole minor unit above 2^53
+      // hundredths, which is 90 trillion rials. Arithmetic on money is still
+      // the server's job — this divides to print and nothing else.
+      money: (minor, currency = 'YER') => `${moneys.format(minor / 100)} ${currency}`,
       num: (n) => numbers.format(n),
     };
   }, [lang, dir]);
