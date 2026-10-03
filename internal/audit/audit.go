@@ -82,6 +82,22 @@ const (
 	// need to reconstruct.
 	OperatorClaimRecorded = "operator.claim_recorded"
 
+	// OperatorContactLinked gives one login the right to read an operator's
+	// money. It is the only path to the 'operator' role — registration cannot
+	// produce it and SetUserRole cannot reach it — so this row is the complete
+	// record of who can see what we owe whom.
+	OperatorContactLinked = "operator.contact_linked"
+
+	// OperatorContactPasswordReset is a new password set by us for somebody
+	// else's account. Recorded because for the moment between setting it and
+	// the operator changing it, a member of our team knows their password.
+	OperatorContactPasswordReset = "operator.contact_password_reset"
+
+	// OperatorApplicationReviewed is approving or rejecting a request to join.
+	// Approval creates an operator, a site and a login in one go, which makes
+	// it the largest single thing one button does anywhere in the system.
+	OperatorApplicationReviewed = "operator.application_reviewed"
+
 	SiteCreated     = "site.created"
 	RouterEnrolled  = "router.enrolled"
 	RouterConfirmed = "router.confirmed"
