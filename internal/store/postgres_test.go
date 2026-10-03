@@ -2,6 +2,8 @@ package store_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -60,6 +62,35 @@ func testDB(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// migrate applies each file exactly once, recording what it applied.
+//
+// ─── Why there is a ledger here and not just error-swallowing ────────────
+//
+// This used to run every file on every process start and ignore any error
+// containing "already exists" or "duplicate key". That held for nine
+// migrations and then stopped, in a way worth writing down because the failure
+// named the wrong thing.
+//
+// 0019 adds 'operator' to users_role_valid. 0011 DROPs that constraint and ADDs
+// it back WITHOUT 'operator' — correct, because 0011 ran before the role
+// existed. But replaying 0011 against a database that now holds an operator
+// user fails with
+//
+//	check constraint "users_role_valid" is violated by some row
+//
+// which is not "already exists", so it surfaced as a migration error inside a
+// test about operator logins. The second test run on a given database broke,
+// and the first did not.
+//
+// Production has never had this problem: app.yml keeps a schema_migrations
+// table and runs each file once, exactly as below. So the harness was the thing
+// that did not match production — and a test harness that applies the schema
+// differently from the deploy is a harness that can pass on a schema nobody
+// will ever run.
+//
+// Checksums are recorded but not enforced here. The deploy refuses a file that
+// changed after it was applied; locally, editing a migration you are still
+// writing is ordinary, and the ledger is reset with `make db-down`.
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	files, err := filepath.Glob(filepath.Join("..", "..", "migrations", "*.sql"))
 	if err != nil {
@@ -67,41 +98,69 @@ func migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	sort.Strings(files)
 
+	// The same table app.yml creates, for the same reason, with the same name.
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			filename   text        PRIMARY KEY,
+			checksum   text        NOT NULL,
+			applied_at timestamptz NOT NULL DEFAULT now()
+		)`); err != nil {
+		return fmt.Errorf("ledger: %w", err)
+	}
+
+	// A database migrated by the OLD harness has every table and an empty
+	// ledger. Replaying the files against it is exactly the thing that broke,
+	// and there is no way to work out which ones already ran — so say so
+	// instead of guessing. The database is disposable; the instruction is one
+	// line and it always works.
+	var ledger int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*)::int FROM schema_migrations`).Scan(&ledger); err != nil {
+		return fmt.Errorf("read ledger: %w", err)
+	}
+	if ledger == 0 {
+		var hasSchema bool
+		if err := pool.QueryRow(ctx,
+			`SELECT to_regclass('public.users') IS NOT NULL`).Scan(&hasSchema); err != nil {
+			return err
+		}
+		if hasSchema {
+			return fmt.Errorf(
+				"this database was migrated before the test harness kept a " +
+					"ledger, so there is no record of which files ran and " +
+					"replaying them is not safe.\n\n" +
+					"    make db-down && make db-up\n\n" +
+					"It holds nothing but test rows.")
+		}
+	}
+
 	for _, f := range files {
+		name := filepath.Base(f)
+
+		var done bool
+		if err := pool.QueryRow(ctx,
+			`SELECT true FROM schema_migrations WHERE filename = $1`, name).
+			Scan(&done); err == nil && done {
+			continue
+		}
+
 		b, err := os.ReadFile(f)
 		if err != nil {
 			return err
 		}
 		if _, err := pool.Exec(ctx, string(b)); err != nil {
-			// Re-running migrations on an already-migrated database is
-			// normal here; only report something that is not that.
-			if !alreadyApplied(err) {
-				return fmt.Errorf("%s: %w", filepath.Base(f), err)
-			}
+			return fmt.Errorf("%s: %w", name, err)
+		}
+
+		sum := sha256.Sum256(b)
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO schema_migrations (filename, checksum) VALUES ($1, $2)
+			ON CONFLICT (filename) DO NOTHING`,
+			name, hex.EncodeToString(sum[:])); err != nil {
+			return fmt.Errorf("record %s: %w", name, err)
 		}
 	}
 	return nil
-}
-
-func alreadyApplied(err error) bool {
-	s := err.Error()
-	for _, ok := range []string{"already exists", "duplicate key"} {
-		if contains(s, ok) {
-			return true
-		}
-	}
-	return false
-}
-
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && (func() bool {
-		for i := 0; i+len(sub) <= len(s); i++ {
-			if s[i:i+len(sub)] == sub {
-				return true
-			}
-		}
-		return false
-	})()
 }
 
 // truncate resets the database between tests.
