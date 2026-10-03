@@ -1,0 +1,158 @@
+@import 'tailwindcss';
+
+/* NetLink, for the operator.
+ *
+ * The same tokens as landing/src/index.css, web/src/styles/theme.css and the
+ * phone app's src/theme/colors.ts. Four codebases, one brand, and nothing
+ * enforces that except writing the values down in each and keeping them equal.
+ *
+ * Nothing is added to the palette here. The chart colours below are the brand
+ * colours — see the note on --chart-* for why there is only one of them.
+ */
+
+@theme {
+  /* ─── Brand ─────────────────────────────────────────────────────────── */
+  --color-gold: #ffb627;
+  --color-flame: #ff6b2c;
+  --color-ember: #f0400e;
+
+  /* ─── Surfaces ──────────────────────────────────────────────────────── */
+  --color-base: #000000;
+  --color-surface: #0a0a0a;
+  --color-raised: #121212;
+  --color-elevated: #1c1c1e;
+  --color-line: #2e2e30;
+
+  /* ─── Text ──────────────────────────────────────────────────────────── */
+  --color-ink: #ffffff;
+  --color-ink-muted: #9e9e9e;
+  --color-ink-faint: #6b6b6b;
+
+  /* ─── Status ────────────────────────────────────────────────────────── */
+  --color-success: #22c55e;
+  --color-warning: #f59e0b;
+  --color-danger: #ef4444;
+  --color-info: #3b82f6;
+
+  /* ─── Charts ────────────────────────────────────────────────────────── *
+   *
+   * ONE data colour. Not three.
+   *
+   * The obvious thing was to use gold, flame and ember as a categorical set —
+   * one per shop on the per-shop chart. They do not pass:
+   *
+   *   ember ↔ flame   ΔE 8.0 for normal vision, 7.1 deuteranopia
+   *
+   * The floor for a pair somebody must tell apart is 15. All three are the same
+   * warm hue at different lightness, which is what makes them a good gradient
+   * and a bad palette. Measured, not guessed.
+   *
+   * It does not matter, because every chart here is one series:
+   *
+   *   daily traffic      one number per day        → one hue
+   *   hour of day        one number per hour       → one hue
+   *   traffic per shop   nominal categories        → one hue for every bar
+   *   monthly earnings   one number per month      → one hue
+   *
+   * Shops are nominal — their order carries no meaning — so colouring each bar
+   * differently would spend the identity channel re-encoding what bar length
+   * already shows. One colour, sorted by size, labelled directly.
+   *
+   * --chart-wash is the area fill: the same hue at 10%, a wash and never a
+   * saturated block. --chart-grid is one step off the surface, hairline, solid.
+   */
+  --color-chart: #ff6b2c;
+  --color-chart-wash: rgb(255 107 44 / 0.1);
+  --color-chart-grid: #232325;
+
+  /* ─── Type ──────────────────────────────────────────────────────────── */
+  --font-sans: 'Inter', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --font-arabic: 'IBM Plex Sans Arabic', 'Inter', system-ui, sans-serif;
+
+  /* Tabular figures for every number in a table or a stat tile. Without this
+   * a column of amounts shifts horizontally as the digits change, which on a
+   * page of money reads as the layout being broken. */
+  --font-num: 'Inter', system-ui, sans-serif;
+}
+
+/* ─── Document ────────────────────────────────────────────────────────── */
+
+body {
+  background: var(--color-base);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+[dir='rtl'] body {
+  font-family: var(--font-arabic);
+}
+
+/* Latin digits everywhere, in both languages.
+ *
+ * Arabic-Indic digits (٠١٢٣) are correct Arabic typography and wrong here: the
+ * operator is reading these numbers off an invoice, typing them into a
+ * calculator, and comparing them with what their own router shows — and the
+ * router shows 1234. Intl.NumberFormat is pinned to latn in format.ts for the
+ * same reason. */
+.tnum {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ─── Printing a statement ────────────────────────────────────────────── *
+ *
+ * An operator will print this, or screenshot it into WhatsApp. Both are how a
+ * shop owner keeps a record, and a dark page prints as a black rectangle that
+ * empties a cartridge — so print gets a real stylesheet, not a hidden sidebar.
+ */
+@media print {
+  @page {
+    margin: 14mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 11pt;
+  }
+
+  /* Everything that is navigation, action, or decoration. */
+  .no-print {
+    display: none !important;
+  }
+
+  /* Cards become plain blocks: the border is what separates sections on paper,
+   * and the fills would print as grey boxes. */
+  .print-plain {
+    background: #ffffff !important;
+    border-color: #cccccc !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+  }
+
+  .print-break {
+    break-inside: avoid;
+  }
+
+  /* A table of four hundred lines will span pages; the header has to come with
+   * it or the columns on page two are unlabelled numbers. */
+  thead {
+    display: table-header-group;
+  }
+
+  tr {
+    break-inside: avoid;
+  }
+}
+
+/* ─── Respect the setting ─────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
