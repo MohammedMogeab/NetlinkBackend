@@ -121,6 +121,34 @@ var adminRoutes = []struct {
 	{"PATCH", "/v1/admin/statements/" + uuid.Nil.String(), "admin"},
 	{"PUT", "/v1/admin/statements/" + uuid.Nil.String() + "/claim", "admin"},
 
+	// The operator's own login.
+	//
+	// admin to create, replace or reset, because this is the ONLY path to the
+	// 'operator' role — registration clamps to customer and SetUserRole cannot
+	// reach it — and what it grants is the right to read what we owe somebody.
+	//
+	// staff to read, because "can he log in?" is a support question twice a
+	// week and the answer is a name and a phone number we already hold.
+	{"GET", "/v1/admin/operators/" + uuid.Nil.String() + "/contact", "staff"},
+	{"POST", "/v1/admin/operators/" + uuid.Nil.String() + "/contact", "admin"},
+	{"PUT", "/v1/admin/operators/" + uuid.Nil.String() + "/contact", "admin"},
+	{"POST", "/v1/admin/operators/" + uuid.Nil.String() + "/contact/password", "admin"},
+
+	// Requests to join, from the public form on netlinks.dev.
+	//
+	// staff to read and to mark that somebody rang them: that is the daily
+	// work, and it stops two people calling the same shop on the same day.
+	//
+	// admin to decide. Approving creates an operator, agrees a price and
+	// creates a login in one transaction, which makes it the largest single
+	// thing one button does anywhere in the system. Rejecting is admin for the
+	// same reason it needs a written reason: the applicant is a shop owner who
+	// will ring and ask why.
+	{"GET", "/v1/admin/applications", "staff"},
+	{"POST", "/v1/admin/applications/" + uuid.Nil.String() + "/contacted", "staff"},
+	{"POST", "/v1/admin/applications/" + uuid.Nil.String() + "/approve", "admin"},
+	{"POST", "/v1/admin/applications/" + uuid.Nil.String() + "/reject", "admin"},
+
 	{"POST", "/v1/admin/sites", "staff"},
 	{"GET", "/v1/admin/sites", "staff"},
 

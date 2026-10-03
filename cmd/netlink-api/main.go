@@ -194,6 +194,20 @@ func run() error {
 	api.NewAdminHandler(pg.Admin(), enroller, log).
 		Register(srv.Mux(), issuer, pg.Idempotency(), srv.Metrics())
 
+	// ─── The operator's own routes ───────────────────────────────────────
+	//
+	// /v1/operator/* and the public application form. Registered separately
+	// from the team's routes and not sharing a role with them, because
+	// POST /v1/admin/routers answers with the generated .rsc — RADIUS secret
+	// and tunnel key in the clear — and no scheme where an operator holds a
+	// weaker staff token keeps that safe.
+	//
+	// Every query under the prefix is filtered by store.Scope, which can only
+	// be built from the signed-in user. The public vhost proxies these paths
+	// and 404s the rest of /v1.
+	api.NewOperatorHandler(pg.Portal(), pg.Admin(), log).
+		Register(srv.Mux(), issuer, pg.Idempotency(), srv.Metrics())
+
 	// Idempotency keys are kept for a week and then removed. Purge has existed
 	// since the table did and was called by nothing, so the rows would have
 	// accumulated for ever.

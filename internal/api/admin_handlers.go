@@ -121,6 +121,36 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	mux.Handle("GET /v1/admin/operators/{id}/rates",
 		staff(http.HandlerFunc(h.listOperatorRates)))
 
+	// ─── The operator's own login ────────────────────────────────────────
+	//
+	// admin, not staff. This is the only way the 'operator' role can be
+	// granted — registration clamps to customer and SetUserRole cannot reach it
+	// — and what it grants is the right to read what we owe somebody. Reading
+	// who the contact is stays staff, because support answers "can he log in?"
+	// twice a week.
+	mux.Handle("GET /v1/admin/operators/{id}/contact",
+		staff(http.HandlerFunc(h.getContact)))
+	mux.Handle("POST /v1/admin/operators/{id}/contact",
+		admin(write(http.HandlerFunc(h.createContact))))
+	mux.Handle("PUT /v1/admin/operators/{id}/contact",
+		admin(write(http.HandlerFunc(h.replaceContact))))
+	mux.Handle("POST /v1/admin/operators/{id}/contact/password",
+		admin(write(http.HandlerFunc(h.resetContactPassword))))
+
+	// ─── Requests to join, from the public form ──────────────────────────
+	//
+	// Reading and ringing them is staff: it is the daily work. Deciding is
+	// admin, because approving creates an operator, a price and a login in one
+	// action.
+	mux.Handle("GET /v1/admin/applications",
+		staff(http.HandlerFunc(h.listApplications)))
+	mux.Handle("POST /v1/admin/applications/{id}/contacted",
+		staff(write(http.HandlerFunc(h.markContacted))))
+	mux.Handle("POST /v1/admin/applications/{id}/approve",
+		admin(write(http.HandlerFunc(h.approveApplication))))
+	mux.Handle("POST /v1/admin/applications/{id}/reject",
+		admin(write(http.HandlerFunc(h.rejectApplication))))
+
 	// ─── Statements — what we owe ────────────────────────────────────────
 	//
 	// Issuing is admin: it freezes a number the company will pay, and it cannot
