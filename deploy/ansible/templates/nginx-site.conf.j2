@@ -1,0 +1,242 @@
+#  netlinks.dev — the public site.
+#
+#  Managed by Ansible. Edits here are overwritten on the next run.
+#
+#  ─── How this differs from the dashboard vhost ──────────────────────────
+#
+#  nginx-admin.conf.j2 serves a tool to about five people on a tailnet. This
+#  serves a brochure to the whole internet, plus one signed-in area.
+#
+#  ─── The /v1 proxy is an allowlist, not a prefix ────────────────────────
+#
+#  This file used to say "there is NO /v1 proxy" and that was the right rule
+#  while the site was only a brochure. The operator portal changed it: an
+#  operator at netlinks.dev/operator has to reach the API, and asking them to
+#  use a second hostname to read their own invoice is how a shop owner decides
+#  the dashboard does not work.
+#
+#  So the proxy is three named paths and a 404 for everything else under /v1:
+#
+#      /v1/auth/                       signing in
+#      /v1/operator/                   their own money, scoped by their token
+#      /v1/public/operator-applications  the join form, no token
+#      /v1/                            404
+#
+#  That last line is the point. /v1/admin/* is not reachable through this name
+#  at all — including POST /v1/admin/routers, which answers with the generated
+#  .rsc carrying a RADIUS shared secret and a tunnel preshared key in the clear.
+#  The Go role check would refuse an operator token anyway; this means a bug in
+#  that check is still not reachable from the name the whole country can type.
+#
+#  admin.netlinks.dev proxies all of /v1 and relies on the role check alone. The
+#  public name ends up with the tighter rule, which is the correct way round.
+#
+#  ─── Two content security policies ──────────────────────────────────────
+#
+#  The brochure keeps connect-src 'none': those pages call nothing, and saying
+#  so means a script injected into one of them cannot send anything anywhere.
+#  Only /operator/ gets connect-src 'self', because only it has an API to talk
+#  to. One widened header on the marketing pages would throw that away for the
+#  99% of traffic that never signs in.
+#
+#  ─── add_header does NOT accumulate ─────────────────────────────────────
+#
+#  Same trap the admin vhost documents, repeated here because it is invisible:
+#  one add_header inside a location REPLACES the whole inherited set. So every
+#  location must emit the full list, and the macro below is how that is kept
+#  honest rather than remembered.
+#
+#  The csp argument defaults to the brochure's. A location that needs the other
+#  one has to name it, which makes widening the policy a visible edit rather
+#  than something that happens by inheritance.
+
+{% macro security(cache, csp='') %}
+        add_header Content-Security-Policy "{{ csp if csp else site_csp }}" always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Cache-Control "{{ cache }}" always;
+{% endmacro %}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{ site_domain }} www.{{ site_domain }};
+
+    location /.well-known/acme-challenge/ { root /var/www/html; }
+
+    # Everything else goes to HTTPS. A marketing page served over plain http is
+    # a page an ISP can inject into.
+    location / { return 301 https://{{ site_domain }}$request_uri; }
+}
+
+{% if site_tls_ready | default(false) | bool %}
+# ─── www → apex ──────────────────────────────────────────────────────────
+#
+# One canonical name. Two names serving identical content splits search ranking
+# between them and makes the analytics lie.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+
+    server_name www.{{ site_domain }};
+
+    ssl_certificate     /etc/letsencrypt/live/{{ site_domain }}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{ site_domain }}/privkey.pem;
+
+    return 301 https://{{ site_domain }}$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+
+    server_name {{ site_domain }};
+
+    ssl_certificate     /etc/letsencrypt/live/{{ site_domain }}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{ site_domain }}/privkey.pem;
+
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+
+    root {{ site_dir }};
+    index index.html;
+
+    server_tokens off;
+
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/javascript application/json image/svg+xml;
+
+    # ─── The API, three paths of it ──────────────────────────────────────
+    #
+    # ^~ so these win over the regex locations below without nginx having to
+    # evaluate them. Order in this file does not decide that; the prefix
+    # modifier does, and leaving it out is how a path silently falls into the
+    # SPA route regex and returns index.html to a fetch().
+
+    location ^~ /v1/auth/ {
+        limit_req zone=auth burst=10 nodelay;
+        proxy_pass http://127.0.0.1:4000;
+        include /etc/nginx/proxy_params;
+        proxy_set_header X-Request-Id $request_id;
+    }
+
+    location ^~ /v1/operator/ {
+        limit_req zone=api burst=60 nodelay;
+        proxy_pass http://127.0.0.1:4000;
+        include /etc/nginx/proxy_params;
+        proxy_set_header X-Request-Id $request_id;
+
+        # Yemeni mobile data is slow, and an operator opening a year of
+        # statements on a phone is a real request. Same 30s as the API vhost,
+        # matching the server's own WriteTimeout.
+        proxy_read_timeout 30s;
+        proxy_connect_timeout 5s;
+    }
+
+    # The join form. The only unauthenticated write on this host, so it gets
+    # the tight zone — one a minute per address, defined in nginx.conf.j2.
+    #
+    # = and not a prefix: this is one exact path, and a prefix would also cover
+    # anything somebody adds under /v1/public/ later without thinking about it.
+    location = /v1/public/operator-applications {
+        limit_req zone=apply burst=3 nodelay;
+        proxy_pass http://127.0.0.1:4000;
+        include /etc/nginx/proxy_params;
+        proxy_set_header X-Request-Id $request_id;
+    }
+
+    # Everything else under /v1 does not exist on this name. See the header.
+    location ^~ /v1/ {
+        return 404;
+    }
+
+    # ─── The operator portal ─────────────────────────────────────────────
+    #
+    # Its own bundle under /operator/, not routes inside the marketing app:
+    # a signed-in page should not ship the brochure's animations and map, and
+    # the brochure should not grow because the portal did.
+    #
+    # no-store rather than no-cache. This document is only ever seen by somebody
+    # signed in, and a shared phone in a shop is a real thing — "revalidate"
+    # still leaves a copy on disk.
+    # A longer prefix wins, so this is matched before the block below it
+    # regardless of order. Without it the portal's hashed bundles would inherit
+    # no-store from the document and be re-downloaded on every page an operator
+    # opens, on a connection where that is the whole experience.
+    location ^~ /operator/assets/ {
+{{ security('public, max-age=31536000, immutable', site_portal_csp) }}
+        try_files $uri =404;
+    }
+
+    location ^~ /operator/ {
+{{ security('no-store, private', site_portal_csp) }}
+        try_files $uri /operator/index.html;
+    }
+
+    # Short enough to say on a phone call.
+    location = /operator { return 301 https://{{ site_domain }}/operator/; }
+    location = /login    { return 301 https://{{ site_domain }}/operator/login; }
+
+    # Hashed file names, so a year is safe and correct. The name changes when
+    # the content does.
+    location /assets/ {
+{{ security('public, max-age=31536000, immutable') }}
+        try_files $uri =404;
+    }
+
+    location /brand/ {
+{{ security('public, max-age=604800') }}
+        try_files $uri =404;
+    }
+
+    # ─── Real routes get 200. Everything else gets 404. ──────────────────
+    #
+    # nginx cannot know which paths the router handles, so it is told. The
+    # first version of this had only the second rule, and the result was that
+    # EVERY page — /operators, /privacy, all of them — answered 404 while
+    # rendering correctly. Invisible in a browser, and a disaster everywhere
+    # else: a 404 tells a search engine the page does not exist and tells
+    # WhatsApp not to build a preview.
+    #
+    # The list comes from site_routes in app.yml, so adding a page means adding
+    # it in one place. That coupling is the price of honest status codes, and
+    # it is cheaper than the alternative — serving 200 for every path, which
+    # makes a typo indistinguishable from a page and gets nonsense indexed.
+    #
+    # The document itself is never cached: one deploy should change what every
+    # visitor sees, and a brochure is small enough that revalidating is free.
+    location ~ ^/({{ site_routes | join('|') }})/?$ {
+{{ security('no-cache') }}
+        try_files /index.html =404;
+    }
+
+    location = / {
+{{ security('no-cache') }}
+        try_files /index.html =404;
+    }
+
+    # Anything else: a real 404 status, with the app's own 404 page as the body.
+    location / {
+{{ security('no-cache') }}
+        try_files $uri $uri/ =404;
+    }
+
+    error_page 404 /index.html;
+
+    # The maps are built but not shipped. Without this they are simply absent
+    # and the request 404s anyway — this makes it explicit, and symmetrical
+    # with the admin vhost.
+    location ~ \.map$ { return 404; }
+
+    # Nothing here is a dotfile worth serving.
+    location ~ /\. { deny all; }
+}
+{% endif %}

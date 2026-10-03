@@ -10,6 +10,18 @@
 limit_req_zone $binary_remote_addr zone=api:10m rate=30r/s;
 limit_req_zone $binary_remote_addr zone=auth:10m rate=2r/s;
 
+# The public "join NetLink" form on netlinks.dev.
+#
+# Far tighter than the others, and this is the one place where limiting by IP
+# is right rather than a compromise: a shop owner fills this in once. Even on a
+# shared carrier NAT, one submission a minute is more than a street of
+# applicants will ever need.
+#
+# It is the only unauthenticated POST that writes a row, so without this it is
+# the cheapest way to fill a table. The partial unique index on an open phone
+# number is the second layer; this is the first.
+limit_req_zone $binary_remote_addr zone=apply:10m rate=1r/m;
+
 server {
     listen 80;
     listen [::]:80;

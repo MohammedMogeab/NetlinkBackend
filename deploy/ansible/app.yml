@@ -51,6 +51,84 @@
     # than not having it, so the play checks and says what to run instead.
     web_dist: "{{ playbook_dir }}/../../web/dist"
 
+    # ─── The public site ─────────────────────────────────────────────────
+    #
+    # Under /var/www for the same reason as the others: nginx reads it, and it
+    # must never be able to traverse into app_dir, which holds every key.
+    site_dir: /var/www/netlink-site
+    site_dist: "{{ playbook_dir }}/../../landing/dist"
+
+    # Every path the site's router handles, apex excluded.
+    #
+    # nginx has to be told, because it cannot see inside the bundle. A path in
+    # this list is served index.html with a 200; anything else gets a real 404.
+    #
+    # This must match the <Route> list in landing/src/App.tsx. Nothing enforces
+    # that, and the cost of forgetting is a page that renders perfectly while
+    # telling every crawler and every link preview that it does not exist —
+    # which is exactly what shipped the first time.
+    site_routes:
+      - operators
+      - distributors
+      - coverage
+      - help
+      - privacy
+      - terms
+      - refunds
+      - join
+
+    # ─── The operator portal ─────────────────────────────────────────────
+    #
+    # A separate bundle, served under /operator/ on the same name. Its own
+    # directory under site_dir so one rsync of the brochure cannot delete it and
+    # vice versa.
+    #
+    # There is no portal_routes list. The vhost sends every path under
+    # /operator/ to its own index.html, because unlike the brochure these pages
+    # are behind a sign-in and nothing indexes them — so an honest 404 buys
+    # nothing and the coupling to App.tsx is not worth paying for twice.
+    portal_dir: /var/www/netlink-site/operator
+    portal_dist: "{{ playbook_dir }}/../../portal/dist"
+
+    # The Content-Security-Policy for the brochure.
+    #
+    # connect-src 'self' is needed and is NOT a leftover: the join form at
+    # /join POSTs to /v1/public/operator-applications on this same origin. An
+    # earlier version of this comment said the site called nothing, which was
+    # true then and is the sort of comment that outlives the fact.
+    #
+    # Still much tighter than the dashboard's: no third-party connect, and the
+    # only outbound request is Google Fonts. 'unsafe-inline' appears for styles
+    # only because the build inlines a few.
+    site_csp: >-
+      default-src 'self';
+      script-src 'self';
+      style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
+      font-src 'self' https://fonts.gstatic.com;
+      img-src 'self' data:;
+      connect-src 'self';
+      frame-ancestors 'none';
+      base-uri 'self';
+      form-action 'self'
+
+    # And the portal's. Identical today, declared separately on purpose.
+    #
+    # These two will diverge — a chart library, an image host, an error
+    # reporter — and when they do it must be possible to loosen the signed-in
+    # area without loosening the page the whole country reads. One shared
+    # variable makes that one edit with two effects, which is how the brochure
+    # ends up allowing whatever the portal needed.
+    site_portal_csp: >-
+      default-src 'self';
+      script-src 'self';
+      style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
+      font-src 'self' https://fonts.gstatic.com;
+      img-src 'self' data:;
+      connect-src 'self';
+      frame-ancestors 'none';
+      base-uri 'self';
+      form-action 'self'
+
   tasks:
     - name: Refuse to run without keys
       ansible.builtin.fail:
@@ -988,6 +1066,193 @@
         # `rm -rf {{ admin_dir }}/assets` between deploys is the cleanup when it
         # ever matters.
 
+    # ─── netlinks.dev — the public website ────────────────────────────────
+    #
+    # Same shape as the dashboard above, and tagged `site` so the brochure can
+    # be republished without touching a single container:
+    #
+    #   ansible-playbook -i inventory.ini app.yml --tags site \
+    #       -e @../secrets/production.yaml
+    #
+    # A marketing page changes far more often than the software, and nobody
+    # should have to restart FreeRADIUS to fix a typo.
+    - name: The public website
+      when: site_domain | default('') | length > 0
+      tags: site
+      block:
+        - name: Has the site been built?
+          ansible.builtin.stat:
+            path: "{{ site_dist }}/index.html"
+          register: site_build
+          delegate_to: localhost
+          become: false
+          changed_when: false
+
+        - name: Say what to run, rather than failing halfway
+          ansible.builtin.fail:
+            msg: >-
+              {{ site_dist }}/index.html is not there, so there is no site to
+              deploy. Build it in a shell that has node:
+              `cd landing && npm install && npm run build`. On Windows that is
+              PowerShell or Git Bash, not WSL — WSL here has no node of its own.
+          when: not site_build.stat.exists
+
+        - name: Somewhere to serve the site from
+          ansible.builtin.file:
+            path: "{{ site_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        # TLS is conditional on the certificate already existing, and for this
+        # host that is not a formality. netlinks.dev still points at the
+        # registrar's parking page, so the HTTP-01 challenge cannot reach this
+        # server and certbot will not issue anything. Rendering an ssl_certificate
+        # line for a file that is not there stops nginx from starting at all —
+        # which would take the API and the dashboard down with it, to publish a
+        # brochure.
+        #
+        # So: port 80 only until the apex A record moves, then the certbot task
+        # further down succeeds and the template is re-rendered with TLS.
+        - name: Is there a certificate for the site already?
+          ansible.builtin.stat:
+            path: /etc/letsencrypt/live/{{ site_domain }}/fullchain.pem
+          register: site_cert_before
+
+        - name: Site host configuration
+          ansible.builtin.template:
+            src: templates/nginx-site.conf.j2
+            dest: /etc/nginx/sites-available/netlink-site
+            mode: "0644"
+          vars:
+            site_tls_ready: "{{ site_cert_before.stat.exists }}"
+          notify: reload nginx
+
+        - name: Enable the site host
+          ansible.builtin.file:
+            src: /etc/nginx/sites-available/netlink-site
+            dest: /etc/nginx/sites-enabled/netlink-site
+            state: link
+          notify: reload nginx
+
+        # *.map excluded for the same reason as the dashboard: they are five
+        # times the size of the code and contain every source comment.
+        - name: Which built files go up?
+          ansible.builtin.find:
+            paths: "{{ site_dist }}"
+            recurse: true
+            excludes: "*.map"
+          register: site_files
+          delegate_to: localhost
+          become: false
+          changed_when: false
+
+        - name: The directories under it
+          ansible.builtin.file:
+            path: "{{ site_dir }}/{{ item }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+          loop: >-
+            {{ site_files.files
+               | map(attribute='path') | map('relpath', site_dist)
+               | map('dirname') | select | unique | sort | list }}
+
+        - name: The site
+          ansible.builtin.copy:
+            src: "{{ item.path }}"
+            dest: "{{ site_dir }}/{{ item.path | relpath(site_dist) }}"
+            owner: root
+            group: root
+            mode: "0644"
+          loop: "{{ site_files.files }}"
+          loop_control:
+            label: "{{ item.path | relpath(site_dist) }}"
+
+    # ─── The operator portal ─────────────────────────────────────────────
+    #
+    # A second bundle on the same host, under /operator/. Its own block and its
+    # own tag, because it changes on a different schedule from the brochure:
+    #
+    #   ansible-playbook -i inventory.ini app.yml --tags portal \
+    #       -e @../secrets/production.yaml
+    #
+    # Also tagged `site`, so deploying the website deploys both and nobody has
+    # to remember there are two.
+    #
+    # Unlike the brochure, this one is NOT fatal when it has not been built. An
+    # operator portal that is missing should not stop a typo fix on the home
+    # page from going out — it warns and skips, and the vhost serves a 404 for
+    # /operator/ until it exists.
+    - name: The operator portal
+      when: site_domain | default('') | length > 0
+      tags:
+        - site
+        - portal
+      block:
+        - name: Has the portal been built?
+          ansible.builtin.stat:
+            path: "{{ portal_dist }}/index.html"
+          register: portal_build
+          delegate_to: localhost
+          become: false
+          changed_when: false
+
+        - name: Say so, and carry on without it
+          ansible.builtin.debug:
+            msg: >-
+              {{ portal_dist }}/index.html is not there, so /operator/ will
+              answer 404. Build it in a shell that has node:
+              `cd portal && npm install && npm run build`. On Windows that is
+              PowerShell or Git Bash, not WSL — WSL here has no node of its own.
+          when: not portal_build.stat.exists
+
+        - name: Portal tasks
+          when: portal_build.stat.exists
+          block:
+            - name: Somewhere to serve the portal from
+              ansible.builtin.file:
+                path: "{{ portal_dir }}"
+                state: directory
+                owner: root
+                group: root
+                mode: "0755"
+
+            - name: Which built files go up?
+              ansible.builtin.find:
+                paths: "{{ portal_dist }}"
+                recurse: true
+                excludes: "*.map"
+              register: portal_files
+              delegate_to: localhost
+              become: false
+              changed_when: false
+
+            - name: The directories under it
+              ansible.builtin.file:
+                path: "{{ portal_dir }}/{{ item }}"
+                state: directory
+                owner: root
+                group: root
+                mode: "0755"
+              loop: >-
+                {{ portal_files.files
+                   | map(attribute='path') | map('relpath', portal_dist)
+                   | map('dirname') | select | unique | sort | list }}
+
+            - name: The portal
+              ansible.builtin.copy:
+                src: "{{ item.path }}"
+                dest: "{{ portal_dir }}/{{ item.path | relpath(portal_dist) }}"
+                owner: root
+                group: root
+                mode: "0644"
+              loop: "{{ portal_files.files }}"
+              loop_control:
+                label: "{{ item.path | relpath(portal_dist) }}"
+
     # The stock Ubuntu default site answers on the same port and shadows
     # ours depending on load order, so it has to go. But only if it really
     # is the stock one: on a server that was already serving something, that
@@ -1075,6 +1340,42 @@
         creates: /etc/letsencrypt/live/{{ admin_domain }}/fullchain.pem
       when: admin_domain | default('') | length > 0
 
+    # One certificate covering both the apex and www, because the vhost serves
+    # both — www only to redirect, but a redirect over https still needs a
+    # certificate for the name it was asked for.
+    #
+    # `creates:` makes this a no-op once it has worked. Until the apex A record
+    # points here it will FAIL, not skip: certbot cannot answer a challenge for
+    # a name that resolves to somebody else's parking page. That failure is
+    # deliberate and loud — the alternative is a site that silently never gets
+    # TLS and nobody knows why. ignore_errors keeps it from taking the rest of
+    # the deploy down with it.
+    - name: Certificate for the public site
+      ansible.builtin.command:
+        cmd: >-
+          certbot certonly --webroot -w /var/www/html
+          -n --agree-tos
+          -m {{ admin_email }}
+          -d {{ site_domain }} -d www.{{ site_domain }}
+        creates: /etc/letsencrypt/live/{{ site_domain }}/fullchain.pem
+      register: site_cert
+      ignore_errors: true
+      when: site_domain | default('') | length > 0
+      tags: site
+
+    - name: Why the site has no certificate yet
+      ansible.builtin.debug:
+        msg: >-
+          certbot could not issue for {{ site_domain }}. The usual cause is DNS:
+          the apex must have an A record pointing at this server before the
+          HTTP-01 challenge can reach it. The site is being served over port 80
+          in the meantime. Re-run with --tags site once DNS has moved.
+      when:
+        - site_domain | default('') | length > 0
+        - site_cert is defined
+        - site_cert.failed | default(false)
+      tags: site
+
     - name: Site configuration, now that TLS can work
       ansible.builtin.template:
         src: templates/nginx.conf.j2
@@ -1100,6 +1401,28 @@
       vars:
         tls_ready: true
       when: admin_domain | default('') | length > 0
+
+    # Only once the certificate really exists. Unlike the others above, this one
+    # is not guaranteed to have been issued — see the certbot task.
+    - name: Site host configuration, now that TLS can work
+      ansible.builtin.stat:
+        path: /etc/letsencrypt/live/{{ site_domain }}/fullchain.pem
+      register: site_cert_now
+      when: site_domain | default('') | length > 0
+      tags: site
+
+    - name: Re-render the site host with TLS
+      ansible.builtin.template:
+        src: templates/nginx-site.conf.j2
+        dest: /etc/nginx/sites-available/netlink-site
+        mode: "0644"
+      vars:
+        site_tls_ready: true
+      when:
+        - site_domain | default('') | length > 0
+        - site_cert_now.stat.exists | default(false)
+      notify: reload nginx
+      tags: site
 
     - name: Check the config again, with TLS in it
       ansible.builtin.command: nginx -t
