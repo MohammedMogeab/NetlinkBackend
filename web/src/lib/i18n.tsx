@@ -36,6 +36,67 @@ const en: Dict = {
 
   'nav.overview': 'Overview',
   'nav.operators': 'Operators',
+  'nav.applications': 'Applications',
+
+  // ─── Requests to join, from the public form ──────────────────────────
+  'app.subtitle': 'People who asked to join, from the form on netlinks.dev. Oldest first.',
+  'app.filterOpen': 'Waiting',
+  'app.filterApproved': 'Approved',
+  'app.filterRejected': 'Rejected',
+  'app.emptyOpen': 'Nobody is waiting. Every application has been decided.',
+  'app.emptyOther': 'Nothing here yet.',
+
+  'app.who': 'Who',
+  'app.where': 'Where',
+  'app.size': 'What they say they have',
+  'app.waiting': 'Waiting',
+  'app.state': 'State',
+  'app.shopsN': '{n} shops',
+  'app.routersN': '{n} routers',
+  'app.daysN': '{n} days',
+  'app.inEnglish': 'Filled in English',
+
+  'app.statusNew': 'New',
+  'app.statusContacted': 'Called',
+  'app.statusApproved': 'Approved',
+  'app.statusRejected': 'Rejected',
+
+  'app.markCalled': 'I called them',
+  'app.approve': 'Approve',
+  'app.reject': 'Reject',
+
+  'app.approveTitle': 'Approve and create the operator',
+  'app.approveBody':
+    'Check the name and agree the price first. This cannot be undone from here.',
+  'app.legalName': 'Legal name',
+  'app.legalNameHint':
+    'What goes on every invoice we pay them. The applicant typed this; correct it if it is wrong.',
+  'app.rate': 'Price per GB',
+  'app.rateHint': 'In rials. 150.00 means we pay 150 rials for every gigabyte they serve.',
+  'app.rateEmptyWarning':
+    'No price yet. The operator is created and cannot be invoiced until a rate is agreed — which is safe, but somebody has to come back and set it.',
+
+  'app.loginTitle': 'Their login',
+  'app.loginBody':
+    'Created now, so they can read their statements. This is the only way the operator role is ever granted. Tell them the password yourself — it is not sent anywhere.',
+  'app.contactName': 'Contact name',
+  'app.phone': 'Phone number',
+  'app.phoneHint': 'This becomes their username. It must start with + and a country code.',
+  'app.password': 'First password',
+  'app.passwordHint': 'At least 8 characters. They should change it once they are in.',
+
+  'app.willCreate1': 'Creates an operator with this name, and a price if you set one.',
+  'app.willCreate2': 'Creates one login that can read this operator\u2019s statements and nothing else.',
+
+  'app.rejectTitle': 'Reject this application',
+  'app.rejectBody': 'Nothing is created. {name} is not told automatically.',
+  'app.rejectWhy': 'Why?',
+  'app.rejectWhyHint':
+    'Required. A rejected application with no reason cannot answer the phone call it causes.',
+
+  'app.footnote':
+    'Shops and routers are not created from this form \u2014 the numbers above are what the applicant typed, not verified. Add their sites and enrol their routers in the usual way once you have spoken to them.',
+
   'nav.sites': 'Sites',
   'nav.routers': 'Routers',
   'nav.packages': 'Packages',
@@ -273,6 +334,66 @@ const ar: Dict = {
 
   'nav.overview': 'نظرة عامة',
   'nav.operators': 'المشغّلون',
+  'nav.applications': 'طلبات الانضمام',
+
+  'app.subtitle': 'من طلبوا الانضمام عبر نموذج netlinks.dev. الأقدم أولاً.',
+  'app.filterOpen': 'بانتظار الرد',
+  'app.filterApproved': 'مقبولة',
+  'app.filterRejected': 'مرفوضة',
+  'app.emptyOpen': 'لا أحد بانتظار. تمّ البتّ في كل الطلبات.',
+  'app.emptyOther': 'لا يوجد شيء هنا بعد.',
+
+  'app.who': 'من',
+  'app.where': 'أين',
+  'app.size': 'ما يقول إنه يملك',
+  'app.waiting': 'الانتظار',
+  'app.state': 'الحالة',
+  'app.shopsN': '{n} محلات',
+  'app.routersN': '{n} أجهزة',
+  'app.daysN': '{n} يوم',
+  'app.inEnglish': 'مُلئ بالإنجليزية',
+
+  'app.statusNew': 'جديد',
+  'app.statusContacted': 'تمّ الاتصال',
+  'app.statusApproved': 'مقبول',
+  'app.statusRejected': 'مرفوض',
+
+  'app.markCalled': 'اتصلتُ به',
+  'app.approve': 'قبول',
+  'app.reject': 'رفض',
+
+  'app.approveTitle': 'القبول وإنشاء المشغّل',
+  'app.approveBody':
+    'تحقّق من الاسم واتفق على السعر أولاً. لا يمكن التراجع عن هذا من هنا.',
+  'app.legalName': 'الاسم القانوني',
+  'app.legalNameHint':
+    'الاسم الذي يظهر على كل فاتورة ندفعها له. المتقدّم كتبه بنفسه، فصحّحه إن كان خطأً.',
+  'app.rate': 'سعر الجيجا',
+  'app.rateHint': 'بالريال. ١٥٠.٠٠ تعني أننا ندفع ١٥٠ ريالاً عن كل جيجابايت يخدمه.',
+  'app.rateEmptyWarning':
+    'لا يوجد سعر بعد. سيُنشأ المشغّل ولن يمكن إصدار فاتورة له حتى يُتفق على سعر — وهذا آمن، لكن على أحد أن يعود ويضبطه.',
+
+  'app.loginTitle': 'حساب دخوله',
+  'app.loginBody':
+    'يُنشأ الآن ليتمكّن من قراءة كشوفه. هذا هو الطريق الوحيد لمنح صلاحية المشغّل. أبلغه أنت بكلمة المرور — لا تُرسل إلى أي مكان.',
+  'app.contactName': 'اسم جهة الاتصال',
+  'app.phone': 'رقم الجوال',
+  'app.phoneHint': 'سيكون اسم المستخدم. يجب أن يبدأ بـ + ورمز الدولة.',
+  'app.password': 'كلمة المرور الأولى',
+  'app.passwordHint': '٣ أحرف على الأقل، ويُفضّل أن يغيّرها بعد الدخول.',
+
+  'app.willCreate1': 'يُنشئ مشغّلاً بهذا الاسم، وسعراً إن حدّدته.',
+  'app.willCreate2': 'يُنشئ حساب دخول واحداً يقرأ كشوف هذا المشغّل ولا شيء سواها.',
+
+  'app.rejectTitle': 'رفض هذا الطلب',
+  'app.rejectBody': 'لن يُنشأ شيء. ولن يُبلّغ {name} تلقائياً.',
+  'app.rejectWhy': 'لماذا؟',
+  'app.rejectWhyHint':
+    'مطلوب. الطلب المرفوض بلا سبب لا يستطيع الإجابة عن المكالمة التي يسبّبها.',
+
+  'app.footnote':
+    'المحلات والأجهزة لا تُنشأ من هذا النموذج — الأرقام أعلاه هي ما كتبه المتقدّم دون تحقق. أضف محلاته وسجّل أجهزته بالطريقة المعتادة بعد أن تتحدث معه.',
+
   'nav.sites': 'المواقع',
   'nav.routers': 'الراوترات',
   'nav.packages': 'الباقات',

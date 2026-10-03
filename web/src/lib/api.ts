@@ -443,7 +443,136 @@ function query(params: Record<string, string | number | boolean | undefined>): s
 
 // ─── The seventeen endpoints ───────────────────────────────────────────────
 
+/**
+ * A request to join, from the public form on netlinks.dev.
+ *
+ * Nothing in here is trusted. Every string was typed by a stranger on the open
+ * internet and the counts are claims — see migration 0020. A row grants
+ * nothing: no operator, no login, no role. Approving is what creates those.
+ */
+export type Application = {
+  id: string;
+  legalName: string;
+  contactName: string;
+  phone: string;
+  email?: string;
+  city: string;
+  district?: string;
+  shops: number;
+  routers: number;
+  upstream?: string;
+  note?: string;
+  locale: 'ar' | 'en';
+  status: 'new' | 'contacted' | 'approved' | 'rejected';
+  operatorId: string | null;
+  reviewedAt: string | null;
+  reviewNote?: string;
+  createdAt: string;
+  /** How long they have been waiting for a call. The column that sorts the
+   *  queue into the order it should actually be worked. */
+  waitingDays: number;
+};
+
+/** The one login that may read an operator's money. */
+export type OperatorContact = {
+  userId: string;
+  fullName: string;
+  phone: string;
+  status: string;
+  role: string;
+};
+
 export const api = {
+  /**
+   * Requests to join.
+   *
+   * Reading and ringing them is staff work. Deciding is admin, because approve
+   * creates an operator, agrees a price and creates a login in one transaction
+   * — the largest single thing one button does anywhere in this system.
+   */
+  applications: {
+    list: (status?: Application['status']) =>
+      request<{ applications: Application[] }>(
+        `/v1/admin/applications${query({ status })}`,
+      ),
+
+    contacted: (id: string, note?: string, reason?: string) =>
+      request<{ status: string }>(`/v1/admin/applications/${id}/contacted`, {
+        method: 'POST',
+        body: { note: note ?? '' },
+        reason,
+      }),
+
+    approve: (
+      id: string,
+      input: {
+        legalName: string;
+        rateMinorPerGb?: number;
+        contactName: string;
+        phone: string;
+        password: string;
+        note?: string;
+      },
+      reason?: string,
+    ) =>
+      request<{ operatorId: string; userId: string }>(
+        `/v1/admin/applications/${id}/approve`,
+        { method: 'POST', body: input, reason },
+      ),
+
+    reject: (id: string, rejectReason: string, reason?: string) =>
+      request<{ status: string }>(`/v1/admin/applications/${id}/reject`, {
+        method: 'POST',
+        body: { reason: rejectReason },
+        reason,
+      }),
+  },
+
+  /**
+   * An operator's own login.
+   *
+   * This is the ONLY path to the 'operator' role: registration clamps to
+   * customer and SetUserRole cannot reach it. What it grants is the right to
+   * read what we owe somebody, which is why creating one is admin and reading
+   * who it is is staff.
+   */
+  operatorContacts: {
+    get: (operatorId: string) =>
+      request<{ contact: OperatorContact | null }>(
+        `/v1/admin/operators/${operatorId}/contact`,
+      ),
+
+    create: (
+      operatorId: string,
+      input: { phone: string; fullName: string; password: string },
+      reason?: string,
+    ) =>
+      request<{ userId: string; fullName: string }>(
+        `/v1/admin/operators/${operatorId}/contact`,
+        { method: 'POST', body: input, reason },
+      ),
+
+    /** The person at the shop changed. The old account keeps its cards and is
+     *  demoted to customer; it is not deleted. */
+    replace: (
+      operatorId: string,
+      input: { phone: string; fullName: string; password: string },
+      reason?: string,
+    ) =>
+      request<{ userId: string; fullName: string }>(
+        `/v1/admin/operators/${operatorId}/contact`,
+        { method: 'PUT', body: input, reason },
+      ),
+
+    /** Needed because there is no SMS provider yet, so an operator who forgets
+     *  their password has no self-service way back in. */
+    resetPassword: (operatorId: string, password: string, reason?: string) =>
+      request<{ reset: boolean }>(
+        `/v1/admin/operators/${operatorId}/contact/password`,
+        { method: 'POST', body: { password }, reason },
+      ),
+  },
+
   auth: {
     async login(phone: string, password: string): Promise<Session> {
       const res = await fetch('/v1/auth/login', {
