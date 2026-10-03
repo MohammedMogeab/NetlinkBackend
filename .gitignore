@@ -58,6 +58,16 @@ radiusd.conf
 # 450 kB of generated JavaScript and a 2 MB source map were about to be
 # committed on every build.
 web/dist/
+
+# And the public site's, for exactly the same reason — which caught us again:
+# `git add -n landing/` listed sixteen files under landing/dist, including a
+# 2.8 MB source map. Two build directories, two rules, because the root-anchored
+# pattern matches neither. A third front end will need a third line.
+landing/dist/
+
+# The third front end the line above predicted: the operator portal, served
+# under /operator/ on the same host as the site but built separately.
+portal/dist/
 *.exe
 *.test
 *.out
