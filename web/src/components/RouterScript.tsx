@@ -55,7 +55,7 @@ export function RouterScript({
     <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/80 backdrop-blur-sm" />
-        <Dialog.Content className="fixed start-1/2 top-1/2 z-50 flex max-h-[90vh] w-[min(48rem,calc(100vw-2rem))] translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-[var(--border-medium)] bg-surface p-6 rtl:-translate-x-1/2">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 flex max-h-[90vh] w-[min(48rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-[var(--border-medium)] bg-surface p-6">
           <div className="mb-4 flex items-start justify-between gap-4">
             <div>
               <Dialog.Title className="text-h2 font-semibold text-ink">
