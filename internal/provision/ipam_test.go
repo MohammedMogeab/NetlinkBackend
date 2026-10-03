@@ -8,8 +8,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"sort"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/provision"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/schema"
 )
 
 // pubKey makes a distinct, correctly shaped WireGuard public key.
@@ -70,8 +69,16 @@ func testDB(t *testing.T) *pgxpool.Pool {
 	}
 	t.Cleanup(pool.Close)
 
-	migrateOnce.Do(func() { migrateErr = migrate(ctx, pool) })
+	// One implementation of "apply the migrations", shared with the audit and
+	// provisioning tests. Three copies against one database is how the schema
+	// got created by something that did not record it.
+	migrateOnce.Do(func() {
+		_, migrateErr = schema.Apply(ctx, pool, filepath.Join("..", "..", "migrations"))
+	})
 	if migrateErr != nil {
+		if errors.Is(migrateErr, schema.ErrNeedsRebuild) {
+			t.Fatalf("migrate: %v%s", migrateErr, schema.Rebuild)
+		}
 		t.Fatalf("migrate: %v", migrateErr)
 	}
 
@@ -80,29 +87,6 @@ func testDB(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("truncate: %v", err)
 	}
 	return pool
-}
-
-func migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	files, err := filepath.Glob(filepath.Join("..", "..", "migrations", "*.sql"))
-	if err != nil {
-		return err
-	}
-	sort.Strings(files)
-
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			return err
-		}
-		if _, err := pool.Exec(ctx, string(b)); err != nil {
-			s := err.Error()
-			if !strings.Contains(s, "already exists") &&
-				!strings.Contains(s, "duplicate key") {
-				return fmt.Errorf("%s: %w", filepath.Base(f), err)
-			}
-		}
-	}
-	return nil
 }
 
 // newIPAM builds an allocator over 10.77.0.0/24 with the server on .1,

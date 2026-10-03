@@ -2,9 +2,9 @@ package audit_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 
@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
+	dbschema "github.com/MohammedMogeab/NetlinkBackend/internal/schema"
 )
 
 // These need a real PostgreSQL, because the hash is computed by PostgreSQL. That
@@ -59,7 +60,11 @@ func testDB(t *testing.T) *pgxpool.Pool {
 	}
 	defer setup.Close()
 
-	if err := migrate(ctx, setup); err != nil {
+	if _, err := dbschema.Apply(ctx, setup,
+		filepath.Join("..", "..", "migrations")); err != nil {
+		if errors.Is(err, dbschema.ErrNeedsRebuild) {
+			t.Fatalf("migrate: %v%s", err, dbschema.Rebuild)
+		}
 		t.Fatalf("migrate: %v", err)
 	}
 
@@ -110,28 +115,6 @@ func testDB(t *testing.T) *pgxpool.Pool {
 	})
 
 	return pool
-}
-
-func migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	files, err := filepath.Glob(filepath.Join("..", "..", "migrations", "*.sql"))
-	if err != nil {
-		return err
-	}
-	sort.Strings(files)
-
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			return err
-		}
-		if _, err := pool.Exec(ctx, string(b)); err != nil {
-			s := err.Error()
-			if !strings.Contains(s, "already exists") && !strings.Contains(s, "duplicate key") {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func entry(action string) audit.Entry {
