@@ -81,8 +81,19 @@ export function FormDialog({
 
         {/* The portal renders outside the app tree, so it inherits dir from
             <html> — which is why i18n sets it there and not on a wrapper. */}
+          {/* Centred with LEFT and a physical transform, deliberately.
+              It used to be `start-1/2 translate-x-1/2 rtl:-translate-x-1/2`,
+              which put the dialog at x=-48 on a 1440px viewport in Arabic —
+              clipped off the edge, in the dashboard's DEFAULT language. Every
+              dialog was affected: creating an operator, enrolling a router,
+              issuing a statement.
+              Logical properties are right for padding, margins and borders.
+              The centre of the viewport is not a logical position — it is the
+              same pixel in both directions — so mixing `start-*` with a
+              physical `translate-x` gives two different answers and only one
+              of them is ever correct. */}
         <Dialog.Content
-          className="fixed start-1/2 top-1/2 z-50 max-h-[90vh] w-[min(32rem,calc(100vw-2rem))] -translate-y-1/2 translate-x-1/2 overflow-y-auto rounded-lg border border-[var(--border-medium)] bg-surface p-6 shadow-2xl rtl:-translate-x-1/2"
+          className="fixed left-1/2 top-1/2 z-50 max-h-[90vh] w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-[var(--border-medium)] bg-surface p-6 shadow-2xl"
         >
           <div className="mb-5 flex items-start justify-between gap-4">
             <div>
