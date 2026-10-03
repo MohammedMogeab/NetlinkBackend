@@ -1,4 +1,4 @@
-package store_test
+package devseed_test
 
 import (
 	"context"
@@ -7,14 +7,86 @@ import (
 	"math"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/schema"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
+
+// ─── Why this is not in internal/store ───────────────────────────────────
+//
+// It was, and it broke CI.
+//
+// ci.yml has a step whose whole job is to notice when the store tests SKIP:
+// without a database they skip silently, run zero assertions, and CI goes
+// green on the most important tests in the repository. It greps the verbose
+// output for "SKIP" and fails if it finds any.
+//
+// A seeder that is skipped unless DEV_SEED=1 puts a permanent SKIP into
+// exactly that output, so the guard fired on every run — and the right answer
+// is not to weaken a guard that is doing its job. It is to keep a development
+// tool out of the package whose skip signal CI depends on.
+//
+// The helpers below are copied rather than imported because test helpers are
+// not importable across packages. Three of them, forty lines, and the price of
+// not degrading the check.
+
+// testDB connects, migrates and truncates. Deliberately does NOT share the
+// store package's fixture: this writes rows meant to survive.
+func testDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if _, err := schema.Apply(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	// Cleared first, so seeding twice does not stack three months of traffic
+	// on top of three more.
+	if _, err := pool.Exec(ctx, `
+		TRUNCATE usage_events, card_leases, sessions, card_balances,
+		         card_entitlements, cards, packages, routers, sites,
+		         operators, users, jobs, audit_log, unattributed_usage,
+		         operator_applications
+		CASCADE`); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+	return pool
+}
+
+func exec(t *testing.T, pool *pgxpool.Pool, q string, args ...any) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), q, args...); err != nil {
+		t.Fatalf("seed: %v\n%s", err, q)
+	}
+}
+
+func staffActor(t *testing.T) audit.Actor {
+	t.Helper()
+	id, err := uuid.NewV7()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return audit.Staff(id)
+}
 
 // A realistic operator, for looking at the portal with real numbers in it.
 //
