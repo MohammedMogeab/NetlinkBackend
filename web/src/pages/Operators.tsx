@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Pencil, Coins } from 'lucide-react';
+import { Plus, Pencil, Coins, UserCog } from 'lucide-react';
 
 import { api, type Operator } from '../lib/api';
 import { useI18n } from '../lib/i18n';
@@ -22,6 +22,7 @@ import {
   Table,
 } from '../components/ui';
 import { FormDialog } from '../components/FormDialog';
+import { OperatorLogin } from '../components/OperatorLogin';
 
 export function Operators() {
   const { t, num, money } = useI18n();
@@ -31,6 +32,7 @@ export function Operators() {
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Operator | null>(null);
   const [pricing, setPricing] = useState<Operator | null>(null);
+  const [login, setLogin] = useState<Operator | null>(null);
 
   const [create, setCreate] = useState({ legalName: '', rateMinorPerGb: '', rateFrom: '' });
   const [patch, setPatch] = useState({ legalName: '', status: '' });
@@ -162,6 +164,13 @@ export function Operators() {
                         <Pencil className="size-3.5" />
                         {t('operators.edit')}
                       </Button>
+                      {/* The only way to grant the operator role, and the only
+                          way back in for somebody who forgot their password
+                          while there is no SMS provider. */}
+                      <Button variant="ghost" compact onClick={() => setLogin(o)}>
+                        <UserCog className="size-3.5" />
+                        {t('contact.manage')}
+                      </Button>
                     </div>
                   )}
                 </Cell>
@@ -169,6 +178,8 @@ export function Operators() {
             ))}
           </Table>
         ))}
+
+      {login && <OperatorLogin operator={login} onClose={() => setLogin(null)} />}
 
       <FormDialog
         open={creating}

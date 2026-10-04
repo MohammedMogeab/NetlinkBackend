@@ -37,6 +37,32 @@ const en: Dict = {
   'nav.overview': 'Overview',
   'nav.operators': 'Operators',
   'nav.applications': 'Applications',
+  // ─── An operator's own login ──────────────────────────────────────────
+  'contact.title': 'Operator login',
+  'contact.none':
+    'This operator has no login yet, so nobody on their side can see what we owe them. Create one and tell them the password yourself.',
+  'contact.create': 'Create a login',
+  'contact.createBody':
+    'One login, for this operator only. It can read their statements and usage and nothing else.',
+  'contact.replace': 'Replace the person',
+  'contact.replaceBody': 'The person at the shop changed.',
+  'contact.replaceHelp':
+    'Replacing keeps the old account and removes only its access to this operator. It is not deleted, because the same person is often a customer with cards.',
+  'contact.replaceWarning':
+    'The current login stops working immediately. Make sure you have the new person on the phone before you press this.',
+  'contact.reset': 'Reset the password',
+  'contact.resetBody':
+    'There is no self-service reset yet, so this is the only way back in for an operator who has forgotten theirs.',
+  'contact.name': 'Their name',
+  'contact.phone': 'Phone number',
+  'contact.phoneHint': 'Starting with + and the country code. This becomes their username.',
+  'contact.password': 'First password',
+  'contact.newPassword': 'New password',
+  'contact.passwordHint':
+    'At least 8 characters. Say it to them; it is never shown again and never sent anywhere.',
+  'contact.isUsername': 'this number is their username',
+  'contact.manage': 'Login',
+
 
   // ─── Requests to join, from the public form ──────────────────────────
   'app.subtitle': 'People who asked to join, from the form on netlinks.dev. Oldest first.',
@@ -335,6 +361,31 @@ const ar: Dict = {
   'nav.overview': 'نظرة عامة',
   'nav.operators': 'المشغّلون',
   'nav.applications': 'طلبات الانضمام',
+  'contact.title': 'حساب دخول المشغّل',
+  'contact.none':
+    'لا يوجد حساب دخول لهذا المشغّل، فلا أحد من جهته يستطيع رؤية ما له علينا. أنشئ واحداً وأبلغه أنت بكلمة المرور.',
+  'contact.create': 'إنشاء حساب دخول',
+  'contact.createBody':
+    'حساب واحد، لهذا المشغّل وحده. يقرأ كشوفه واستهلاكه ولا شيء سواهما.',
+  'contact.replace': 'تغيير الشخص',
+  'contact.replaceBody': 'تغيّر الشخص المسؤول في المحل.',
+  'contact.replaceHelp':
+    'التغيير يُبقي الحساب القديم ويسحب منه صلاحية هذا المشغّل فقط. لا يُحذف، لأن نفس الشخص غالباً عميل لديه كروت.',
+  'contact.replaceWarning':
+    'حساب الدخول الحالي سيتوقف فوراً. تأكّد أن الشخص الجديد معك على الهاتف قبل أن تضغط.',
+  'contact.reset': 'إعادة ضبط كلمة المرور',
+  'contact.resetBody':
+    'لا توجد استعادة ذاتية بعد، فهذا هو الطريق الوحيد لعودة مشغّل نسي كلمة مروره.',
+  'contact.name': 'اسمه',
+  'contact.phone': 'رقم الجوال',
+  'contact.phoneHint': 'يبدأ بـ + ورمز الدولة. وسيكون اسم المستخدم.',
+  'contact.password': 'كلمة المرور الأولى',
+  'contact.newPassword': 'كلمة المرور الجديدة',
+  'contact.passwordHint':
+    '٣ أحرف على الأقل. أبلغه بها شفاهةً — لا تُعرض مرة أخرى ولا تُرسل إلى أي مكان.',
+  'contact.isUsername': 'هذا الرقم هو اسم المستخدم',
+  'contact.manage': 'حساب الدخول',
+
 
   'app.subtitle': 'من طلبوا الانضمام عبر نموذج netlinks.dev. الأقدم أولاً.',
   'app.filterOpen': 'بانتظار الرد',
