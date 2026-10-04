@@ -50,6 +50,26 @@
 #  one has to name it, which makes widening the policy a visible edit rather
 #  than something that happens by inheritance.
 
+#  ─── The rate limit for the join form ───────────────────────────────────
+#
+#  Declared HERE, not in nginx.conf.j2, and that is not tidiness.
+#
+#  The task that renders nginx.conf.j2 carries no tags, so
+#  `--tags site` does not re-render it. A zone defined there and used here
+#  means deploying the site alone produces a vhost referring to a zone nginx
+#  has never heard of — `nginx -t` fails, the reload handler fails, and the
+#  playbook stops having changed the files but not the running config.
+#
+#  limit_req_zone is valid anywhere in the http context and sites-enabled/* is
+#  included inside it, so the zone can live beside its only consumer. One file,
+#  one concern, and no way to deploy half of it.
+#
+#  1r/m per address is the one place where limiting by IP is right rather than
+#  a compromise: a shop owner fills this form in once. Even behind carrier NAT,
+#  one submission a minute is more than a street of applicants will need. It is
+#  also the only unauthenticated POST on the platform that writes a row.
+limit_req_zone $binary_remote_addr zone=apply:10m rate=1r/m;
+
 {% macro security(cache, csp='') %}
         add_header Content-Security-Policy "{{ csp if csp else site_csp }}" always;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
@@ -142,7 +162,9 @@ server {
     }
 
     # The join form. The only unauthenticated write on this host, so it gets
-    # the tight zone — one a minute per address, defined in nginx.conf.j2.
+    # the tight zone — one a minute per address, declared at the top of THIS
+    # file so that deploying the site alone can never produce a vhost naming a
+    # zone nginx has not been told about.
     #
     # = and not a prefix: this is one exact path, and a prefix would also cover
     # anything somebody adds under /v1/public/ later without thinking about it.
