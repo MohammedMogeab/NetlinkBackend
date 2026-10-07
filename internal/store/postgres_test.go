@@ -826,10 +826,36 @@ func openAt(t *testing.T, f *fixture, acct string, at time.Time) uuid.UUID {
 	return id
 }
 
+// quietHour is a past moment far from any Asia/Aden midnight.
+//
+// flushDue closes a window when the Aden day changes, on purpose — a window
+// may not span two billing days. Every test below asserts an exact number of
+// usage rows, so a stream built from time.Now() gets one extra the moment it
+// straddles midnight in Aden.
+//
+// That is 21:00 UTC, so TestAnHourOfPacketsIsNotAnHourOfRows passed on every
+// CI run except the ones in that hour, and read as flakiness rather than as a
+// boundary being crossed. Anchoring to midday leaves twelve hours of clearance
+// on each side of a stream that is twenty minutes long.
+//
+// TestAWindowIsClosedAtTheAdenDayBoundary pins its own fixed date for exactly
+// the same reason, in the other direction: it wants the boundary.
+func quietHour() time.Time {
+	aden := billing.MustLocation()
+	now := time.Now().In(aden)
+	noon := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, aden)
+	if !noon.Before(now) {
+		// Before midday in Aden, so today's noon has not happened. These
+		// streams must be in the past.
+		noon = noon.AddDate(0, 0, -1)
+	}
+	return noon
+}
+
 // The headline: twenty packets used to be twenty rows.
 func TestAnHourOfPacketsIsNotAnHourOfRows(t *testing.T) {
 	f := seed(t)
-	start := time.Now().Add(-time.Hour).Truncate(time.Minute)
+	start := quietHour()
 	sid := openAt(t, f, "8a2f0010", start)
 
 	const perMinute = 1_000_000 // 1 MB a minute, nowhere near a wrap
@@ -849,7 +875,7 @@ func TestAnHourOfPacketsIsNotAnHourOfRows(t *testing.T) {
 // netlink_balance_reconciliation_drift is non-zero and somebody is woken up.
 func TestWhatWasChargedIsEitherRecordedOrStillWaiting(t *testing.T) {
 	f := seed(t)
-	start := time.Now().Add(-time.Hour).Truncate(time.Minute)
+	start := quietHour()
 	sid := openAt(t, f, "8a2f0011", start)
 
 	const perMinute = 1_000_000
@@ -882,7 +908,7 @@ func TestWhatWasChargedIsEitherRecordedOrStillWaiting(t *testing.T) {
 // carries decides which day — and at a month end, which invoice.
 func TestTheFlushedRowIsStampedWhenTheWindowOpened(t *testing.T) {
 	f := seed(t)
-	start := time.Now().Add(-time.Hour).Truncate(time.Minute)
+	start := quietHour()
 	sid := openAt(t, f, "8a2f0012", start)
 
 	const perMinute = 1_000_000
@@ -946,7 +972,7 @@ func TestAWindowIsClosedAtTheAdenDayBoundary(t *testing.T) {
 func TestClosingASessionWritesTheUsageStillWaiting(t *testing.T) {
 	f := seed(t)
 	ctx := context.Background()
-	start := time.Now().Add(-10 * time.Minute).Truncate(time.Minute)
+	start := quietHour()
 	sid := openAt(t, f, "8a2f0014", start)
 
 	const perMinute = 1_000_000
@@ -985,7 +1011,7 @@ func TestClosingASessionWritesTheUsageStillWaiting(t *testing.T) {
 func TestARepeatedStopDoesNotWriteTheUsageTwice(t *testing.T) {
 	f := seed(t)
 	ctx := context.Background()
-	start := time.Now().Add(-10 * time.Minute).Truncate(time.Minute)
+	start := quietHour()
 	sid := openAt(t, f, "8a2f0015", start)
 
 	const perMinute = 1_000_000
@@ -1011,8 +1037,13 @@ func TestARepeatedStopDoesNotWriteTheUsageTwice(t *testing.T) {
 func TestAReapedSessionKeepsTheUsageItHadWaiting(t *testing.T) {
 	f := seed(t)
 	ctx := context.Background()
-	now := time.Now().Truncate(time.Minute)
-	start := now.Add(-20 * time.Minute)
+	// Anchored like the others, and `now` derived from it rather than from the
+	// clock, so the twenty-minute span cannot straddle midnight in Aden and
+	// flush a row before the reaper has run. The gap is what the test needs:
+	// the last packet lands at start+4, so at `now` the session is sixteen
+	// minutes stale against a three-minute threshold.
+	start := quietHour()
+	now := start.Add(20 * time.Minute)
 
 	sid := openAt(t, f, "8a2f0016", start)
 
