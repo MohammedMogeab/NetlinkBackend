@@ -117,3 +117,6 @@ deploy/ansible/inventory.ini
 deploy/secrets/production.yaml
 deploy/secrets/*.dec.yaml
 !deploy/secrets/*.example.yaml
+
+# Per-machine editor state: paths that only exist on one workstation.
+.claude/settings.local.json
