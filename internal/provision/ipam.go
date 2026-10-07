@@ -85,8 +85,26 @@ func NewIPAM(db *pgxpool.Pool, pool netip.Prefix, self netip.Addr) (*IPAM, error
 func (a *IPAM) Assign(ctx context.Context, routerID uuid.UUID,
 	publicKey string, presharedKeyEncrypted []byte) (netip.Addr, error) {
 
-	// Already enrolled? Give back the same address.
+	// Already enrolled? Keep the address, and take the NEW preshared key.
+	//
+	// Keeping the address is the point of this path: a retry after a dropped
+	// connection must not consume a second one.
+	//
+	// Storing the key is NOT optional here, and leaving it out was a bug. Enrol
+	// mints a fresh preshared key on every run and hands it to the router in
+	// the config it prints. If this path keeps the old one, the router is given
+	// a key the server has never seen, wg-netlink.conf is rendered from the old
+	// value, and the handshake simply never completes — on a router whose
+	// config looks perfect.
+	//
+	// The RADIUS secret on the next line of Enrol has always done this, and
+	// says why: "a second Enrol for the same router mints a new secret and must
+	// store it, or the config handed out would not match what the server will
+	// accept." This is the other half of that pair.
 	if addr, err := a.AddressOf(ctx, routerID); err == nil {
+		if err := rekey(ctx, a.db, routerID, presharedKeyEncrypted); err != nil {
+			return netip.Addr{}, err
+		}
 		return addr, nil
 	} else if !errors.Is(err, ErrNotAllocated) {
 		return netip.Addr{}, err
@@ -121,6 +139,12 @@ func (a *IPAM) Assign(ctx context.Context, routerID uuid.UUID,
 	// Check again under the lock. Another request may have enrolled this
 	// same router while we waited.
 	if addr, err := addressOf(ctx, tx, routerID); err == nil {
+		// Same reason as above. This is the path taken when two enrolments for
+		// one router race, and it has to behave identically to the one that
+		// did not wait.
+		if err := rekey(ctx, tx, routerID, presharedKeyEncrypted); err != nil {
+			return netip.Addr{}, err
+		}
 		return addr, tx.Commit(ctx)
 	} else if !errors.Is(err, ErrNotAllocated) {
 		return netip.Addr{}, err
@@ -156,6 +180,28 @@ func (a *IPAM) Assign(ctx context.Context, routerID uuid.UUID,
 	}
 
 	return addr, tx.Commit(ctx)
+}
+
+// execer is a pool or a transaction. Both paths in Assign need rekey and only
+// one of them holds a transaction.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// rekey replaces the stored preshared key for a router that already has a peer
+// row.
+//
+// The public key is deliberately untouched. It is reported by the router after
+// the config is applied, and clearing it here would make a re-enrolled router
+// look like one that had never run its script — which is the state Confirm
+// checks for.
+func rekey(ctx context.Context, db execer, routerID uuid.UUID, sealed []byte) error {
+	if _, err := db.Exec(ctx, `
+		UPDATE wg_peers SET preshared_key_encrypted = $2
+		WHERE router_id = $1`, routerID, sealed); err != nil {
+		return fmt.Errorf("store new preshared key: %w", err)
+	}
+	return nil
 }
 
 // lockKey is a stable number derived from the pool, so allocations in

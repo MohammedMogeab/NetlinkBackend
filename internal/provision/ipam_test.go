@@ -467,3 +467,52 @@ func TestPoolFull(t *testing.T) {
 }
 
 var _ = time.Second
+
+// A second enrolment must hand the router a preshared key the server will
+// actually use.
+//
+// Enrol mints a fresh preshared key every time it runs and passes it to
+// Assign. Assign keeps the address a router already has — correct, and the
+// reason it is safe to retry after a dropped connection — but it used to
+// return at that point without storing the new key.
+//
+// So re-enrolling produced a script containing a key the database had never
+// seen. The RADIUS secret on the very next line of Enrol gets this right, and
+// says why in a comment:
+//
+//	"A second Enrol for the same router mints a new secret and must store
+//	 it, or the config handed out would not match what the server will
+//	 accept."
+//
+// Exactly that, for the other half of the pair. The failure is a WireGuard
+// handshake that never completes, on a router whose config looks perfect.
+func TestASecondEnrolmentStoresTheNewPresharedKey(t *testing.T) {
+	ipam, db := newIPAM(t)
+	ctx := context.Background()
+	router := newRouter(t, db, "re-enrol")
+
+	first := must(ipam.Assign(ctx, router, "", []byte("sealed-key-one")))
+
+	// Same router, a new key, as Enrol would on a second run.
+	second := must(ipam.Assign(ctx, router, "", []byte("sealed-key-two")))
+
+	if first != second {
+		t.Fatalf("address changed on re-enrolment: %s then %s.\n"+
+			"A router keeping its address is the point of this path.", first, second)
+	}
+
+	var stored []byte
+	if err := db.QueryRow(ctx,
+		`SELECT preshared_key_encrypted FROM wg_peers WHERE router_id = $1`,
+		router).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+
+	if string(stored) != "sealed-key-two" {
+		t.Fatalf("stored preshared key is %q, want the second one.\n\n"+
+			"The router was handed a config containing the NEW key while the\n"+
+			"server kept the OLD one. wg-netlink.conf is rendered from this\n"+
+			"column, so the tunnel can never come up — and the config on the\n"+
+			"router looks completely correct while it fails.", stored)
+	}
+}
