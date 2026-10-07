@@ -957,8 +957,24 @@
     # inherit it or be weakened to share it. One name, one policy.
     #
     # Skipped entirely when admin_domain is not set, same as the download host.
+    # Tagged, for the same reason the site and the portal are:
+    #
+    #   ansible-playbook -i inventory.ini app.yml --tags dashboard \
+    #       -e @../secrets/production.yaml
+    #
+    # Without this the only way to ship a dashboard fix was a full run, which
+    # pulls and restarts every container — so correcting a misplaced dialog
+    # meant restarting FreeRADIUS and dropping every live session in the
+    # country. That is not a trade anybody should have to make, and in practice
+    # it means the fix waits, which is exactly what happened: the dialog
+    # centring fix sat in git, deployed nowhere, while the live dashboard kept
+    # showing it broken.
+    #
+    # The block registers everything it reads — dashboard_build,
+    # admin_cert_before, dashboard_files — so it is safe to run on its own.
     - name: The team dashboard
       when: admin_domain | default('') | length > 0
+      tags: dashboard
       block:
         # Checked first, before anything is changed on the server. A run that
         # rendered the vhost and then found no files would leave nginx serving a
