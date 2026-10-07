@@ -168,6 +168,19 @@ func run() error {
 	api.NewCardHandler(cards.NewService(pg.Cards(), vault), log).
 		Register(srv.Mux(), issuer)
 
+	// How to pay. No provider is integrated, so every real wallet comes back
+	// disabled with a reason; the staff-settled "manual" method is the only
+	// enabled one, and it appears off production only.
+	//
+	// Note the default differs from newSender below, which reads
+	// env("ENV", "development"). There it is the safe way round: an unset ENV
+	// means "not production", so the OTP guard does not fire and a developer
+	// can run without an SMS provider. Here the same default would publish a
+	// payment method that takes an order nothing can fulfil, so an unset ENV
+	// has to mean production and hide it.
+	api.NewPaymentHandler(env("ENV", "production") == "production", log).
+		Register(srv.Mux(), issuer)
+
 	// Buying. The hasher is needed as well as the vault: issuing a card means
 	// generating a code, and a code is hashed twice for the login path and
 	// encrypted once so the customer can read it back. Three columns, three
