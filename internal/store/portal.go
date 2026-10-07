@@ -191,7 +191,16 @@ func (pt *Portal) Summary(ctx context.Context, s Scope, now time.Time) (Summary,
 		SELECT minor_per_gb FROM operator_rates
 		WHERE operator_id = $1 AND effective_from <= $2::date
 		ORDER BY effective_from DESC LIMIT 1`
-	err := pt.p.db.QueryRow(ctx, rate, s.operatorID, dateArg(now)).Scan(&out.MonthMinorPerGB)
+	// dateIn(now), not now. dateArg formats whatever zone the value carries,
+	// and `now` is a real instant — on a UTC server that is the UTC date, while
+	// a rate is stored on its Aden date. Between midnight and 03:00 in Aden the
+	// two differ, so a rate agreed to start today was read as starting
+	// tomorrow: RateKnown false and a zero estimate on the operator's dashboard
+	// for the first three hours of the day it came into force.
+	//
+	// Every other date in this function already does this — startOfDay and
+	// MonthOf both convert to billingLoc first. This one line did not.
+	err := pt.p.db.QueryRow(ctx, rate, s.operatorID, dateArg(dateIn(now))).Scan(&out.MonthMinorPerGB)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		out.RateKnown = false

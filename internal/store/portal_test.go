@@ -542,6 +542,56 @@ func TestAnAbsurdDateRangeIsRefused(t *testing.T) {
 
 // ─── The home screen ─────────────────────────────────────────────────────
 
+// A rate that starts today is in force at one in the morning, not at three.
+//
+// Summary compared the rate's Aden date against dateArg(now), and dateArg
+// formats whatever zone the value carries. The API server runs in UTC and
+// passes time.Now(), so for the first three hours of every Aden day it asked
+// for yesterday's date and found no rate at all — RateKnown false and a zero
+// estimate on the operator's own dashboard, on the day their new price came
+// into force.
+//
+// The instant is built deliberately: 01:00 on today's Aden date, then .UTC()
+// so the value carries UTC exactly as it does in production. Without the
+// .UTC() this passes against the bug, because store.Today() returns a
+// time.Time already anchored in the billing zone.
+func TestARateStartingTodayAppliesFromMidnightInAden(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	pg := store.New(f.pool)
+	a, portal := pg.Admin(), pg.Portal()
+
+	n := portalPhones.Add(1)
+	userID, err := a.LinkOperatorContact(ctx, staffActor(t), f.operator, store.NewContact{
+		Phone:        fmt.Sprintf("+9671%08d", n%100000000),
+		FullName:     "Owner",
+		PasswordHash: "$argon2id$not-a-real-hash",
+	}, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := scopeOf(t, f.pool, userID)
+
+	// Half past midnight in Aden, carried as UTC — the previous calendar day.
+	earlyAden := store.Today().Add(30 * time.Minute).UTC()
+
+	rate(t, f, a, 15000, store.Today())
+
+	sum, err := portal.Summary(ctx, s, earlyAden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.RateKnown {
+		t.Fatalf("a rate effective %s was not in force at %s (%s in Aden)",
+			store.Today().Format("2006-01-02"),
+			earlyAden.Format(time.RFC3339),
+			earlyAden.Add(3*time.Hour).Format("2006-01-02 15:04"))
+	}
+	if sum.MonthMinorPerGB != 15000 {
+		t.Errorf("rate = %d, want 15000", sum.MonthMinorPerGB)
+	}
+}
+
 // No rate is a real state and a different sentence from "you earned nothing".
 // RateKnown is what lets the screen say which.
 func TestTheMonthEstimateSaysWhenThereIsNoAgreedRate(t *testing.T) {
