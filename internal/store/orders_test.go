@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -52,22 +53,27 @@ func newUser(t *testing.T, f *fixture) uuid.UUID {
 	t.Helper()
 	u := id()
 
-	// Seven digits of the uuid, so it is unique and still passes the E.164
-	// pattern (a leading non-zero digit and 8 to 15 digits in total).
-	digits := ""
-	for _, r := range u.String() {
-		if r >= '1' && r <= '9' {
-			digits += string(r)
-		}
-		if len(digits) == 8 {
-			break
-		}
-	}
+	// From seededCustomers, the counter seedCustomer already uses, and for the
+	// reason written beside it there: a phone derived from the uuid collides.
+	//
+	// It collided harder here. This read "the first eight characters in 1-9 of
+	// the uuid", and id() is uuid.NewV7, which is time-ordered — the leading
+	// characters ARE a timestamp. Two users created on consecutive lines share
+	// almost all of them, so the pair in
+	// TestTheQueryItselfRefusesAnotherUsersOrder was close to a guaranteed
+	// duplicate rather than an unlucky one.
+	//
+	// The same counter as seedCustomer, not a second one: a private counter
+	// would start at 1 and hand out phone numbers the other helper had already
+	// used, which is the same failure one step further away.
+	n := seededCustomers.Add(1)
 
+	// The full uuid in phone_hash, not its first eight characters. That column
+	// is unique too, and those eight characters are the same v7 timestamp.
 	exec(t, f.pool, `INSERT INTO users
 	                 (id, phone_e164, phone_hash, full_name, role, status, password_hash)
 	                 VALUES ($1, $2, $3, 'Test Customer', 'customer', 'active', 'x')`,
-		u, "+967"+digits, []byte("hash-"+u.String()[:8]))
+		u, fmt.Sprintf("+9677%08d", n%100000000), []byte("hash-"+u.String()))
 	return u
 }
 
