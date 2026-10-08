@@ -1098,3 +1098,164 @@ func TestClosingAnIdleSessionWritesNoUsageRow(t *testing.T) {
 		t.Errorf("%d usage rows for a session that used nothing, want 0", rows)
 	}
 }
+
+// ─── Usage stranded on a closed session ──────────────────────────────────
+
+// strand reproduces what happened in production.
+//
+// The reaper closes a session that has gone quiet. Packets then arrive anyway
+// — ApplyUsage has no `ended_at IS NULL` guard, so they accumulate on the
+// closed row. The window never reaches fifteen minutes, the customer moves to
+// another router, and no further packet ever comes. CloseSession and the
+// reaper both require ended_at IS NULL, so neither will touch it again.
+func strand(t *testing.T, f *fixture, acct string, start time.Time,
+	packets int, perMinute int64) uuid.UUID {
+
+	t.Helper()
+	ctx := context.Background()
+
+	sid := openAt(t, f, acct, start)
+	if err := f.pg.CloseSession(ctx, sid, "Lost-Carrier", start); err != nil {
+		t.Fatal(err)
+	}
+	stream(t, f, sid, start.Add(time.Minute), packets, perMinute, 60)
+
+	if rows, _, _ := recorded(t, f, sid); rows != 0 {
+		t.Fatalf("%d usage rows before the sweep: nothing is stranded, so this "+
+			"test would pass against the bug", rows)
+	}
+	if in, out, _, since := pendingOn(t, f, sid); in+out == 0 || since == nil {
+		t.Fatal("the accumulator is empty, so this test would pass against the bug")
+	}
+	return sid
+}
+
+// 18.4 MB of real traffic sat on a closed session with nothing able to write
+// it. The operator had carried it and could never be paid.
+func TestUsageStrandedOnAClosedSessionIsStillWritten(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	start := quietHour()
+
+	const perMinute = 1_000_000
+	sid := strand(t, f, "8a2f0020", start, 4, perMinute)
+
+	n, tooOld, err := f.pg.FlushStrandedUsage(ctx, start.Add(20*time.Minute), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("swept %d sessions, want 1", n)
+	}
+	if tooOld != 0 {
+		t.Errorf("tooOld = %d, want 0", tooOld)
+	}
+
+	rows, bytes, _ := recorded(t, f, sid)
+	if rows != 1 {
+		t.Fatalf("%d usage rows after the sweep, want 1", rows)
+	}
+	if want := int64(4) * perMinute; bytes != want {
+		t.Errorf("wrote %d bytes, want %d", bytes, want)
+	}
+
+	in, out, secs, since := pendingOn(t, f, sid)
+	if in != 0 || out != 0 || secs != 0 || since != nil {
+		t.Errorf("accumulator not cleared: %d/%d/%d since=%v. Left behind, the "+
+			"next sweep writes it again and the operator is paid twice.",
+			in, out, secs, since)
+	}
+}
+
+// The one that costs money if it is wrong. usage_events has no unique
+// constraint, so a second row for the same window is simply a second payment.
+func TestSweepingTwiceDoesNotPayTwice(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	start := quietHour()
+
+	const perMinute = 1_000_000
+	sid := strand(t, f, "8a2f0021", start, 4, perMinute)
+
+	at := start.Add(20 * time.Minute)
+	if _, _, err := f.pg.FlushStrandedUsage(ctx, at, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	n, _, err := f.pg.FlushStrandedUsage(ctx, at, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("the second sweep took %d sessions, want 0", n)
+	}
+
+	rows, bytes, _ := recorded(t, f, sid)
+	if rows != 1 {
+		t.Errorf("%d usage rows after two sweeps, want 1 — the operator is paid "+
+			"once per window", rows)
+	}
+	if want := int64(4) * perMinute; bytes != want {
+		t.Errorf("%d bytes after two sweeps, want %d", bytes, want)
+	}
+}
+
+// An open session is somebody else's job. ApplyUsage flushes it when the
+// window fills, and taking it early would cut a window in half and timestamp
+// the remainder wrongly.
+func TestTheSweepLeavesOpenSessionsAlone(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	start := quietHour()
+
+	sid := openAt(t, f, "8a2f0022", start)
+	const perMinute = 1_000_000
+	stream(t, f, sid, start, 4, perMinute, 60)
+
+	n, _, err := f.pg.FlushStrandedUsage(ctx, start.Add(20*time.Minute), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("the sweep took %d open sessions, want 0", n)
+	}
+	if rows, _, _ := recorded(t, f, sid); rows != 0 {
+		t.Errorf("%d usage rows for an open session, want 0", rows)
+	}
+	if in, _, _, since := pendingOn(t, f, sid); in == 0 || since == nil {
+		t.Error("the open session's accumulator was cleared without being written")
+	}
+}
+
+// A window older than maxAge is reported, not written.
+//
+// flushPending timestamps the row at the window start, so writing an old one
+// drops usage into a month whose statement may already be issued and paid, or
+// into a usage_events chunk that compression has closed. That is a decision
+// for a person.
+func TestAnOldStrandedWindowIsCountedAndNotWritten(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	start := quietHour()
+
+	const perMinute = 1_000_000
+	sid := strand(t, f, "8a2f0023", start, 4, perMinute)
+
+	// maxAge of one minute, twenty minutes later: the window is well outside.
+	n, tooOld, err := f.pg.FlushStrandedUsage(ctx, start.Add(20*time.Minute), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("wrote %d old sessions, want 0", n)
+	}
+	if tooOld != 1 {
+		t.Errorf("tooOld = %d, want 1 — an operator is owed and nobody is told", tooOld)
+	}
+
+	if rows, _, _ := recorded(t, f, sid); rows != 0 {
+		t.Errorf("%d usage rows, want 0: an old window must not rewrite a settled month", rows)
+	}
+	if in, _, _, since := pendingOn(t, f, sid); in == 0 || since == nil {
+		t.Error("the accumulator was cleared without being written — the debt is now lost")
+	}
+}
