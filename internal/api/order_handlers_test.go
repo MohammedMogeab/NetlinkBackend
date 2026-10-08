@@ -93,7 +93,18 @@ func (c stubCatalog) Get(context.Context, uuid.UUID, bool) (catalog.Package, err
 	return c.pkg, nil
 }
 
+// orderTestServer builds a staging server: the manual test rail is live.
+//
+// That is the riskier of the two settings and so the better default — every
+// test below that buys with "jaib" is then also asserting that an ordinary
+// payment method is left alone while the rail is active.
 func orderTestServer(t *testing.T, caller uuid.UUID, role string) (
+	http.Handler, *stubOrderStore, catalog.Package) {
+	t.Helper()
+	return orderTestServerIn(t, caller, role, false)
+}
+
+func orderTestServerIn(t *testing.T, caller uuid.UUID, role string, production bool) (
 	http.Handler, *stubOrderStore, catalog.Package) {
 	t.Helper()
 
@@ -109,7 +120,8 @@ func orderTestServer(t *testing.T, caller uuid.UUID, role string) (
 
 	mux := http.NewServeMux()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	NewOrderHandler(svc, log).Register(mux, stubVerifier{userID: caller, role: role})
+	NewOrderHandler(svc, production, log).
+		Register(mux, stubVerifier{userID: caller, role: role})
 
 	return mux, store, pkg
 }
@@ -219,7 +231,7 @@ func TestACustomerCannotReadAnotherCustomersOrder(t *testing.T) {
 	mux := http.NewServeMux()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := orders.NewService(store, stubCatalog{pkg: pkg})
-	NewOrderHandler(svc, log).Register(mux, stubVerifier{userID: stranger, role: "customer"})
+	NewOrderHandler(svc, false, log).Register(mux, stubVerifier{userID: stranger, role: "customer"})
 
 	r := httptest.NewRequest("GET", "/v1/orders/"+created.ID, nil)
 	r.Header.Set("Authorization", "Bearer token")
@@ -248,9 +260,16 @@ func TestACustomerCannotSettleTheirOwnOrder(t *testing.T) {
 	}
 }
 
+// The staff route, on a server where the test rail is off.
+//
+// Production, deliberately. On staging a "manual" order settles itself at
+// creation, so the explicit settle would answer ORDER_NOT_FULFILLABLE and this
+// test would be measuring the rail rather than the route it is named after.
+// settle is method-agnostic, and it has to keep working on production — that is
+// the only place it is reachable at all.
 func TestStaffCanSettleAnOrder(t *testing.T) {
 	staff := uuid.New()
-	h, store, pkg := orderTestServer(t, staff, "staff")
+	h, store, pkg := orderTestServerIn(t, staff, "staff", true)
 
 	w := post(t, h, "/v1/orders",
 		`{"packageId":"`+pkg.ID.String()+`","paymentMethod":"manual"}`, "token")
@@ -274,11 +293,109 @@ func TestStaffCanSettleAnOrder(t *testing.T) {
 	}
 }
 
+// ─── The test rail ───────────────────────────────────────────────────────
+
+// Off production, a "manual" order is paid and fulfilled in the same request.
+//
+// Without this the payment screen polls for ever: it only leaves on a terminal
+// status, and nothing moves a manual order except a staff member calling
+// settle by hand. That made the app impossible to exercise end to end.
+func TestAManualOrderSettlesItselfOffProduction(t *testing.T) {
+	buyer := uuid.New()
+	h, store, pkg := orderTestServerIn(t, buyer, "customer", false)
+
+	w := post(t, h, "/v1/orders",
+		`{"packageId":"`+pkg.ID.String()+`","paymentMethod":"manual"}`, "token")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+
+	var created orderResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	// The app branches on this string to leave the spinner.
+	if created.Status != "fulfilled" {
+		t.Errorf("status %q, want fulfilled — the payment screen polls until it sees it",
+			created.Status)
+	}
+	if created.CardID == "" {
+		t.Error("no cardId, so the customer paid and got no code")
+	}
+
+	id, _ := uuid.Parse(created.ID)
+	if got := store.saved[id].Status; got != "fulfilled" {
+		t.Errorf("stored order is %q, want fulfilled", got)
+	}
+}
+
+// The guard that matters. On production this must do nothing at all, because
+// settling it means handing out internet nobody paid for.
+func TestAManualOrderIsNotSettledOnProduction(t *testing.T) {
+	buyer := uuid.New()
+	h, store, pkg := orderTestServerIn(t, buyer, "customer", true)
+
+	w := post(t, h, "/v1/orders",
+		`{"packageId":"`+pkg.ID.String()+`","paymentMethod":"manual"}`, "token")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+
+	var created orderResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	if created.Status == "fulfilled" {
+		t.Error("a manual order was fulfilled on production: free internet for " +
+			"anybody who names the method")
+	}
+	if created.CardID != "" {
+		t.Errorf("a card was issued on production with no payment: %s", created.CardID)
+	}
+
+	id, _ := uuid.Parse(created.ID)
+	if got := store.saved[id].Status; got == "fulfilled" {
+		t.Errorf("stored order is %q on production", got)
+	}
+}
+
+// The rail must not touch anything else. A wallet order stays pending even
+// while the rail is live, or every payment method becomes free.
+func TestAWalletOrderIsUntouchedByTheTestRail(t *testing.T) {
+	buyer := uuid.New()
+	h, store, pkg := orderTestServerIn(t, buyer, "customer", false)
+
+	w := post(t, h, "/v1/orders",
+		`{"packageId":"`+pkg.ID.String()+`","paymentMethod":"jaib"}`, "token")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+
+	var created orderResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	if created.Status == "fulfilled" {
+		t.Error("a jaib order settled itself; the rail is matching on more than its own id")
+	}
+	if created.CardID != "" {
+		t.Errorf("a card was issued for an unpaid wallet order: %s", created.CardID)
+	}
+
+	id, _ := uuid.Parse(created.ID)
+	if got := store.saved[id].Status; got == "fulfilled" {
+		t.Errorf("stored jaib order is %q", got)
+	}
+}
+
 func TestAnExpiredTokenSaysSo(t *testing.T) {
 	mux := http.NewServeMux()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := orders.NewService(newStubStore(), stubCatalog{})
-	NewOrderHandler(svc, log).Register(mux,
+	NewOrderHandler(svc, false, log).Register(mux,
 		stubVerifier{err: ErrTokenExpired{Err: errors.New("expired")}})
 
 	w := post(t, mux, "/v1/orders", `{"packageId":"x","paymentMethod":"jaib"}`, "token")

@@ -191,8 +191,13 @@ func run() error {
 	}
 
 	ordersStore := store.NewOrdersStore(pg, hasher, vault)
+	// Same production flag as the payment handler, and for the same reason:
+	// off production an order paid with the "manual" test method settles
+	// itself, so the app can be exercised end to end without a staff member
+	// completing every purchase by hand.
 	api.NewOrderHandler(
-		orders.NewService(ordersStore, catalog.NewService(pg.Catalog())), log).
+		orders.NewService(ordersStore, catalog.NewService(pg.Catalog())),
+		env("ENV", "production") == "production", log).
 		Register(srv.Mux(), issuer)
 
 	// ─── The team's routes ───────────────────────────────────────────────
