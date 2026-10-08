@@ -88,6 +88,14 @@ const (
 	notYetEN = "Not available yet"
 )
 
+// ManualMethod is the id of the test rail.
+//
+// Named once and shared, because two places have to agree about it: this
+// handler offers it, and the order handler settles it on sight. A literal in
+// both would let them drift, and the way that failure reads is "the pay button
+// works and nothing ever happens".
+const ManualMethod = "manual"
+
 // manual is the staff-settled stand-in, and the only enabled method.
 //
 // It exists so the rest of the system can be exercised: an order made this way
@@ -95,7 +103,7 @@ const (
 // first thing to delete when a provider is wired up. The name says "test" in
 // both languages because a customer must never mistake it for a way to pay.
 var manual = method{
-	id:       "manual",
+	id:       ManualMethod,
 	kind:     "cash",
 	external: false,
 	enabled:  true,

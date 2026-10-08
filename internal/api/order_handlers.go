@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/orders"
 )
 
@@ -27,11 +28,17 @@ import (
 
 type OrderHandler struct {
 	svc *orders.Service
+
+	// production stops the test rail settling itself. Same flag and same
+	// default as PaymentHandler: forgetting to set ENV must mean production,
+	// because the thing being guarded hands out something worth money.
+	production bool
+
 	log *slog.Logger
 }
 
-func NewOrderHandler(svc *orders.Service, log *slog.Logger) *OrderHandler {
-	return &OrderHandler{svc: svc, log: log}
+func NewOrderHandler(svc *orders.Service, production bool, log *slog.Logger) *OrderHandler {
+	return &OrderHandler{svc: svc, production: production, log: log}
 }
 
 func (h *OrderHandler) Register(mux *http.ServeMux, verifier Verifier) {
@@ -109,7 +116,75 @@ func (h *OrderHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The test rail pays itself.
+	//
+	// "manual" is the staff-settled stand-in, and a staff member calling
+	// settle by hand for every purchase makes the app untestable: the payment
+	// screen polls until the order reaches a terminal status, so without this
+	// it spins for ever and the rest of the chain — card, code, router — can
+	// never be reached by one person.
+	//
+	// Two guards, and both are required. PaymentHandler only OFFERS this
+	// method off production, and this refuses to act on it on production even
+	// if a caller names it anyway. Either alone is one edit away from issuing
+	// a card nobody paid for.
+	if !h.production && req.PaymentMethod == ManualMethod {
+		h.settleTestOrder(w, r, o)
+		return
+	}
+
 	OK(w, toOrder(o, ""))
+}
+
+// settleTestOrder marks a test order paid and fulfils it, in the same request.
+//
+// This is settle's body without the staff check, and it stays a separate method
+// so the two cannot drift: when a real provider arrives, both this and the
+// settle route go, together.
+func (h *OrderHandler) settleTestOrder(w http.ResponseWriter, r *http.Request,
+	o orders.Order) {
+
+	ctx := r.Context()
+
+	// "manual-test" as the provider, so these are distinguishable for ever
+	// from the ones a staff member settled by hand, which are themselves
+	// distinguishable from a real payment.
+	if err := h.svc.MarkPaid(ctx, o.ID, "manual-test", o.ID.String()); err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+
+	// audit.System, not the customer who tapped Pay. Nobody approved this
+	// payment; a test rail did, and the reason says so. An audit row reading
+	// "order settled" against a customer's id would be a false record of
+	// somebody having paid.
+	cardID, err := h.svc.Fulfil(ctx,
+		audit.System("manual test payment; no money moved"), o.ID)
+	if err != nil {
+		switch {
+		case errors.Is(err, orders.ErrAlreadyDone):
+			Fail(w, r, OrderNotFulfillable, "That order has already been fulfilled.")
+		case errors.Is(err, orders.ErrNothingToTopUp):
+			Fail(w, r, OrderNotFulfillable, "There is no card to top up any more.")
+		default:
+			FailInternal(w, r, h.log, err)
+		}
+		return
+	}
+
+	// Read it back so the response carries status "fulfilled" rather than the
+	// "pending" this function was handed. The app branches on that string.
+	full, err := h.svc.Get(ctx, UserIDOf(ctx), o.ID)
+	if err != nil {
+		// The card exists, which is the part that matters. Answer with what we
+		// know; the payment screen polls and will see the status next tick.
+		h.log.Warn("test order settled but could not be read back",
+			"orderId", o.ID, "err", err)
+		OK(w, toOrder(o, cardID.String()))
+		return
+	}
+
+	OK(w, toOrder(full.Order, cardID.String()))
 }
 
 // failCreate turns each refusal into something the app can act on.
