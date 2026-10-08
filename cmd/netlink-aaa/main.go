@@ -159,6 +159,14 @@ func run() error {
 	return srv.Shutdown(shutdown)
 }
 
+// strandedMaxAge is how far back the stranded-usage sweep will write.
+//
+// Seven days, which is inside both limits that make an older write wrong: a
+// monthly statement is issued after the month ends, and usage_events chunks
+// are compressed after thirty days. Anything older is reported instead, and
+// settled by a person who can see which invoices are already out.
+const strandedMaxAge = 7 * 24 * time.Hour
+
 // housekeeping is the work that has to happen whether or not a packet arrives.
 func housekeeping(ctx context.Context, pg *store.Postgres, limiter *aaa.Limiter,
 	log *slog.Logger) {
@@ -179,6 +187,31 @@ func housekeeping(ctx context.Context, pg *store.Postgres, limiter *aaa.Limiter,
 				log.Error("reaping stale sessions", "err", err)
 			} else if n > 0 {
 				log.Info("closed sessions that stopped reporting", "count", n)
+			}
+
+			// Usage waiting on a session that is already closed. Nothing else
+			// writes it: ApplyUsage needs another packet, and CloseSession and
+			// the reaper both require ended_at IS NULL. Without this the bytes
+			// sit on the row for ever and the operator who served them is
+			// never paid.
+			//
+			// After the reaper on purpose. A session it has just closed may
+			// have been left mid-window by a late packet, and this is the pass
+			// that picks that up.
+			if n, old, err := pg.FlushStrandedUsage(ctx, now, strandedMaxAge); err != nil {
+				log.Error("flushing stranded usage", "err", err)
+			} else {
+				if n > 0 {
+					log.Info("wrote usage left on closed sessions", "sessions", n)
+				}
+				if old > 0 {
+					// Not written: the window predates maxAge, so its row would
+					// land in a month whose statement may already be paid, or
+					// in a compressed chunk. A person has to decide.
+					log.Warn("usage stranded on closed sessions is too old to write "+
+						"automatically; an operator is owed for it",
+						"sessions", old, "olderThan", strandedMaxAge)
+				}
 			}
 
 			if _, err := pg.ReapExpiredLeases(ctx, now); err != nil {

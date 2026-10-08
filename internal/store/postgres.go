@@ -932,5 +932,114 @@ func (p *Postgres) ReapStaleSessions(ctx context.Context, now time.Time,
 	return tag.RowsAffected(), err
 }
 
+// FlushStrandedUsage writes out accumulators left on sessions that are closed.
+//
+// ─── How usage gets stranded ─────────────────────────────────────────────
+//
+// Four things flush an accumulator, and every one of them can miss:
+//
+//	ApplyUsage           only when the window is full, so a window that never
+//	                     reaches fifteen minutes waits for the next packet
+//	CloseSession         WHERE ended_at IS NULL
+//	ReapStaleSessions    WHERE ended_at IS NULL
+//	this                 the gap the other three leave
+//
+// So a window is stranded when its session is closed AND no further packet
+// arrives for it. Seen in production: a customer moved from one router to
+// another four minutes into a window, on a session the reaper had already
+// closed, leaving 18.4 MB that nothing would ever write. The operator had
+// served that traffic and could never be paid for it.
+//
+// ApplyUsage has no `ended_at IS NULL` guard, which is why a closed session
+// can accumulate at all. Adding one there would stop the bytes being recorded
+// rather than stop them being lost — the customer is charged either way, so
+// the operator must still be credited.
+//
+// ─── Why it is bounded by age ────────────────────────────────────────────
+//
+// flushPending timestamps the row at the window START, so a very old stranded
+// window lands in the month it happened. Two things object to that: an
+// operator_statements row for that month may already be issued and paid, and
+// usage_events is a hypertable whose chunks are compressed after thirty days,
+// where an insert can simply fail.
+//
+// So this only writes windows newer than `maxAge` and counts the rest. An
+// older one is a real debt and is reported rather than silently written into a
+// settled invoice — a decision for a person, not for a sweep on a timer.
+//
+// ─── Why it cannot pay twice ─────────────────────────────────────────────
+//
+// Exactly the shape of ReapStaleSessions above, for the same reason.
+// `stranded` is a CTE with FOR UPDATE referenced twice, so the rows are locked
+// before anything is written and PostgreSQL cannot inline it: `flushed` sees
+// the accumulator and `cleared` zeroes the same snapshot. usage_events has no
+// unique constraint, so a second insert of one window would be money paid
+// twice with nothing to catch it.
+//
+// Against the other three flushers the row lock is what serialises us. Whoever
+// commits first clears the accumulator; the other then reads zeroes and writes
+// nothing, because every writer here is guarded on the counters being above
+// zero.
+func (p *Postgres) FlushStrandedUsage(ctx context.Context, now time.Time,
+	maxAge time.Duration) (flushed int64, tooOld int64, err error) {
+
+	oldest := now.Add(-maxAge)
+
+	const q = `
+		WITH stranded AS (
+			SELECT id, card_id, router_id, operator_id,
+			       pending_in_bytes, pending_out_bytes, pending_seconds,
+			       pending_since
+			FROM sessions
+			WHERE ended_at IS NOT NULL
+			  AND pending_since IS NOT NULL
+			  AND pending_since >= $1
+			  AND (pending_in_bytes > 0
+			    OR pending_out_bytes > 0
+			    OR pending_seconds > 0)
+			FOR UPDATE
+		),
+		flushed AS (
+			INSERT INTO usage_events (
+				time, card_id, router_id, operator_id, session_id,
+				delta_in_bytes, delta_out_bytes, delta_seconds)
+			SELECT pending_since, card_id, router_id, operator_id, id,
+			       pending_in_bytes, pending_out_bytes, pending_seconds
+			FROM stranded
+		)
+		UPDATE sessions s
+		SET pending_in_bytes  = 0,
+		    pending_out_bytes = 0,
+		    pending_seconds   = 0,
+		    pending_since     = NULL
+		FROM stranded
+		WHERE s.id = stranded.id`
+
+	tag, err := p.db.Exec(ctx, q, oldest)
+	if err != nil {
+		return 0, 0, fmt.Errorf("flush stranded usage: %w", err)
+	}
+
+	// Counted separately and deliberately not written. Whoever reads this
+	// number has to decide what to do about an invoice that is already out.
+	const old = `
+		SELECT count(*)::bigint
+		FROM sessions
+		WHERE ended_at IS NOT NULL
+		  AND pending_since IS NOT NULL
+		  AND pending_since < $1
+		  AND (pending_in_bytes > 0
+		    OR pending_out_bytes > 0
+		    OR pending_seconds > 0)`
+
+	if err := p.db.QueryRow(ctx, old, oldest).Scan(&tooOld); err != nil {
+		// The flush already committed. Report it rather than losing it to an
+		// error about the thing we were only going to count.
+		return tag.RowsAffected(), 0, fmt.Errorf("count old stranded usage: %w", err)
+	}
+
+	return tag.RowsAffected(), tooOld, nil
+}
+
 // Ping checks the database is reachable, for the health endpoint.
 func (p *Postgres) Ping(ctx context.Context) error { return p.db.Ping(ctx) }
