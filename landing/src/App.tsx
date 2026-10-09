@@ -32,6 +32,9 @@ const HelpPage = lazy(() => import('@/pages/HelpPage'));
 const Privacy = lazy(() => import('@/pages/Legal').then((m) => ({ default: m.Privacy })));
 const Terms = lazy(() => import('@/pages/Legal').then((m) => ({ default: m.Terms })));
 const Refunds = lazy(() => import('@/pages/Legal').then((m) => ({ default: m.Refunds })));
+const DeleteAccount = lazy(() =>
+  import('@/pages/Legal').then((m) => ({ default: m.DeleteAccount })),
+);
 
 export default function App() {
   return (
@@ -50,6 +53,9 @@ export default function App() {
             <Route path="/privacy" element={<Privacy />} />
             <Route path="/terms" element={<Terms />} />
             <Route path="/refunds" element={<Refunds />} />
+            {/* Named in the Play Console data safety declaration. A 404 here
+                blocks the release. */}
+            <Route path="/delete-account" element={<DeleteAccount />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
         </Suspense>
