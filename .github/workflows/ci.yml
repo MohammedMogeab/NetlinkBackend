@@ -11,11 +11,17 @@ permissions:
 # Must match the `toolchain` line in go.mod and the ARG in deploy/Dockerfile.
 # The `versions` job below fails if they drift apart.
 #
-# 1.26.8, not 1.26: the patch level is the point. Everything before 1.26.6 has
-# known holes in crypto/tls, net/http and net/url, and govulncheck fails the
-# build on them.
+# 1.26.9, not 1.26: the patch level is the point. Everything before 1.26.9 has
+# known holes in crypto/tls, net/http and net/textproto, and govulncheck fails
+# the build on them.
+#
+# 1.26.8 was nine of them at once, all in the standard library and all reached
+# from ordinary code — the API server's ListenAndServe, the SMS client's
+# Client.Do, netlinkctl's NewRequest. Among them an HTTP/2 server crash from an
+# HPACK encoder race and two connection-desynchronisation bugs after CONNECT,
+# which on a server that answers the public internet is not theoretical.
 env:
-  GO_VERSION: '1.26.8'
+  GO_VERSION: '1.26.9'
 
 jobs:
   # ─── The three places that name a Go version must agree ────────────────
@@ -38,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: go.mod, ci.yml and the Dockerfile must name the same toolchain
+      - name: go.mod, both workflows and the Dockerfile must name the same toolchain
         run: |
           set -euo pipefail
 
@@ -46,10 +52,17 @@ jobs:
           dockerfile=$(sed -n 's/^ARG GO_VERSION=//p' deploy/Dockerfile)
           workflow="${{ env.GO_VERSION }}"
 
-          printf '%-22s %s\n' \
-            'go.mod toolchain:'   "${mod:-(missing)}" \
-            'deploy/Dockerfile:'  "${dockerfile:-(missing)}" \
-            'ci.yml GO_VERSION:'  "$workflow"
+          # release.yml pins its own GO_VERSION and was not checked here, so it
+          # could sit on an old patch level indefinitely — and that is the file
+          # that builds the binaries a release is cut from. The one place the
+          # version matters most was the one place nothing compared.
+          release=$(sed -n "s/^  GO_VERSION: '\(.*\)'$/\1/p" .github/workflows/release.yml)
+
+          printf '%-24s %s\n' \
+            'go.mod toolchain:'     "${mod:-(missing)}" \
+            'deploy/Dockerfile:'    "${dockerfile:-(missing)}" \
+            'ci.yml GO_VERSION:'    "$workflow" \
+            'release.yml GO_VERSION:' "${release:-(missing)}"
 
           if [ -z "$mod" ]; then
             echo
@@ -58,7 +71,15 @@ jobs:
             exit 1
           fi
 
-          if [ "$mod" != "$dockerfile" ] || [ "$mod" != "$workflow" ]; then
+          if [ -z "$release" ]; then
+            echo
+            echo "release.yml has no GO_VERSION line in the expected form."
+            echo "If it moved, update this check with it."
+            exit 1
+          fi
+
+          if [ "$mod" != "$dockerfile" ] || [ "$mod" != "$workflow" ] \
+             || [ "$mod" != "$release" ]; then
             echo
             echo "These must match. While they do not, the image ships a"
             echo "different Go than the one the tests ran against."

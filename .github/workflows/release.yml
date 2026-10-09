@@ -29,7 +29,7 @@ env:
   # Must match ci.yml, go.mod's toolchain line and deploy/Dockerfile. ci.yml has
   # a job that fails if those drift apart; this one is checked by the build
   # itself, which will not compile against the wrong toolchain.
-  GO_VERSION: '1.26.8'
+  GO_VERSION: '1.26.9'
 
 jobs:
   build:
