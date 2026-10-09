@@ -19,7 +19,31 @@ var (
 	ErrOTPExpired      = errors.New("code expired")
 	ErrOTPThrottled    = errors.New("too many codes requested")
 	ErrRefreshRejected = errors.New("refresh token rejected")
+
+	// ErrWrongAudience is a correct password at the wrong front door: a staff
+	// account in the phone app, a customer at the team dashboard. See
+	// audience.go. Never returned before the password has been checked.
+	ErrWrongAudience = errors.New("this account cannot sign in here")
 )
+
+// WrongAudience is ErrWrongAudience plus where the caller should have gone.
+//
+// Carried on the error because only the service knows the role, and only the
+// API layer should be writing sentences for people to read. Home is an
+// audience name, so the message stays in one place and this stays a fact.
+//
+// Safe to disclose: it is only ever returned after the password has been
+// verified, so it tells the caller nothing they could not already see by
+// signing in at the right door.
+type WrongAudience struct{ Home string }
+
+func (e WrongAudience) Error() string {
+	return "this account signs in at " + e.Home
+}
+
+// Is makes errors.Is(err, ErrWrongAudience) true for this, so callers that do
+// not care which door it was can keep treating it as one case.
+func (e WrongAudience) Is(target error) bool { return target == ErrWrongAudience }
 
 // Store is everything the auth service needs from the database.
 type Store interface {
@@ -103,10 +127,18 @@ type Challenge struct {
 
 // StoredRefresh is one refresh token as the database holds it.
 type StoredRefresh struct {
-	ID        uuid.UUID
-	FamilyID  uuid.UUID
-	UserID    uuid.UUID
-	DeviceID  *uuid.UUID
+	ID       uuid.UUID
+	FamilyID uuid.UUID
+	UserID   uuid.UUID
+	DeviceID *uuid.UUID
+
+	// Audience is carried here, and not only on the access token, because a
+	// refresh token mints access tokens for ninety days. If the audience were
+	// not stored, Refresh would have to pick one — and picking anything but
+	// the original turns a phone's token into whatever it picked. It travels
+	// with the family exactly as DeviceID does.
+	Audience string
+
 	Hash      []byte
 	ExpiresAt time.Time
 	UsedAt    *time.Time
@@ -222,14 +254,41 @@ func (s *Service) Refresh(ctx context.Context, presented string) (Session, error
 		return Session{}, err
 	}
 
-	return s.issue(ctx, user, stored.FamilyID, stored.DeviceID, now)
+	// stored.Audience, never a fresh decision. This is the line that stops a
+	// phone's app token from becoming a console token by waiting fifteen
+	// minutes and refreshing.
+	//
+	// A role changed since sign-in can now contradict the audience — promote
+	// a customer to staff and their phone's session stops refreshing. That is
+	// the right outcome: the new role is a console role, and it should be
+	// picked up at the console's door, not inherited by a session minted for
+	// a phone.
+	if !Allows(stored.Audience, user.Role) {
+		s.log.Info("refresh refused: the role no longer belongs to the session's audience",
+			slog.String("user", user.ID.String()),
+			slog.String("audience", stored.Audience),
+			slog.String("role", user.Role))
+		return Session{}, ErrRefreshRejected
+	}
+
+	return s.issue(ctx, user, stored.FamilyID, stored.DeviceID, stored.Audience, now)
 }
 
 // issue mints an access token and a refresh token in the given family.
+//
+// The one place a session is created — Login, VerifyOTP and Refresh all end
+// here — which is why the audience is checked here and nowhere else.
 func (s *Service) issue(ctx context.Context, user User, family uuid.UUID,
-	device *uuid.UUID, now time.Time) (Session, error) {
+	device *uuid.UUID, audience string, now time.Time) (Session, error) {
 
-	access, expiresIn, err := s.issuer.Access(user.ID, user.Role)
+	// Belt and braces. Login and VerifyOTP have already refused a role that
+	// does not belong to this audience; Refresh reads the audience back from
+	// a row it trusts. This catches the fourth caller, whenever it is written.
+	if !Allows(audience, user.Role) {
+		return Session{}, ErrWrongAudience
+	}
+
+	access, expiresIn, err := s.issuer.Access(user.ID, user.Role, audience)
 	if err != nil {
 		return Session{}, err
 	}
@@ -249,6 +308,7 @@ func (s *Service) issue(ctx context.Context, user User, family uuid.UUID,
 		FamilyID:  family,
 		UserID:    user.ID,
 		DeviceID:  device,
+		Audience:  audience,
 		Hash:      refresh.Hash,
 		ExpiresAt: refresh.Expiry,
 	}); err != nil {
@@ -270,7 +330,9 @@ func (s *Service) issue(ctx context.Context, user User, family uuid.UUID,
 // Both "no such account" and "wrong password" return the same error and take
 // the same time. Answering differently, or faster, would tell an attacker
 // which Yemeni numbers hold NetLink accounts.
-func (s *Service) Login(ctx context.Context, phone, password string, d Device) (Session, error) {
+func (s *Service) Login(ctx context.Context, phone, password string, d Device,
+	audience string) (Session, error) {
+
 	now := s.now()
 
 	user, hash, err := s.store.UserByPhone(ctx, phone)
@@ -302,6 +364,27 @@ func (s *Service) Login(ctx context.Context, phone, password string, d Device) (
 		return Session{}, ErrBadCredentials
 	}
 
+	// The wrong door.
+	//
+	// Deliberately *after* the password check, and the ordering is the whole
+	// security argument. Before it, this endpoint would answer "that is a
+	// team account" to anybody who typed a phone number — an oracle for
+	// walking Yemeni numbers until the admins fall out. After it, the only
+	// people who can learn this already hold the password, and they learn
+	// nothing they did not have.
+	//
+	// A distinct error rather than ErrBadCredentials because the password WAS
+	// right. Telling them it was wrong sends them to the forgot-password
+	// screen, which costs an SMS, changes a working password, and still does
+	// not let them in.
+	if !Allows(audience, user.Role) {
+		s.log.Info("sign-in refused: wrong door for this role",
+			slog.String("user", user.ID.String()),
+			slog.String("role", user.Role),
+			slog.String("asked", audience))
+		return Session{}, WrongAudience{Home: AudienceFor(user.Role)}
+	}
+
 	// A password that still verifies under old, weaker parameters is
 	// upgraded now, while we have the plaintext.
 	if NeedsRehash(hash) {
@@ -325,7 +408,7 @@ func (s *Service) Login(ctx context.Context, phone, password string, d Device) (
 		return Session{}, err
 	}
 
-	return s.issue(ctx, user, family, &deviceID, now)
+	return s.issue(ctx, user, family, &deviceID, audience, now)
 }
 
 // Logout revokes the presented refresh token's family.

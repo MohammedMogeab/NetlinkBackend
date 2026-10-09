@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -269,6 +270,11 @@ func storeToken(t *testing.T, a *store.Auth, userID, family uuid.UUID,
 
 	if err := a.StoreRefresh(context.Background(), auth.StoredRefresh{
 		ID: tokenID, FamilyID: family, UserID: userID, Hash: hash,
+		// Audience is NOT NULL with a CHECK, so it has to be a real one.
+		// The empty string a zero-value struct carries is refused by the
+		// database — which is the constraint working, and is how these
+		// fixtures found out about it.
+		Audience:  auth.AudienceApp,
 		ExpiresAt: time.Now().Add(90 * 24 * time.Hour),
 	}); err != nil {
 		t.Fatalf("StoreRefresh: %v", err)
@@ -421,6 +427,7 @@ func TestPurgeKeepsRecentlyExpiredTokens(t *testing.T) {
 	recent := []byte("expired-yesterday")
 	if err := a.StoreRefresh(ctx, auth.StoredRefresh{
 		ID: id(), FamilyID: id(), UserID: u.ID, Hash: recent,
+		Audience:  auth.AudienceApp,
 		ExpiresAt: time.Now().Add(-24 * time.Hour),
 	}); err != nil {
 		t.Fatal(err)
@@ -429,6 +436,7 @@ func TestPurgeKeepsRecentlyExpiredTokens(t *testing.T) {
 	ancient := []byte("expired-long-ago")
 	if err := a.StoreRefresh(ctx, auth.StoredRefresh{
 		ID: id(), FamilyID: id(), UserID: u.ID, Hash: ancient,
+		Audience:  auth.AudienceApp,
 		ExpiresAt: time.Now().Add(-100 * 24 * time.Hour),
 	}); err != nil {
 		t.Fatal(err)
@@ -444,5 +452,81 @@ func TestPurgeKeepsRecentlyExpiredTokens(t *testing.T) {
 	}
 	if _, err := a.RefreshByHash(ctx, ancient); !errors.Is(err, auth.ErrNotFound) {
 		t.Error("a token that expired months ago was kept")
+	}
+}
+
+// ─── The audience survives the database ──────────────────────────────────
+
+// StoreRefresh and RefreshByHash each name their columns by hand, in two
+// separate string literals. A column added to one and not the other, or
+// scanned into the wrong field, compiles and passes every test that uses the
+// in-memory fake — and then Refresh reads an audience that is not the one that
+// was written.
+//
+// Which would be the quiet version of the bug audience.go exists to prevent:
+// a session minted for the phone app coming back as something else.
+func TestTheAudienceIsWhatComesBackOutOfPostgres(t *testing.T) {
+	a := newAuthStore(t)
+	ctx := context.Background()
+
+	u := makeUser(t, a, "+967771010101")
+
+	for i, want := range []string{
+		auth.AudienceApp, auth.AudienceConsole, auth.AudienceOperator,
+	} {
+		hash := []byte(fmt.Sprintf("audience-round-trip-%d", i))
+
+		if err := a.StoreRefresh(ctx, auth.StoredRefresh{
+			ID: id(), FamilyID: id(), UserID: u.ID, Hash: hash,
+			Audience:  want,
+			ExpiresAt: time.Now().Add(90 * 24 * time.Hour),
+		}); err != nil {
+			t.Fatalf("StoreRefresh(%q): %v", want, err)
+		}
+
+		got, err := a.RefreshByHash(ctx, hash)
+		if err != nil {
+			t.Fatalf("RefreshByHash(%q): %v", want, err)
+		}
+		if got.Audience != want {
+			t.Errorf("stored audience %q, read back %q", want, got.Audience)
+		}
+
+		// The neighbouring fields too: a mis-ordered Scan would shift every
+		// column after the one that was inserted, and the audience happening
+		// to be right says nothing about the rest of the row.
+		if got.UserID != u.ID {
+			t.Errorf("user id came back as %v, want %v — the Scan order in "+
+				"RefreshByHash does not match the SELECT", got.UserID, u.ID)
+		}
+		if got.ExpiresAt.IsZero() || got.UsedAt != nil || got.RevokedAt != nil {
+			t.Errorf("a fresh row read back as expires=%v used=%v revoked=%v",
+				got.ExpiresAt, got.UsedAt, got.RevokedAt)
+		}
+	}
+}
+
+// The database refuses an audience that is not one of the three.
+//
+// internal/auth is what decides policy, but this column outlives any
+// particular Go build: a row written by a future tool, a hand-run UPDATE
+// during an incident, or a restored backup must not be able to invent a
+// fourth audience that RequireAudience has never heard of.
+func TestPostgresRefusesAnAudienceThatIsNotOneOfTheThree(t *testing.T) {
+	a := newAuthStore(t)
+	ctx := context.Background()
+
+	u := makeUser(t, a, "+967771020202")
+
+	for _, bad := range []string{"", "web", "APP", "root"} {
+		err := a.StoreRefresh(ctx, auth.StoredRefresh{
+			ID: id(), FamilyID: id(), UserID: u.ID,
+			Hash:      []byte("bad-audience-" + bad),
+			Audience:  bad,
+			ExpiresAt: time.Now().Add(time.Hour),
+		})
+		if err == nil {
+			t.Errorf("the database accepted audience %q", bad)
+		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/catalog"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/orders"
 )
@@ -24,14 +25,27 @@ import (
 type stubVerifier struct {
 	userID uuid.UUID
 	role   string
-	err    error
+
+	// audience is usually left unset. A test about who may reach a route
+	// should not have to restate which client they came from, so an empty
+	// one is filled in from the role — the combination every real sign-in
+	// produces. Tests that are about the audience itself set it, and set it
+	// to something the role would not normally carry; that is the whole
+	// point of those tests.
+	audience string
+
+	err error
 }
 
-func (s stubVerifier) Verify(string) (uuid.UUID, string, error) {
+func (s stubVerifier) Verify(string) (uuid.UUID, string, string, error) {
 	if s.err != nil {
-		return uuid.Nil, "", s.err
+		return uuid.Nil, "", "", s.err
 	}
-	return s.userID, s.role, nil
+	aud := s.audience
+	if aud == "" {
+		aud = auth.AudienceFor(s.role)
+	}
+	return s.userID, s.role, aud, nil
 }
 
 type stubOrderStore struct {
@@ -267,9 +281,16 @@ func TestACustomerCannotSettleTheirOwnOrder(t *testing.T) {
 // test would be measuring the rail rather than the route it is named after.
 // settle is method-agnostic, and it has to keep working on production — that is
 // the only place it is reachable at all.
+// Two callers, because one can no longer be both.
+//
+// This used to have a staff member buy their own order and then settle it. A
+// console token cannot create an order any more — a team account holding
+// internet credit is the shape of thing audience.go exists to stop appearing
+// by accident — so the customer buys and staff settles, which is also what
+// actually happens.
 func TestStaffCanSettleAnOrder(t *testing.T) {
-	staff := uuid.New()
-	h, store, pkg := orderTestServerIn(t, staff, "staff", true)
+	customer := uuid.New()
+	h, store, pkg := orderTestServerIn(t, customer, "customer", true)
 
 	w := post(t, h, "/v1/orders",
 		`{"packageId":"`+pkg.ID.String()+`","paymentMethod":"manual"}`, "token")
@@ -279,7 +300,13 @@ func TestStaffCanSettleAnOrder(t *testing.T) {
 	var created orderResponse
 	_ = json.Unmarshal(w.Body.Bytes(), &created)
 
-	got := post(t, h, "/v1/orders/"+created.ID+"/settle", "", "token")
+	// A second mux over the same store, this time holding a staff token.
+	staffMux := http.NewServeMux()
+	NewOrderHandler(orders.NewService(store, stubCatalog{pkg: pkg}), true,
+		slog.New(slog.NewTextHandler(io.Discard, nil))).
+		Register(staffMux, stubVerifier{userID: uuid.New(), role: "staff"})
+
+	got := post(t, staffMux, "/v1/orders/"+created.ID+"/settle", "", "token")
 	if got.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", got.Code, got.Body.String())
 	}

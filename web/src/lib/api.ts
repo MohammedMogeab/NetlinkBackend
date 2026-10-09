@@ -575,10 +575,15 @@ export const api = {
 
   auth: {
     async login(phone: string, password: string): Promise<Session> {
+      // audience: 'console' is what makes this a dashboard session rather than
+      // just a session. The server mints the audience into the token and keeps
+      // it on the refresh row, so a token issued here can reach /v1/admin/ and
+      // a token issued in the phone app never can — whatever role is on it.
+      // See internal/auth/audience.go.
       const res = await fetch('/v1/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, password }),
+        body: JSON.stringify({ phone, password, audience: 'console' }),
       });
 
       const text = await res.text();

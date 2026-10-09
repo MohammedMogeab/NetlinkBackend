@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/provision"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
@@ -316,7 +317,8 @@ func TestRequireAnyRoleFailsClosed(t *testing.T) {
 
 			h := RequireAnyRole(c.roles...)(next)
 			req := httptest.NewRequest("GET", "/", nil)
-			req = req.WithContext(withUser(req.Context(), uuid.New(), c.has))
+			req = req.WithContext(withUser(req.Context(), uuid.New(), c.has,
+				auth.AudienceConsole))
 
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, req)
@@ -370,7 +372,8 @@ func idemHandler(f *fakeIdem, inner http.Handler) http.Handler {
 
 	wrapped := Idempotent(f, m, log)(inner)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withUser(r.Context(), uuid.New(), "admin"))
+		r = r.WithContext(withUser(r.Context(), uuid.New(), "admin",
+			auth.AudienceConsole))
 		RequestID(wrapped).ServeHTTP(w, r)
 	})
 }

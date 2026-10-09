@@ -156,8 +156,13 @@ Sign in as the staff account:
 ```bash
 curl -s -X POST https://api-staging.netlinks.dev/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"phone":"+967771000001","password":"choose-something-long"}'
+  -d '{"phone":"+967771000001","password":"choose-something-long","audience":"console"}'
 ```
+
+`"audience":"console"` is required for a staff or admin account. Leaving it out
+asks for an app session, and the server answers `WRONG_CLIENT` — a team account
+does not sign in to the phone app. Use `operator` for an operator account and
+`app` (or nothing) for a customer. See `internal/auth/audience.go`.
 
 Take that `accessToken` as `STAFF`, then:
 

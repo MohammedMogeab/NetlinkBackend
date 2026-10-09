@@ -79,7 +79,7 @@ func TestVerifyCreatesTheAccount(t *testing.T) {
 	}
 
 	sess, err := svc.VerifyOTP(ctx, res.ChallengeID, sender.sent[0],
-		Device{InstallationID: "inst_1"})
+		Device{InstallationID: "inst_1"}, AudienceApp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestVerifyCreatesTheAccount(t *testing.T) {
 
 	// And the new account can sign in.
 	if _, err := svc.Login(ctx, newPhone, testPassword,
-		Device{InstallationID: "inst_1"}); err != nil {
+		Device{InstallationID: "inst_1"}, AudienceApp); err != nil {
 		t.Errorf("the new account cannot sign in: %v", err)
 	}
 }
@@ -167,7 +167,7 @@ func TestNumberTakenWhileTheCodeWasValid(t *testing.T) {
 	}
 
 	_, err = svc.VerifyOTP(ctx, res.ChallengeID, sender.sent[0],
-		Device{InstallationID: "inst_1"})
+		Device{InstallationID: "inst_1"}, AudienceApp)
 
 	if !errors.Is(err, ErrPhoneTaken) {
 		t.Errorf("err = %v, want ErrPhoneTaken", err)
@@ -198,7 +198,7 @@ func TestWrongCodeIsRejected(t *testing.T) {
 	res, _ := svc.Register(ctx, registerInput())
 
 	_, err := svc.VerifyOTP(ctx, res.ChallengeID, "000000",
-		Device{InstallationID: "inst_1"})
+		Device{InstallationID: "inst_1"}, AudienceApp)
 
 	if !errors.Is(err, ErrOTPWrong) {
 		t.Errorf("err = %v, want ErrOTPWrong", err)
@@ -215,13 +215,13 @@ func TestChallengeIsBurnedAfterFiveWrongAttempts(t *testing.T) {
 	dev := Device{InstallationID: "inst_1"}
 
 	for i := 0; i < 5; i++ {
-		if _, err := svc.VerifyOTP(ctx, res.ChallengeID, "000000", dev); !errors.Is(err, ErrOTPWrong) {
+		if _, err := svc.VerifyOTP(ctx, res.ChallengeID, "000000", dev, AudienceApp); !errors.Is(err, ErrOTPWrong) {
 			t.Fatalf("attempt %d: err = %v, want ErrOTPWrong", i+1, err)
 		}
 	}
 
 	// Even the correct code must not work now.
-	_, err := svc.VerifyOTP(ctx, res.ChallengeID, sender.sent[0], dev)
+	_, err := svc.VerifyOTP(ctx, res.ChallengeID, sender.sent[0], dev, AudienceApp)
 	if !errors.Is(err, ErrChallengeGone) {
 		t.Errorf("after five wrong attempts the real code gave %v, "+
 			"want ErrChallengeGone", err)
@@ -236,10 +236,10 @@ func TestTheSameCodeCannotBeUsedTwice(t *testing.T) {
 
 	res, _ := svc.Register(ctx, registerInput())
 
-	if _, err := svc.VerifyOTP(ctx, res.ChallengeID, sender.sent[0], dev); err != nil {
+	if _, err := svc.VerifyOTP(ctx, res.ChallengeID, sender.sent[0], dev, AudienceApp); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.VerifyOTP(ctx, res.ChallengeID, sender.sent[0], dev); !errors.Is(err, ErrChallengeGone) {
+	if _, err := svc.VerifyOTP(ctx, res.ChallengeID, sender.sent[0], dev, AudienceApp); !errors.Is(err, ErrChallengeGone) {
 		t.Errorf("the code worked a second time: %v", err)
 	}
 }
@@ -254,7 +254,7 @@ func TestExpiredCodeIsRejected(t *testing.T) {
 	c.ExpiresAt = svc.now().Add(-time.Minute)
 
 	_, err := svc.VerifyOTP(ctx, res.ChallengeID, sender.sent[0],
-		Device{InstallationID: "inst_1"})
+		Device{InstallationID: "inst_1"}, AudienceApp)
 
 	if !errors.Is(err, ErrOTPExpired) {
 		t.Errorf("err = %v, want ErrOTPExpired", err)
@@ -306,12 +306,12 @@ func TestResendRetiresTheOldCode(t *testing.T) {
 	}
 
 	// The old challenge is dead.
-	if _, err := svc.VerifyOTP(ctx, first.ChallengeID, sender.sent[0], dev); !errors.Is(err, ErrChallengeGone) {
+	if _, err := svc.VerifyOTP(ctx, first.ChallengeID, sender.sent[0], dev, AudienceApp); !errors.Is(err, ErrChallengeGone) {
 		t.Errorf("the old challenge still works: %v", err)
 	}
 
 	// The new one works.
-	if _, err := svc.VerifyOTP(ctx, second.ChallengeID, sender.sent[1], dev); err != nil {
+	if _, err := svc.VerifyOTP(ctx, second.ChallengeID, sender.sent[1], dev, AudienceApp); err != nil {
 		t.Errorf("the new code failed: %v", err)
 	}
 }
@@ -370,8 +370,8 @@ func TestResetEndsEverySession(t *testing.T) {
 	svc, _, _, sender := newServiceWithSender(t)
 	ctx := context.Background()
 
-	phone, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "phone"})
-	tablet, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "tablet"})
+	phone, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "phone"}, AudienceApp)
+	tablet, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "tablet"}, AudienceApp)
 
 	res, err := svc.ForgotPassword(ctx, testPhone)
 	if err != nil {
@@ -393,11 +393,11 @@ func TestResetEndsEverySession(t *testing.T) {
 
 	// The old password is gone and the new one works.
 	if _, err := svc.Login(ctx, testPhone, testPassword,
-		Device{InstallationID: "phone"}); !errors.Is(err, ErrBadCredentials) {
+		Device{InstallationID: "phone"}, AudienceApp); !errors.Is(err, ErrBadCredentials) {
 		t.Error("the old password still works")
 	}
 	if _, err := svc.Login(ctx, testPhone, brandNew,
-		Device{InstallationID: "phone"}); err != nil {
+		Device{InstallationID: "phone"}, AudienceApp); err != nil {
 		t.Errorf("the new password does not work: %v", err)
 	}
 }
@@ -473,7 +473,7 @@ func TestRegistrationAlwaysCreatesACustomer(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := svc.VerifyOTP(ctx, res.ChallengeID, sender.sent[0],
-				Device{InstallationID: "inst_1"}); err != nil {
+				Device{InstallationID: "inst_1"}, AudienceApp); err != nil {
 				t.Fatal(err)
 			}
 

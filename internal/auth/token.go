@@ -52,8 +52,14 @@ var (
 type claims struct {
 	UserID uuid.UUID `json:"u"`
 	Role   string    `json:"r"`
-	Expiry int64     `json:"e"`
-	Issued int64     `json:"i"`
+
+	// Audience is which front door this token was minted at — see
+	// audience.go. Empty on tokens issued before audiences existed; Verify
+	// fills those in from the role.
+	Audience string `json:"a,omitempty"`
+
+	Expiry int64 `json:"e"`
+	Issued int64 `json:"i"`
 }
 
 // Issuer signs and checks access tokens.
@@ -78,15 +84,24 @@ func NewIssuer(key []byte) (*Issuer, error) {
 // field the caller chooses, which is the source of the whole family of
 // "alg: none" and RS256-to-HS256 confusion attacks. Here there is one
 // algorithm, it is not negotiable, and there is nothing to confuse.
-func (i *Issuer) Access(userID uuid.UUID, role string) (token string, expiresIn int, err error) {
+func (i *Issuer) Access(userID uuid.UUID, role, audience string) (token string, expiresIn int, err error) {
 	now := i.now()
 	exp := now.Add(AccessTTL)
 
+	// Refused rather than defaulted. Every caller reaches here through
+	// Service.issue, which has already decided the audience; an empty one
+	// means a new code path forgot to, and the safe answer to that is to fail
+	// loudly now rather than mint a token whose reach nobody chose.
+	if !KnownAudience(audience) {
+		return "", 0, fmt.Errorf("access token audience %q is not one of app, console, operator", audience)
+	}
+
 	body, err := json.Marshal(claims{
-		UserID: userID,
-		Role:   role,
-		Expiry: exp.Unix(),
-		Issued: now.Unix(),
+		UserID:   userID,
+		Role:     role,
+		Audience: audience,
+		Expiry:   exp.Unix(),
+		Issued:   now.Unix(),
 	})
 	if err != nil {
 		return "", 0, err
@@ -102,51 +117,64 @@ func (i *Issuer) Access(userID uuid.UUID, role string) (token string, expiresIn 
 //
 // The signature is checked before the contents are parsed. Parsing attacker
 // input before proving it is ours means the parser itself is attack surface.
-func (i *Issuer) Verify(token string) (uuid.UUID, string, error) {
+func (i *Issuer) Verify(token string) (uuid.UUID, string, string, error) {
 	dot := -1
 	for n := 0; n < len(token); n++ {
 		if token[n] == '.' {
 			if dot >= 0 {
-				return uuid.Nil, "", ErrMalformed // more than one separator
+				return uuid.Nil, "", "", ErrMalformed // more than one separator
 			}
 			dot = n
 		}
 	}
 	if dot <= 0 || dot == len(token)-1 {
-		return uuid.Nil, "", ErrMalformed
+		return uuid.Nil, "", "", ErrMalformed
 	}
 
 	payload, sig := token[:dot], token[dot+1:]
 
 	want, err := base64.RawURLEncoding.DecodeString(sig)
 	if err != nil {
-		return uuid.Nil, "", ErrMalformed
+		return uuid.Nil, "", "", ErrMalformed
 	}
 	if subtle.ConstantTimeCompare(want, i.sign([]byte(payload))) != 1 {
-		return uuid.Nil, "", ErrSignature
+		return uuid.Nil, "", "", ErrSignature
 	}
 
 	body, err := base64.RawURLEncoding.DecodeString(payload)
 	if err != nil {
-		return uuid.Nil, "", ErrMalformed
+		return uuid.Nil, "", "", ErrMalformed
 	}
 
 	var c claims
 	if err := json.Unmarshal(body, &c); err != nil {
-		return uuid.Nil, "", ErrMalformed
+		return uuid.Nil, "", "", ErrMalformed
 	}
 
 	// Expiry last, so an expired token is still reported as expired rather
 	// than as malformed. The app treats the two differently: expired means
 	// refresh and retry, malformed means sign in again.
 	if i.now().Unix() >= c.Expiry {
-		return uuid.Nil, "", ErrExpired
+		return uuid.Nil, "", "", ErrExpired
 	}
 	if c.UserID == uuid.Nil {
-		return uuid.Nil, "", ErrMalformed
+		return uuid.Nil, "", "", ErrMalformed
 	}
 
-	return c.UserID, c.Role, nil
+	// A token minted before audiences existed carries none. Read it as the
+	// audience its role belongs to, so deploying this does not sign out
+	// everyone holding a valid token.
+	//
+	// This is not a hole held open. The claim is signed, so the role is not
+	// the caller's to choose; these tokens already exist and already work;
+	// and they are gone in at most AccessTTL, after which every token says
+	// explicitly what it is for. Team *refresh* tokens are revoked by
+	// migration 0021, so this window does not extend past one quarter-hour.
+	if c.Audience == "" {
+		c.Audience = AudienceFor(c.Role)
+	}
+
+	return c.UserID, c.Role, c.Audience, nil
 }
 
 func (i *Issuer) sign(payload []byte) []byte {

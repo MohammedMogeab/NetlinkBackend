@@ -31,7 +31,7 @@ func TestTheDashboardCanReadAnAccessToken(t *testing.T) {
 	}
 
 	id := uuid.MustParse("11111111-2222-3333-4444-555555555555")
-	token, _, err := iss.Access(id, "admin")
+	token, _, err := iss.Access(id, "admin", auth.AudienceConsole)
 	if err != nil {
 		t.Fatal(err)
 	}
