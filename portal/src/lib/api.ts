@@ -139,9 +139,13 @@ type LoginResponse = {
 };
 
 export async function login(phone: string, password: string): Promise<LoginResponse> {
+  // audience: 'operator' — see internal/auth/audience.go. Only a token minted
+  // here reaches /v1/operator/, so an operator who signs into the phone app
+  // gets a session that cannot read their own statements, which is the point:
+  // money screens are read at the portal and nowhere else.
   const out = await api<LoginResponse>('/v1/auth/login', {
     method: 'POST',
-    body: { phone, password },
+    body: { phone, password, audience: 'operator' },
   });
   setToken(out.accessToken);
   return out;

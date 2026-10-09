@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/billing"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
@@ -62,8 +63,14 @@ func (h *OperatorHandler) Register(mux *http.ServeMux, verifier Verifier,
 	// id, which would fail, and the obvious fix for that failure is a query
 	// parameter saying which operator — the exact thing this design exists to
 	// make impossible. Staff read the same data through /v1/admin/statements.
+	//
+	// The audience check is the same guard the admin routes carry, for the
+	// same reason: an operator token minted at some other client must not
+	// reach the money screens. Today the portal is the only thing that asks
+	// for this audience, which is exactly the point.
 	op := func(next http.Handler) http.Handler {
-		return authed(RequireAnyRole("operator")(next))
+		return authed(RequireAudience(auth.AudienceOperator)(
+			RequireAnyRole("operator")(next)))
 	}
 
 	mux.Handle("GET /v1/operator/overview", op(http.HandlerFunc(h.overview)))

@@ -94,13 +94,24 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 		return Idempotent(idem, m, h.log)(next)
 	}
 
-	// staff may do operational work; admin may do everything staff may.
-	// Listed, not inferred — see RequireAnyRole.
+	// Two independent questions, and both must be answered here.
+	//
+	// RequireAnyRole asks who the caller is: staff may do operational work,
+	// admin may do everything staff may. Listed, not inferred.
+	//
+	// RequireAudience asks where their token came from. A staff member who
+	// signs into the phone app is still staff, so the role check alone would
+	// let that phone reach POST /v1/admin/routers — which answers with the
+	// RADIUS shared secret and the tunnel preshared key in the clear. The
+	// console audience is the one that may be here.
+	console := func(next http.Handler) http.Handler {
+		return RequireAudience(auth.AudienceConsole)(next)
+	}
 	staff := func(next http.Handler) http.Handler {
-		return authed(RequireAnyRole("staff", "admin")(next))
+		return authed(console(RequireAnyRole("staff", "admin")(next)))
 	}
 	admin := func(next http.Handler) http.Handler {
-		return authed(RequireAnyRole("admin")(next))
+		return authed(console(RequireAnyRole("admin")(next)))
 	}
 
 	// ─── Operators ───────────────────────────────────────────────────────

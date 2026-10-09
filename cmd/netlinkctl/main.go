@@ -397,8 +397,13 @@ func cmdLogin(args []string) error {
 		return errors.New("-phone and -password are required")
 	}
 
+	// audience console: this tool talks to /v1/admin/, the same routes as the
+	// dashboard. Without it the server mints an app token — the safe default
+	// for an unknown client — and every admin call afterwards answers 403.
+	// See internal/auth/audience.go.
 	body, err := json.Marshal(map[string]string{
 		"phone": *phone, "password": *password,
+		"audience": "console",
 	})
 	if err != nil {
 		return err

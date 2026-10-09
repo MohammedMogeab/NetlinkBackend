@@ -18,6 +18,7 @@ const (
 	ctxRequestID ctxKey = iota
 	ctxUserID
 	ctxRole
+	ctxAudience
 )
 
 // ─── Request id ──────────────────────────────────────────────────────────
@@ -138,7 +139,7 @@ func Recover(log *slog.Logger) func(http.Handler) http.Handler {
 
 // Verifier checks an access token. The real one lives in internal/auth.
 type Verifier interface {
-	Verify(token string) (userID uuid.UUID, role string, err error)
+	Verify(token string) (userID uuid.UUID, role, audience string, err error)
 }
 
 // ErrTokenExpired lets the middleware answer TOKEN_EXPIRED rather than
@@ -159,7 +160,7 @@ func Authenticated(v Verifier) func(http.Handler) http.Handler {
 				return
 			}
 
-			userID, role, err := v.Verify(raw)
+			userID, role, audience, err := v.Verify(raw)
 			if err != nil {
 				var expired ErrTokenExpired
 				if asErr(err, &expired) {
@@ -170,14 +171,16 @@ func Authenticated(v Verifier) func(http.Handler) http.Handler {
 				return
 			}
 
-			next.ServeHTTP(w, r.WithContext(withUser(r.Context(), userID, role)))
+			next.ServeHTTP(w, r.WithContext(
+				withUser(r.Context(), userID, role, audience)))
 		})
 	}
 }
 
 // withUser puts the caller's identity on the context.
-func withUser(ctx context.Context, userID uuid.UUID, role string) context.Context {
+func withUser(ctx context.Context, userID uuid.UUID, role, audience string) context.Context {
 	ctx = context.WithValue(ctx, ctxUserID, userID)
+	ctx = context.WithValue(ctx, ctxAudience, audience)
 	return context.WithValue(ctx, ctxRole, role)
 }
 
@@ -218,6 +221,37 @@ func RequireAnyRole(roles ...string) func(http.Handler) http.Handler {
 	}
 }
 
+// RequireAudience refuses a token minted for a different client.
+//
+// RequireAnyRole asks who you are. This asks where your token came from, and
+// the two are not the same question. A staff member signing into the phone app
+// is still staff — the role check waves them through — but the token now
+// sitting on that phone must not reach /v1/admin/, because that route hands
+// back RADIUS secrets in the clear and a phone is a thing people lose.
+//
+// The audience is fixed at sign-in and carried through every refresh, so this
+// cannot be worked around by waiting. See internal/auth/audience.go.
+//
+// Fails closed on an empty list and on an empty audience, for the reason
+// RequireAnyRole does: a route that loses its list to a bad edit must shut.
+func RequireAudience(audiences ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got := AudienceOf(r.Context())
+			for _, want := range audiences {
+				if got == want && got != "" {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+			// Deliberately the same wording as the role refusal. Somebody
+			// probing with a stolen phone learns that the door is shut, not
+			// which of the two locks stopped them.
+			Fail(w, r, Forbidden, "This account cannot do that.")
+		})
+	}
+}
+
 func UserIDOf(ctx context.Context) uuid.UUID {
 	id, _ := ctx.Value(ctxUserID).(uuid.UUID)
 	return id
@@ -225,6 +259,12 @@ func UserIDOf(ctx context.Context) uuid.UUID {
 
 func RoleOf(ctx context.Context) string {
 	s, _ := ctx.Value(ctxRole).(string)
+	return s
+}
+
+// AudienceOf returns which client the caller's token was minted for.
+func AudienceOf(ctx context.Context) string {
+	s, _ := ctx.Value(ctxAudience).(string)
 	return s
 }
 

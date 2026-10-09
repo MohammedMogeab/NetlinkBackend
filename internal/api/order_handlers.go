@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/orders"
 )
 
@@ -42,13 +43,21 @@ func NewOrderHandler(svc *orders.Service, production bool, log *slog.Logger) *Or
 }
 
 func (h *OrderHandler) Register(mux *http.ServeMux, verifier Verifier) {
-	auth := Authenticated(verifier)
+	authed := Authenticated(verifier)
+
+	// Buying is the app's. A console or operator token has no business
+	// creating an order: those accounts are not customers, and a purchase
+	// made by one would land in revenue data that nothing filters by role.
+	app := func(next http.Handler) http.Handler {
+		return authed(RequireAudience(auth.AudienceApp)(next))
+	}
 	staff := func(next http.Handler) http.Handler {
-		return auth(RequireRole("staff")(next))
+		return authed(RequireAudience(auth.AudienceConsole)(
+			RequireRole("staff")(next)))
 	}
 
-	mux.Handle("POST /v1/orders", auth(http.HandlerFunc(h.create)))
-	mux.Handle("GET /v1/orders/{id}", auth(http.HandlerFunc(h.get)))
+	mux.Handle("POST /v1/orders", app(http.HandlerFunc(h.create)))
+	mux.Handle("GET /v1/orders/{id}", app(http.HandlerFunc(h.get)))
 	mux.Handle("POST /v1/orders/{id}/settle", staff(http.HandlerFunc(h.settle)))
 }
 

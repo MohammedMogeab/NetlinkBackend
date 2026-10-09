@@ -234,7 +234,7 @@ func newServiceWithSender(t *testing.T) (*Service, *fakeStore, User, *nopSender)
 func login(t *testing.T, s *Service) Session {
 	t.Helper()
 	sess, err := s.Login(context.Background(), testPhone, testPassword,
-		Device{InstallationID: "inst_1"})
+		Device{InstallationID: "inst_1"}, AudienceApp)
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -262,7 +262,7 @@ func TestWrongPasswordIsRejected(t *testing.T) {
 	svc, _, _ := newService(t)
 
 	_, err := svc.Login(context.Background(), testPhone, "wrong-password",
-		Device{InstallationID: "inst_1"})
+		Device{InstallationID: "inst_1"}, AudienceApp)
 
 	if !errors.Is(err, ErrBadCredentials) {
 		t.Errorf("err = %v, want ErrBadCredentials", err)
@@ -277,8 +277,8 @@ func TestUnknownNumberLooksLikeAWrongPassword(t *testing.T) {
 	ctx := context.Background()
 	dev := Device{InstallationID: "inst_1"}
 
-	_, errUnknown := svc.Login(ctx, "+967700000000", testPassword, dev)
-	_, errWrong := svc.Login(ctx, testPhone, "wrong-password", dev)
+	_, errUnknown := svc.Login(ctx, "+967700000000", testPassword, dev, AudienceApp)
+	_, errWrong := svc.Login(ctx, testPhone, "wrong-password", dev, AudienceApp)
 
 	if errUnknown.Error() != errWrong.Error() {
 		t.Errorf("unknown number gives %q, wrong password gives %q. "+
@@ -295,7 +295,7 @@ func TestSuspendedAccountIsRefused(t *testing.T) {
 	store.users[user.ID] = u
 
 	_, err := svc.Login(context.Background(), testPhone, testPassword,
-		Device{InstallationID: "inst_1"})
+		Device{InstallationID: "inst_1"}, AudienceApp)
 
 	if !errors.Is(err, ErrSuspended) {
 		t.Errorf("err = %v, want ErrSuspended", err)
@@ -307,8 +307,8 @@ func TestEachLoginStartsItsOwnFamily(t *testing.T) {
 	svc, store, _ := newService(t)
 	ctx := context.Background()
 
-	a, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "phone"})
-	b, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "tablet"})
+	a, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "phone"}, AudienceApp)
+	b, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "tablet"}, AudienceApp)
 
 	ra, _ := store.RefreshByHash(ctx, HashRefreshToken(a.RefreshToken))
 	rb, _ := store.RefreshByHash(ctx, HashRefreshToken(b.RefreshToken))
@@ -409,8 +409,8 @@ func TestRevokingOneFamilyLeavesTheOthersAlone(t *testing.T) {
 	svc, _, _ := newService(t)
 	ctx := context.Background()
 
-	phone, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "phone"})
-	tablet, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "tablet"})
+	phone, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "phone"}, AudienceApp)
+	tablet, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "tablet"}, AudienceApp)
 
 	// The phone's token is stolen and reused.
 	if _, err := svc.Refresh(ctx, phone.RefreshToken); err != nil {
@@ -496,8 +496,8 @@ func TestRevokeEverythingEndsAllDevices(t *testing.T) {
 	svc, _, user := newService(t)
 	ctx := context.Background()
 
-	phone, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "phone"})
-	tablet, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "tablet"})
+	phone, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "phone"}, AudienceApp)
+	tablet, _ := svc.Login(ctx, testPhone, testPassword, Device{InstallationID: "tablet"}, AudienceApp)
 
 	if err := svc.RevokeEverything(ctx, user.ID, "password_change"); err != nil {
 		t.Fatal(err)
@@ -536,7 +536,7 @@ func TestWeakHashIsUpgradedOnLogin(t *testing.T) {
 
 	// Signing in must still work...
 	if _, err := svc.Login(ctx, testPhone, testPassword,
-		Device{InstallationID: "inst_1"}); err != nil {
+		Device{InstallationID: "inst_1"}, AudienceApp); err != nil {
 		t.Fatalf("login with an old hash failed: %v", err)
 	}
 
@@ -553,7 +553,7 @@ func TestWeakHashIsUpgradedOnLogin(t *testing.T) {
 
 	// And the customer can sign in again with the same password.
 	if _, err := svc.Login(ctx, testPhone, testPassword,
-		Device{InstallationID: "inst_1"}); err != nil {
+		Device{InstallationID: "inst_1"}, AudienceApp); err != nil {
 		t.Errorf("login after the upgrade failed: %v", err)
 	}
 }

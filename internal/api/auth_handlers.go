@@ -71,12 +71,27 @@ type loginBody struct {
 	Phone    string     `json:"phone"`
 	Password string     `json:"password"`
 	Device   deviceBody `json:"device"`
+
+	// Audience names the client asking: app, console or operator. See
+	// internal/auth/audience.go.
+	//
+	// Absent means "app", which is the weakest of the three and so the safe
+	// thing for an unknown client to be given. It also means a shipped phone
+	// app that has not been updated keeps working unchanged, while the
+	// dashboard and the portal — which we deploy ourselves, in step with this
+	// server — say what they are.
+	Audience string `json:"audience"`
 }
 
 type verifyBody struct {
 	ChallengeID string     `json:"challengeId"`
 	Code        string     `json:"code"`
 	Device      deviceBody `json:"device"`
+
+	// Same meaning and same default as loginBody.Audience. Present because
+	// this is the other endpoint that mints a session; leaving it out would
+	// make OTP verification a way around the whole check.
+	Audience string `json:"audience"`
 }
 
 type resendBody struct {
@@ -156,14 +171,40 @@ func (h *AuthHandler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	audience, ok := requestedAudience(body.Audience)
+	if !ok {
+		FailWith(w, r, ValidationFailed, "That client is not recognised.",
+			map[string]string{"audience": "must be app, console or operator"})
+		return
+	}
+
 	sess, err := h.svc.Login(r.Context(), phone, body.Password,
-		body.Device.toDevice())
+		body.Device.toDevice(), audience)
 	if err != nil {
 		h.failAuth(w, r, err)
 		return
 	}
 
 	OK(w, toSession(sess))
+}
+
+// requestedAudience reads the audience a client asked for.
+//
+// Empty is the app, deliberately: it is the least that any of the three can
+// do, so an unknown or un-updated client is given the weakest session rather
+// than refused or — much worse — trusted.
+//
+// A non-empty value that names nothing is an error and not a silent fallback.
+// Falling back would turn `"audience": "consoel"` into a customer session and
+// a confusing 403 three screens later, instead of a message naming the typo.
+func requestedAudience(asked string) (string, bool) {
+	if asked == "" {
+		return auth.AudienceApp, true
+	}
+	if !auth.KnownAudience(asked) {
+		return "", false
+	}
+	return asked, true
 }
 
 func (h *AuthHandler) verifyOTP(w http.ResponseWriter, r *http.Request) {
@@ -178,8 +219,15 @@ func (h *AuthHandler) verifyOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	audience, ok := requestedAudience(body.Audience)
+	if !ok {
+		FailWith(w, r, ValidationFailed, "That client is not recognised.",
+			map[string]string{"audience": "must be app, console or operator"})
+		return
+	}
+
 	sess, err := h.svc.VerifyOTP(r.Context(), id, body.Code,
-		body.Device.toDevice())
+		body.Device.toDevice(), audience)
 	if err != nil {
 		h.failAuth(w, r, err)
 		return
@@ -315,6 +363,14 @@ func (h *AuthHandler) failAuth(w http.ResponseWriter, r *http.Request, err error
 	case errors.Is(err, auth.ErrSuspended):
 		Fail(w, r, AccountSuspended, "This account has been suspended. Contact support.")
 
+	// The password was right; the door was wrong. Naming the right door is
+	// the whole value of answering this separately — otherwise it is just a
+	// politer way of saying no.
+	case errors.Is(err, auth.ErrWrongAudience):
+		var wrong auth.WrongAudience
+		errors.As(err, &wrong)
+		Fail(w, r, WrongClient, signInElsewhere(wrong.Home))
+
 	case errors.Is(err, auth.ErrOTPWrong):
 		Fail(w, r, OTPInvalid, "That code is not correct.")
 
@@ -340,6 +396,26 @@ func (h *AuthHandler) failAuth(w http.ResponseWriter, r *http.Request, err error
 
 	default:
 		FailInternal(w, r, h.log, err)
+	}
+}
+
+// signInElsewhere names the client this account belongs to.
+//
+// The addresses are written here and not in internal/auth because they are
+// deployment facts, and because auth has no business holding strings meant to
+// be read by a person.
+func signInElsewhere(home string) string {
+	switch home {
+	case auth.AudienceConsole:
+		return "This is a NetLink team account. Sign in at admin.netlinks.dev."
+	case auth.AudienceOperator:
+		return "This is an operator account. Sign in at netlinks.dev/operator."
+	case auth.AudienceApp:
+		return "This is a customer account. Sign in with the NetLink app."
+	default:
+		// A role in no audience at all. Nothing can be suggested, so the
+		// message says only what is true.
+		return "This account cannot sign in here."
 	}
 }
 

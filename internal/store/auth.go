@@ -197,23 +197,26 @@ func (a *Auth) UpsertDevice(ctx context.Context, d auth.Device) (uuid.UUID, erro
 func (a *Auth) StoreRefresh(ctx context.Context, r auth.StoredRefresh) error {
 	const q = `
 		INSERT INTO refresh_tokens
-			(id, family_id, user_id, device_id, token_hash, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6)`
+			(id, family_id, user_id, device_id, audience, token_hash, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`
 
+	// audience is written explicitly rather than left to the column default.
+	// The default exists so a forgotten insert lands on the weakest audience
+	// instead of a NULL, not so that callers may rely on it.
 	_, err := a.p.db.Exec(ctx, q,
-		r.ID, r.FamilyID, r.UserID, r.DeviceID, r.Hash, r.ExpiresAt)
+		r.ID, r.FamilyID, r.UserID, r.DeviceID, r.Audience, r.Hash, r.ExpiresAt)
 	return err
 }
 
 func (a *Auth) RefreshByHash(ctx context.Context, hash []byte) (auth.StoredRefresh, error) {
 	const q = `
-		SELECT id, family_id, user_id, device_id, token_hash,
+		SELECT id, family_id, user_id, device_id, audience, token_hash,
 		       expires_at, used_at, revoked_at
 		FROM refresh_tokens WHERE token_hash = $1`
 
 	var r auth.StoredRefresh
 	err := a.p.db.QueryRow(ctx, q, hash).Scan(
-		&r.ID, &r.FamilyID, &r.UserID, &r.DeviceID, &r.Hash,
+		&r.ID, &r.FamilyID, &r.UserID, &r.DeviceID, &r.Audience, &r.Hash,
 		&r.ExpiresAt, &r.UsedAt, &r.RevokedAt)
 
 	if errors.Is(err, pgx.ErrNoRows) {

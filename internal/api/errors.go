@@ -39,6 +39,13 @@ const (
 	ChallengeNotFound      Code = "CHALLENGE_NOT_FOUND"
 	AccountSuspended       Code = "ACCOUNT_SUSPENDED"
 
+	// WrongClient is a correct password at the wrong front door — a team
+	// account in the phone app, a customer at the dashboard. Distinct from
+	// INVALID_CREDENTIALS on purpose: the password was right, and saying
+	// otherwise sends somebody to reset a password that works, which costs an
+	// SMS and still does not let them in. See internal/auth/audience.go.
+	WrongClient Code = "WRONG_CLIENT"
+
 	PackageUnavailable Code = "PACKAGE_UNAVAILABLE"
 	QuoteExpired       Code = "QUOTE_EXPIRED"
 	CodeTaken          Code = "CODE_TAKEN"
@@ -85,6 +92,7 @@ var status = map[Code]int{
 	OTPThrottled:           http.StatusTooManyRequests,
 	ChallengeNotFound:      http.StatusNotFound,
 	AccountSuspended:       http.StatusForbidden,
+	WrongClient:            http.StatusForbidden,
 
 	PackageUnavailable: http.StatusNotFound,
 	QuoteExpired:       http.StatusGone,

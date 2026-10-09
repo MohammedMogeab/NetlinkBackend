@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/cards"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/catalog"
 )
@@ -137,12 +138,20 @@ func NewCardHandler(svc *cards.Service, log *slog.Logger) *CardHandler {
 }
 
 func (h *CardHandler) Register(mux *http.ServeMux, verifier Verifier) {
-	auth := Authenticated(verifier)
+	authed := Authenticated(verifier)
 
-	mux.Handle("GET /v1/cards", auth(http.HandlerFunc(h.list)))
-	mux.Handle("GET /v1/cards/active", auth(http.HandlerFunc(h.active)))
-	mux.Handle("GET /v1/cards/{id}", auth(http.HandlerFunc(h.get)))
-	mux.Handle("GET /v1/cards/{id}/usage", auth(http.HandlerFunc(h.usage)))
+	// A card is a customer's. These are the app's screens, so an app token is
+	// what reads them — a console token here would be a team account holding
+	// internet credit, which is the shape of problem audience.go exists to
+	// stop appearing by accident.
+	app := func(next http.Handler) http.Handler {
+		return authed(RequireAudience(auth.AudienceApp)(next))
+	}
+
+	mux.Handle("GET /v1/cards", app(http.HandlerFunc(h.list)))
+	mux.Handle("GET /v1/cards/active", app(http.HandlerFunc(h.active)))
+	mux.Handle("GET /v1/cards/{id}", app(http.HandlerFunc(h.get)))
+	mux.Handle("GET /v1/cards/{id}/usage", app(http.HandlerFunc(h.usage)))
 }
 
 type cardResponse struct {
@@ -339,7 +348,7 @@ func optionalAuth(v Verifier) func(http.Handler) http.Handler {
 				return
 			}
 
-			userID, role, err := v.Verify(raw)
+			userID, role, audience, err := v.Verify(raw)
 			if err != nil {
 				// A bad token on a public route is not an error. The
 				// customer is inside a walled garden with a stale token and
@@ -348,7 +357,13 @@ func optionalAuth(v Verifier) func(http.Handler) http.Handler {
 				return
 			}
 
-			next.ServeHTTP(w, r.WithContext(withUser(r.Context(), userID, role)))
+			// No audience check here, and that is deliberate. These routes
+			// are public; the token only decides whether wholesale prices are
+			// shown, and that turns on the role being "supplier", which no
+			// console or operator account is. Refusing a wrong-audience token
+			// outright would turn a readable page into a 403 for no gain.
+			next.ServeHTTP(w, r.WithContext(
+				withUser(r.Context(), userID, role, audience)))
 		})
 	}
 }

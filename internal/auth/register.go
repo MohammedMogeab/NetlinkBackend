@@ -141,8 +141,14 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (ChallengeResu
 // VerifyOTP checks a code and completes whatever the challenge was for.
 //
 // For a registration this is where the account is finally created.
+// The audience is threaded through for the same reason Login takes one: this
+// is the other path that mints a session, and a door left unguarded here would
+// be the whole point of audience.go undone. It cannot be used to escalate —
+// issue still refuses any audience the role does not belong to — so taking it
+// from the request rather than from the challenge is safe, and it keeps a
+// client that starts a flow and finishes it saying the same thing twice.
 func (s *Service) VerifyOTP(ctx context.Context, challengeID uuid.UUID,
-	code string, d Device) (Session, error) {
+	code string, d Device, audience string) (Session, error) {
 
 	now := s.now()
 
@@ -153,13 +159,13 @@ func (s *Service) VerifyOTP(ctx context.Context, challengeID uuid.UUID,
 
 	switch c.Purpose {
 	case "register":
-		return s.completeRegistration(ctx, c, d, now)
+		return s.completeRegistration(ctx, c, d, audience, now)
 	case "login":
 		user, _, err := s.store.UserByPhone(ctx, c.Phone)
 		if err != nil {
 			return Session{}, ErrChallengeGone
 		}
-		return s.startSession(ctx, user, d, now)
+		return s.startSession(ctx, user, d, audience, now)
 	default:
 		// password_reset does not return a session; the client is sent to
 		// set a new password.
@@ -168,7 +174,7 @@ func (s *Service) VerifyOTP(ctx context.Context, challengeID uuid.UUID,
 }
 
 func (s *Service) completeRegistration(ctx context.Context, c Challenge,
-	d Device, now time.Time) (Session, error) {
+	d Device, audience string, now time.Time) (Session, error) {
 
 	var p pendingRegistration
 	if err := json.Unmarshal(c.Payload, &p); err != nil {
@@ -207,11 +213,11 @@ func (s *Service) completeRegistration(ctx context.Context, c Challenge,
 		slog.String("user", user.ID.String()),
 		slog.String("role", user.Role))
 
-	return s.startSession(ctx, user, d, now)
+	return s.startSession(ctx, user, d, audience, now)
 }
 
 func (s *Service) startSession(ctx context.Context, user User, d Device,
-	now time.Time) (Session, error) {
+	audience string, now time.Time) (Session, error) {
 
 	d.UserID = user.ID
 	deviceID, err := s.store.UpsertDevice(ctx, d)
@@ -224,7 +230,7 @@ func (s *Service) startSession(ctx context.Context, user User, d Device,
 		return Session{}, err
 	}
 
-	return s.issue(ctx, user, family, &deviceID, now)
+	return s.issue(ctx, user, family, &deviceID, audience, now)
 }
 
 // ResendOTP sends a new code for an existing challenge.
