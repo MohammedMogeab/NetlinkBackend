@@ -371,9 +371,128 @@ const REFUNDS: Record<'ar' | 'en', Doc> = {
   },
 };
 
+// ─── Deleting your account ──────────────────────────────────────────────
+//
+// Required by Google Play: an app that collects user data must publish a URL
+// where an account can be deleted, and it must be live, not editable, reachable
+// from anywhere, and reachable from inside the app. A 404 here blocks the
+// release, which is how this page came to be written.
+//
+// It says to send an email because that is the route that works today. The
+// app's own Delete Account button calls POST /me/deletion-request, which the
+// backend does not implement and answers 404. Describing the in-app button
+// here would be describing something that does not happen.
+//
+// Deliberately NOT wrapped in the DRAFT banner the policies carry. This is a
+// description of a process we operate, not legal text awaiting review, and a
+// compliance page telling Google it should not be published would be its own
+// kind of wrong. Every claim below is one we can keep: the retention wording
+// matches the privacy policy, and the address is the one already published
+// there.
+
+const DELETE_ACCOUNT: Record<'ar' | 'en', Doc> = {
+  ar: {
+    title: 'حذف حسابك',
+    intro:
+      'كيف تطلب حذف حسابك في نت لينك، وما الذي يُحذف، وما الذي يبقى ولماذا.',
+    sections: [
+      {
+        h: 'كيف تطلب الحذف',
+        p: [
+          'راسلنا على hello@netlinks.dev واكتب في الرسالة رقم الهاتف المسجّل في حسابك.',
+          'سنتواصل معك على الرقم نفسه للتأكد أنك صاحبه. لا نحذف حسابًا بناءً على رسالة وحدها، لأن من يعرف رقمك يستطيع أن يكتبه.',
+          'نرد خلال سبعة أيام، ويكتمل الحذف خلال ثلاثين يومًا من تأكيدك.',
+        ],
+      },
+      {
+        h: 'ما الذي يُحذف',
+        p: [
+          'اسمك ورقم هاتفك وبريدك الإلكتروني إن وُجد.',
+          'الأجهزة المرتبطة بحسابك.',
+          'كروتك وأرصدتها. الكرت المحذوف لا يعمل بعدها في أي شبكة.',
+          'سجلّ جلساتك مرتبطًا باسمك: كم استهلكت، ومن أي شبكة، ومتى.',
+        ],
+      },
+      {
+        h: 'ما الذي يبقى، ولماذا',
+        p: [
+          'تبقى السجلات المحاسبية بصيغة لا ترتبط بك شخصيًا. ما دُفع لصاحب شبكة لا يمكن محوه من دفاتره، وهو يُحاسَب على بيانات مرّت عبر جهازه بالفعل.',
+          'يعني ذلك أن الرقم يبقى، والاسم لا يبقى.',
+          'هذا مذكور أيضًا في سياسة الخصوصية، ولم يتغيّر هنا.',
+        ],
+      },
+      {
+        h: 'قبل أن تطلب',
+        p: [
+          'الرصيد المتبقي في كروتك يضيع عند الحذف ولا يُستبدل نقدًا. إن كان لديك رصيد تريد استخدامه، استخدمه أولًا.',
+          'الحذف نهائي. لا توجد طريقة لاستعادة الحساب بعده، وإنشاء حساب جديد بالرقم نفسه لا يعيد ما كان فيه.',
+        ],
+      },
+    ],
+  },
+  en: {
+    title: 'Delete your account',
+    intro:
+      'How to have your NetLink account deleted, what is removed, and what stays behind and why.',
+    sections: [
+      {
+        h: 'How to ask',
+        p: [
+          'Email hello@netlinks.dev and put the phone number registered to your account in the message.',
+          'We will contact you on that same number to confirm it is yours. We do not delete an account on the strength of an email alone, because anybody who knows your number can type it.',
+          'We reply within seven days, and the deletion completes within thirty days of your confirmation.',
+        ],
+      },
+      {
+        h: 'What is deleted',
+        p: [
+          'Your name, your phone number, and your email address if we have one.',
+          'The devices linked to your account.',
+          'Your cards and their balances. A deleted card stops working on every network.',
+          'Your session history as it relates to you: how much you used, on whose network, and when.',
+        ],
+      },
+      {
+        h: 'What stays, and why',
+        p: [
+          'Accounting records remain, in a form not linked to you personally. What was paid to a network owner cannot be erased from their books, and they were paid for traffic that really did cross their equipment.',
+          'In practice that means the number survives and the name does not.',
+          'This is the same as the privacy policy says. Nothing here changes it.',
+        ],
+      },
+      {
+        h: 'Before you ask',
+        p: [
+          'Any balance left on your cards is lost on deletion and is not refunded in cash. If you have credit you want to use, use it first.',
+          'Deletion is final. There is no way to recover the account afterwards, and registering again with the same number does not bring any of it back.',
+        ],
+      },
+    ],
+  },
+};
+
 // ─── Layout ─────────────────────────────────────────────────────────────
 
-function LegalPage({ doc, path }: { doc: Record<'ar' | 'en', Doc>; path: string }) {
+function LegalPage({
+  doc,
+  path,
+  // Whether the DRAFT banner applies. True for the policies, which are
+  // unreviewed legal text. False for the deletion page, which describes a
+  // process rather than making a legal claim — and which Google reads as a
+  // compliance requirement, where "do not publish this" would be a strange
+  // thing to show a reviewer.
+  reviewable = true,
+  // Per page, because the pages do not change together. Bumping the shared
+  // LAST_UPDATED to cover one of them would have the other three claim a
+  // revision that never happened, which is the failure the constant's own
+  // comment warns about.
+  updated = LAST_UPDATED,
+}: {
+  doc: Record<'ar' | 'en', Doc>;
+  path: string;
+  reviewable?: boolean;
+  updated?: string;
+}) {
   const { lang } = useI18n();
   const d = doc[lang];
 
@@ -382,7 +501,7 @@ function LegalPage({ doc, path }: { doc: Record<'ar' | 'en', Doc>; path: string 
   return (
     <article className="px-5 pb-28 pt-32 sm:px-8 md:pt-40">
       <div className="mx-auto w-full max-w-3xl">
-        {DRAFT && (
+        {DRAFT && reviewable && (
           <div className="mb-10 flex items-start gap-3 rounded-xl border border-warning/40 bg-warning/10 p-4">
             <AlertTriangle className="mt-0.5 size-5 shrink-0 text-warning" />
             <p className="text-sm leading-relaxed text-warning">
@@ -398,7 +517,7 @@ function LegalPage({ doc, path }: { doc: Record<'ar' | 'en', Doc>; path: string 
             {d.title}
           </h1>
           <p className="mt-3 text-sm text-ink-faint">
-            {lang === 'ar' ? 'آخر تحديث' : 'Last updated'}: {LAST_UPDATED}
+            {lang === 'ar' ? 'آخر تحديث' : 'Last updated'}: {updated}
           </p>
           <p className="mt-6 text-pretty text-lg leading-relaxed text-ink-muted">{d.intro}</p>
         </Reveal>
@@ -442,4 +561,17 @@ export function Terms() {
 }
 export function Refunds() {
   return <LegalPage doc={REFUNDS} path="/refunds" />;
+}
+
+// The URL in the Play Console's data safety declaration. If this path ever
+// changes, that field has to change with it, and a 404 here blocks a release.
+export function DeleteAccount() {
+  return (
+    <LegalPage
+      doc={DELETE_ACCOUNT}
+      path="/delete-account"
+      reviewable={false}
+      updated="2026-10-08"
+    />
+  );
 }

@@ -76,6 +76,10 @@
       - terms
       - refunds
       - join
+      # Google Play's data safety declaration points at this path, and a 404
+      # blocks the release. It is in App.tsx as a route; without it here nginx
+      # never reaches the bundle and the page does not exist on the server.
+      - delete-account
 
     # ─── The operator portal ─────────────────────────────────────────────
     #
