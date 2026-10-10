@@ -14,6 +14,8 @@ import (
 // ─── A fake store ────────────────────────────────────────────────────────
 
 type fakeStore struct {
+	pendingDeletion map[uuid.UUID]bool
+
 	users      map[uuid.UUID]User
 	byPhone    map[string]uuid.UUID
 	hashes     map[uuid.UUID]string
@@ -122,6 +124,17 @@ func (f *fakeStore) UpsertDevice(_ context.Context, d Device) (uuid.UUID, error)
 	id := uuid.New()
 	f.devices[k] = id
 	return id, nil
+}
+
+// A pending deletion, so Login's cancel has something to clear. The real
+// store keeps this on the users table; the fake only needs to remember which
+// ids are in a window.
+func (f *fakeStore) CancelPendingDeletion(_ context.Context, userID uuid.UUID) (bool, error) {
+	if f.pendingDeletion == nil || !f.pendingDeletion[userID] {
+		return false, nil
+	}
+	delete(f.pendingDeletion, userID)
+	return true, nil
 }
 
 func (f *fakeStore) StoreRefresh(_ context.Context, r StoredRefresh) error {

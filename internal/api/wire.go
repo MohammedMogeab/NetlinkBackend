@@ -23,13 +23,20 @@ type tokensResponse struct {
 }
 
 type userResponse struct {
-	ID        string `json:"id"`
-	FullName  string `json:"fullName"`
-	Phone     string `json:"phone"`
-	Email     string `json:"email,omitempty"`
-	Role      string `json:"role"`
-	Locale    string `json:"locale"`
-	Region    string `json:"region,omitempty"`
+	ID       string `json:"id"`
+	FullName string `json:"fullName"`
+	Phone    string `json:"phone"`
+	Email    string `json:"email,omitempty"`
+	Role     string `json:"role"`
+	Locale   string `json:"locale"`
+	Region   string `json:"region,omitempty"`
+
+	// Supplier only, and omitted for everybody else. The app reads both on
+	// ApiUser and edits them through UpdateProfileRequest; they had nowhere
+	// to live until migration 0022, so registration silently discarded them.
+	BusinessName string `json:"businessName,omitempty"`
+	City         string `json:"city,omitempty"`
+
 	CreatedAt string `json:"createdAt"`
 }
 

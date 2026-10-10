@@ -155,6 +155,14 @@ func run() error {
 
 	api.NewAuthHandler(authSvc, log).Register(srv.Mux())
 
+	// Everything under /v1/me: the account, its devices, its history, its
+	// bell, and changing a password while signed in.
+	//
+	// Registered early because one of these is not a feature but the session
+	// itself — the app restores a sign-in by calling GET /me, and while that
+	// answered 404 the app signed the customer out on every launch.
+	api.NewMeHandler(pg.Me(), authSvc, log).Register(srv.Mux(), issuer)
+
 	// The catalogue is readable without a token, but a supplier's token is
 	// still read when present, so they see wholesale prices.
 	api.NewCatalogHandler(catalog.NewService(pg.Catalog()), log).

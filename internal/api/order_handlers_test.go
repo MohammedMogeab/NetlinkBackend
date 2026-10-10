@@ -34,18 +34,22 @@ type stubVerifier struct {
 	// point of those tests.
 	audience string
 
+	// deviceID is what /me/devices compares against to mark "this phone".
+	// Empty in almost every test, because almost no test is about that.
+	deviceID string
+
 	err error
 }
 
-func (s stubVerifier) Verify(string) (uuid.UUID, string, string, error) {
+func (s stubVerifier) Verify(string) (uuid.UUID, string, string, string, error) {
 	if s.err != nil {
-		return uuid.Nil, "", "", s.err
+		return uuid.Nil, "", "", "", s.err
 	}
 	aud := s.audience
 	if aud == "" {
 		aud = auth.AudienceFor(s.role)
 	}
-	return s.userID, s.role, aud, nil
+	return s.userID, s.role, aud, s.deviceID, nil
 }
 
 type stubOrderStore struct {

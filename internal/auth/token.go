@@ -58,6 +58,16 @@ type claims struct {
 	// fills those in from the role.
 	Audience string `json:"a,omitempty"`
 
+	// Device is the installation this session was opened on, when there is
+	// one. It is here so GET /me/devices can say which row is the phone
+	// asking — the alternative is guessing from last_active_at, and offering
+	// to sign somebody out of the device they are holding is worse than not
+	// marking it at all.
+	//
+	// Empty for sessions with no device: netlinkctl and the two web clients
+	// send none.
+	Device string `json:"d,omitempty"`
+
 	Expiry int64 `json:"e"`
 	Issued int64 `json:"i"`
 }
@@ -84,7 +94,7 @@ func NewIssuer(key []byte) (*Issuer, error) {
 // field the caller chooses, which is the source of the whole family of
 // "alg: none" and RS256-to-HS256 confusion attacks. Here there is one
 // algorithm, it is not negotiable, and there is nothing to confuse.
-func (i *Issuer) Access(userID uuid.UUID, role, audience string) (token string, expiresIn int, err error) {
+func (i *Issuer) Access(userID uuid.UUID, role, audience, device string) (token string, expiresIn int, err error) {
 	now := i.now()
 	exp := now.Add(AccessTTL)
 
@@ -100,6 +110,7 @@ func (i *Issuer) Access(userID uuid.UUID, role, audience string) (token string, 
 		UserID:   userID,
 		Role:     role,
 		Audience: audience,
+		Device:   device,
 		Expiry:   exp.Unix(),
 		Issued:   now.Unix(),
 	})
@@ -117,48 +128,48 @@ func (i *Issuer) Access(userID uuid.UUID, role, audience string) (token string, 
 //
 // The signature is checked before the contents are parsed. Parsing attacker
 // input before proving it is ours means the parser itself is attack surface.
-func (i *Issuer) Verify(token string) (uuid.UUID, string, string, error) {
+func (i *Issuer) Verify(token string) (uuid.UUID, string, string, string, error) {
 	dot := -1
 	for n := 0; n < len(token); n++ {
 		if token[n] == '.' {
 			if dot >= 0 {
-				return uuid.Nil, "", "", ErrMalformed // more than one separator
+				return uuid.Nil, "", "", "", ErrMalformed // more than one separator
 			}
 			dot = n
 		}
 	}
 	if dot <= 0 || dot == len(token)-1 {
-		return uuid.Nil, "", "", ErrMalformed
+		return uuid.Nil, "", "", "", ErrMalformed
 	}
 
 	payload, sig := token[:dot], token[dot+1:]
 
 	want, err := base64.RawURLEncoding.DecodeString(sig)
 	if err != nil {
-		return uuid.Nil, "", "", ErrMalformed
+		return uuid.Nil, "", "", "", ErrMalformed
 	}
 	if subtle.ConstantTimeCompare(want, i.sign([]byte(payload))) != 1 {
-		return uuid.Nil, "", "", ErrSignature
+		return uuid.Nil, "", "", "", ErrSignature
 	}
 
 	body, err := base64.RawURLEncoding.DecodeString(payload)
 	if err != nil {
-		return uuid.Nil, "", "", ErrMalformed
+		return uuid.Nil, "", "", "", ErrMalformed
 	}
 
 	var c claims
 	if err := json.Unmarshal(body, &c); err != nil {
-		return uuid.Nil, "", "", ErrMalformed
+		return uuid.Nil, "", "", "", ErrMalformed
 	}
 
 	// Expiry last, so an expired token is still reported as expired rather
 	// than as malformed. The app treats the two differently: expired means
 	// refresh and retry, malformed means sign in again.
 	if i.now().Unix() >= c.Expiry {
-		return uuid.Nil, "", "", ErrExpired
+		return uuid.Nil, "", "", "", ErrExpired
 	}
 	if c.UserID == uuid.Nil {
-		return uuid.Nil, "", "", ErrMalformed
+		return uuid.Nil, "", "", "", ErrMalformed
 	}
 
 	// A token minted before audiences existed carries none. Read it as the
@@ -174,7 +185,7 @@ func (i *Issuer) Verify(token string) (uuid.UUID, string, string, error) {
 		c.Audience = AudienceFor(c.Role)
 	}
 
-	return c.UserID, c.Role, c.Audience, nil
+	return c.UserID, c.Role, c.Audience, c.Device, nil
 }
 
 func (i *Issuer) sign(payload []byte) []byte {

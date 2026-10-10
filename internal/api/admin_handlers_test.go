@@ -318,7 +318,7 @@ func TestRequireAnyRoleFailsClosed(t *testing.T) {
 			h := RequireAnyRole(c.roles...)(next)
 			req := httptest.NewRequest("GET", "/", nil)
 			req = req.WithContext(withUser(req.Context(), uuid.New(), c.has,
-				auth.AudienceConsole))
+				auth.AudienceConsole, ""))
 
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, req)
@@ -373,7 +373,7 @@ func idemHandler(f *fakeIdem, inner http.Handler) http.Handler {
 	wrapped := Idempotent(f, m, log)(inner)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(withUser(r.Context(), uuid.New(), "admin",
-			auth.AudienceConsole))
+			auth.AudienceConsole, ""))
 		RequestID(wrapped).ServeHTTP(w, r)
 	})
 }

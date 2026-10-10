@@ -19,6 +19,7 @@ const (
 	ctxUserID
 	ctxRole
 	ctxAudience
+	ctxDeviceID
 )
 
 // ─── Request id ──────────────────────────────────────────────────────────
@@ -139,7 +140,7 @@ func Recover(log *slog.Logger) func(http.Handler) http.Handler {
 
 // Verifier checks an access token. The real one lives in internal/auth.
 type Verifier interface {
-	Verify(token string) (userID uuid.UUID, role, audience string, err error)
+	Verify(token string) (userID uuid.UUID, role, audience, deviceID string, err error)
 }
 
 // ErrTokenExpired lets the middleware answer TOKEN_EXPIRED rather than
@@ -160,7 +161,7 @@ func Authenticated(v Verifier) func(http.Handler) http.Handler {
 				return
 			}
 
-			userID, role, audience, err := v.Verify(raw)
+			userID, role, audience, deviceID, err := v.Verify(raw)
 			if err != nil {
 				var expired ErrTokenExpired
 				if asErr(err, &expired) {
@@ -172,15 +173,16 @@ func Authenticated(v Verifier) func(http.Handler) http.Handler {
 			}
 
 			next.ServeHTTP(w, r.WithContext(
-				withUser(r.Context(), userID, role, audience)))
+				withUser(r.Context(), userID, role, audience, deviceID)))
 		})
 	}
 }
 
 // withUser puts the caller's identity on the context.
-func withUser(ctx context.Context, userID uuid.UUID, role, audience string) context.Context {
+func withUser(ctx context.Context, userID uuid.UUID, role, audience, deviceID string) context.Context {
 	ctx = context.WithValue(ctx, ctxUserID, userID)
 	ctx = context.WithValue(ctx, ctxAudience, audience)
+	ctx = context.WithValue(ctx, ctxDeviceID, deviceID)
 	return context.WithValue(ctx, ctxRole, role)
 }
 
@@ -265,6 +267,14 @@ func RoleOf(ctx context.Context) string {
 // AudienceOf returns which client the caller's token was minted for.
 func AudienceOf(ctx context.Context) string {
 	s, _ := ctx.Value(ctxAudience).(string)
+	return s
+}
+
+// DeviceIDOf returns the installation this session was opened on, or "" when
+// the client sent no device. Only /me/devices reads it, to mark the row
+// belonging to the phone that is asking.
+func DeviceIDOf(ctx context.Context) string {
+	s, _ := ctx.Value(ctxDeviceID).(string)
 	return s
 }
 

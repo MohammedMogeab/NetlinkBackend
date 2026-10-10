@@ -76,7 +76,7 @@ func TestBothAppRolesStillSignIn(t *testing.T) {
 			t.Fatalf("%s refused at the app: %v", role, err)
 		}
 
-		_, _, aud, err := newIssuer(t).Verify(sess.AccessToken)
+		_, _, aud, _, err := newIssuer(t).Verify(sess.AccessToken)
 		if err != nil {
 			t.Fatalf("verify: %v", err)
 		}
@@ -149,7 +149,7 @@ func TestRefreshingAnAppSessionNeverYieldsAConsoleToken(t *testing.T) {
 			t.Fatalf("refresh %d: %v", i, err)
 		}
 
-		_, _, aud, err := iss.Verify(sess.AccessToken)
+		_, _, aud, _, err := iss.Verify(sess.AccessToken)
 		if err != nil {
 			t.Fatalf("verify after refresh %d: %v", i, err)
 		}
@@ -178,7 +178,7 @@ func TestRefreshingAConsoleSessionStaysConsole(t *testing.T) {
 		t.Fatalf("an admin's dashboard session could not be refreshed: %v", err)
 	}
 
-	_, _, aud, err := newIssuer(t).Verify(sess.AccessToken)
+	_, _, aud, _, err := newIssuer(t).Verify(sess.AccessToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestRegisteringThroughTheAppGivesAnAppSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, aud, err := newIssuer(t).Verify(sess.AccessToken)
+	_, _, aud, _, err := newIssuer(t).Verify(sess.AccessToken)
 	if err != nil {
 		t.Fatal(err)
 	}

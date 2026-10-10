@@ -39,11 +39,21 @@ type Reconciler interface {
 	StatementsAwaitingClaim(ctx context.Context, before time.Time) (int, error)
 }
 
+// Purger finishes account deletions whose window has closed.
+//
+// An interface for the reason Auditor and Reconciler are: this package needs
+// one method, and depending on the whole account surface to call it makes the
+// job harder to test than the thing it does.
+type Purger interface {
+	PurgeDue(ctx context.Context, now time.Time) (int64, error)
+}
+
 // Checks holds what the handlers need.
 type Checks struct {
 	Q          *store.Jobs
 	Audit      Auditor
 	Statements Reconciler
+	Accounts   Purger
 	Log        *slog.Logger
 	M          *metrics.Registry
 }
@@ -58,6 +68,33 @@ func (c Checks) Register(w *Worker) {
 	w.Handle(KindAuditVerify, c.VerifyAuditChain)
 	w.Handle(KindIPAMQuarantine, c.ReleaseQuarantine)
 	w.Handle(KindClaimReconcile, c.ReconcileOperatorClaims)
+	w.Handle(KindAccountPurge, c.PurgeDeletedAccounts)
+}
+
+// ─── account.purge ───────────────────────────────────────────────────────
+
+// PurgeDeletedAccounts finishes the deletions whose thirty days have run out.
+//
+// The request is only half of it. EditProfileScreen opens a window and says
+// so — "Signing back in during that window cancels it" — and without this job
+// the window never closes and the promise is never kept. Google Play requires
+// the path to exist; a path that stops at a timestamp nobody reads is not one.
+//
+// Safe to run twice, like every other check here: the UPDATE matches only
+// rows that still have a scheduled_for, and clears it.
+func (c Checks) PurgeDeletedAccounts(ctx context.Context, _ json.RawMessage) error {
+	n, err := c.Accounts.PurgeDue(ctx, time.Now())
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		// At info and with a count, not a list. The ids belong to people who
+		// asked to stop being in our records, and writing them to a log that
+		// is kept for months is the opposite of what they asked for.
+		c.Log.Info("accounts purged after their deletion window closed",
+			slog.Int64("count", n))
+	}
+	return nil
 }
 
 // ─── statement.reconcile ─────────────────────────────────────────────────
@@ -265,6 +302,11 @@ func DefaultSchedule() []Schedule {
 		// Daily is often enough: an operator invoice arrives once a month, and
 		// the number this publishes only moves when somebody records one.
 		{Kind: KindClaimReconcile, Every: 24 * time.Hour},
+
+		// Daily. The window is thirty days, so the only thing a longer gap
+		// buys is an account living a few days past the date the customer was
+		// given — which is the one number this whole flow promised them.
+		{Kind: KindAccountPurge, Every: 24 * time.Hour},
 	}
 }
 

@@ -70,6 +70,12 @@ type Store interface {
 	MarkRefreshUsed(ctx context.Context, id uuid.UUID) error
 	RevokeFamily(ctx context.Context, familyID uuid.UUID, reason string) error
 	RevokeAllForUser(ctx context.Context, userID uuid.UUID, reason string) error
+
+	// CancelPendingDeletion clears a scheduled account deletion and reports
+	// whether there was one. Called from Login: signing back in is how a
+	// customer takes it back, which is what EditProfileScreen already tells
+	// them — "Signing back in during that window cancels it."
+	CancelPendingDeletion(ctx context.Context, userID uuid.UUID) (bool, error)
 }
 
 // Sender delivers an OTP. SMS in production, a recorder in tests.
@@ -101,6 +107,12 @@ type User struct {
 	Region    string
 	Status    string
 	CreatedAt time.Time
+
+	// What a reseller typed at sign-up. Collected by RegisterInput since the
+	// beginning and discarded at CreateUser, because until migration 0022
+	// there were no columns to put them in.
+	BusinessName string
+	City         string
 }
 
 type Device struct {
@@ -288,7 +300,15 @@ func (s *Service) issue(ctx context.Context, user User, family uuid.UUID,
 		return Session{}, ErrWrongAudience
 	}
 
-	access, expiresIn, err := s.issuer.Access(user.ID, user.Role, audience)
+	// The device goes on the token so /me/devices can mark the caller's own
+	// row. Empty when there is none — netlinkctl and the two web clients send
+	// no device, and the account screens they do not have are the only reader.
+	deviceClaim := ""
+	if device != nil {
+		deviceClaim = device.String()
+	}
+
+	access, expiresIn, err := s.issuer.Access(user.ID, user.Role, audience, deviceClaim)
 	if err != nil {
 		return Session{}, err
 	}
@@ -393,6 +413,25 @@ func (s *Service) Login(ctx context.Context, phone, password string, d Device,
 				s.log.Warn("could not upgrade password hash", "err", err)
 			}
 		}
+	}
+
+	// Signing in takes back a request to delete the account.
+	//
+	// This is the behaviour the app already promises: EditProfileScreen's
+	// confirmation says "Signing back in during that window cancels it." It is
+	// also the least surprising reading of what somebody means by returning to
+	// an account they asked to close — making them hunt for a separate
+	// "cancel" button would be a trap, and the window exists precisely because
+	// the button is easy to press by accident on a phone.
+	//
+	// A failure here must not stop the sign-in. They are in; the worst case is
+	// that the purge job finds the account later and the log says why.
+	if cancelled, err := s.store.CancelPendingDeletion(ctx, user.ID); err != nil {
+		s.log.Error("could not cancel a pending account deletion on sign-in",
+			slog.String("user", user.ID.String()), "err", err)
+	} else if cancelled {
+		s.log.Info("account deletion cancelled by signing in",
+			slog.String("user", user.ID.String()))
 	}
 
 	d.UserID = user.ID
