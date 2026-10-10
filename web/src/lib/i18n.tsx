@@ -352,6 +352,61 @@ const en: Dict = {
   'overview.packages': 'Packages on sale',
   'overview.stuck': 'Waiting for the operator to run the script',
   'overview.recent': 'Recent activity',
+
+  // ─── The support queue ───────────────────────────────────────────────
+  //
+  // Customers have been able to file tickets since migration 0023 and nothing
+  // could read them. A complaint landed with a reference and disappeared.
+  'nav.support': 'Support',
+  'sup.subtitle': 'What customers asked for help with. Oldest first.',
+  'sup.oldestWaiting': 'The longest-waiting open ticket has been waiting {n} hours.',
+
+  'sup.filterOpen': 'Open',
+  'sup.filterPending': 'Waiting on us',
+  'sup.filterResolved': 'Resolved',
+  'sup.filterAll': 'All',
+  'sup.searchPlaceholder': 'NL-1000, a subject, or a number',
+
+  'sup.emptyOpen': 'Nothing is waiting. Every ticket has been answered.',
+  'sup.emptyOther': 'No tickets match that.',
+
+  'sup.reference': 'Reference',
+  'sup.who': 'Who',
+  'sup.about': 'About',
+  'sup.waiting': 'Waiting',
+  'sup.state': 'State',
+  'sup.read': 'Read',
+  'sup.reopen': 'Reopen',
+
+  'sup.hasOrder': 'an order attached',
+  'sup.hasCard': 'a code attached',
+
+  'sup.status.open': 'Open',
+  'sup.status.pending': 'Waiting on us',
+  'sup.status.resolved': 'Resolved',
+
+  'sup.category.account': 'Account',
+  'sup.category.buying': 'Buying',
+  'sup.category.connecting': 'Connecting',
+  'sup.category.payment': 'Payment',
+  'sup.category.supplier': 'Supplier',
+
+  'sup.justNow': 'just now',
+  'sup.hoursN': '{n}h',
+  'sup.daysN': '{n}d',
+
+  'sup.from': 'From',
+  'sup.theyWrote': 'What they wrote',
+  'sup.attached': 'What they were doing',
+  'sup.order': 'Order',
+  'sup.card': 'Code',
+  'sup.lastNote': 'The last note on this ticket',
+  'sup.note': 'What you did',
+  'sup.noteHint': 'For the next person who picks this up. The customer never sees it.',
+  'sup.notePlaceholder': 'Rang them and sent a replacement code',
+  'sup.noteRequired': 'Say what you did before resolving this.',
+  'sup.resolve': 'Resolve',
+  'sup.alreadyResolved': 'Already resolved',
 };
 
 const ar: Dict = {
@@ -671,6 +726,58 @@ const ar: Dict = {
   'overview.packages': 'باقات معروضة',
   'overview.stuck': 'بانتظار تشغيل المشغّل للملف',
   'overview.recent': 'النشاط الأخير',
+
+  // ─── قائمة الدعم ─────────────────────────────────────────────────────
+  'nav.support': 'الدعم',
+  'sup.subtitle': 'ما طلب العملاء المساعدة فيه. الأقدم أولاً.',
+  'sup.oldestWaiting': 'أقدم تذكرة مفتوحة تنتظر منذ {n} ساعة.',
+
+  'sup.filterOpen': 'مفتوحة',
+  'sup.filterPending': 'بانتظارنا',
+  'sup.filterResolved': 'تم حلها',
+  'sup.filterAll': 'الكل',
+  'sup.searchPlaceholder': 'NL-1000 أو الموضوع أو الرقم',
+
+  'sup.emptyOpen': 'لا يوجد شيء بالانتظار. تمت الإجابة على كل التذاكر.',
+  'sup.emptyOther': 'لا توجد تذاكر مطابقة.',
+
+  'sup.reference': 'الرقم المرجعي',
+  'sup.who': 'من',
+  'sup.about': 'بخصوص',
+  'sup.waiting': 'الانتظار',
+  'sup.state': 'الحالة',
+  'sup.read': 'قراءة',
+  'sup.reopen': 'إعادة فتح',
+
+  'sup.hasOrder': 'مرفق طلب',
+  'sup.hasCard': 'مرفق رمز',
+
+  'sup.status.open': 'مفتوحة',
+  'sup.status.pending': 'بانتظارنا',
+  'sup.status.resolved': 'تم حلها',
+
+  'sup.category.account': 'الحساب',
+  'sup.category.buying': 'الشراء',
+  'sup.category.connecting': 'الاتصال',
+  'sup.category.payment': 'الدفع',
+  'sup.category.supplier': 'الموزع',
+
+  'sup.justNow': 'الآن',
+  'sup.hoursN': '{n} ساعة',
+  'sup.daysN': '{n} يوم',
+
+  'sup.from': 'من',
+  'sup.theyWrote': 'ما كتبه العميل',
+  'sup.attached': 'ما كان يفعله',
+  'sup.order': 'الطلب',
+  'sup.card': 'الرمز',
+  'sup.lastNote': 'آخر ملاحظة على هذه التذكرة',
+  'sup.note': 'ما قمت به',
+  'sup.noteHint': 'لمن يتابع هذه التذكرة بعدك. العميل لا يراها أبدًا.',
+  'sup.notePlaceholder': 'اتصلت به وأرسلت رمزًا بديلاً',
+  'sup.noteRequired': 'اكتب ما قمت به قبل إغلاق التذكرة.',
+  'sup.resolve': 'إغلاق كمحلولة',
+  'sup.alreadyResolved': 'تم حلها مسبقًا',
 };
 
 const dicts: Record<Lang, Dict> = { ar, en };

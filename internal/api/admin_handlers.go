@@ -172,6 +172,23 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 		staff(http.HandlerFunc(h.previewStatement)))
 	mux.Handle("POST /v1/admin/operators/{id}/statements",
 		admin(write(http.HandlerFunc(h.issueStatement))))
+	// ─── The support queue ───────────────────────────────────────────────
+	//
+	// Staff, not admin. Answering support is the most ordinary work there is,
+	// and gating it behind the role that can also set an operator's revenue
+	// share means either nobody answers tickets or everybody is an admin.
+	//
+	// Writes go through `write`, like every other admin write, so a dashboard
+	// that retries a failed status change cannot resolve a ticket twice.
+	mux.Handle("GET /v1/admin/support/queue",
+		staff(http.HandlerFunc(h.ticketQueue)))
+	mux.Handle("GET /v1/admin/support/tickets",
+		staff(http.HandlerFunc(h.listTickets)))
+	mux.Handle("GET /v1/admin/support/tickets/{id}",
+		staff(http.HandlerFunc(h.getTicket)))
+	mux.Handle("PATCH /v1/admin/support/tickets/{id}",
+		staff(write(http.HandlerFunc(h.setTicketStatus))))
+
 	mux.Handle("GET /v1/admin/statements",
 		staff(http.HandlerFunc(h.listStatements)))
 	mux.Handle("GET /v1/admin/statements/{id}",

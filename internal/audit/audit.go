@@ -124,7 +124,15 @@ const (
 
 	// CardRotated replaced a card's code. Recorded without the code, ever:
 	// audit_log is read by more people than cards is.
-	CardRotated     = "card.rotated"
+	CardRotated = "card.rotated"
+	// TicketStatusChanged is support moving a complaint through the queue.
+	//
+	// Recorded because resolving is the transition that makes a ticket vanish
+	// from the list, and the question asked afterwards is always "was this
+	// ever actually looked at". before/after carry the statuses and Reason
+	// carries the note, so the row answers it without opening the ticket.
+	TicketStatusChanged = "support.ticket_status_changed"
+
 	StaffCreated    = "staff.created"
 	UserRoleChanged = "user.role_changed"
 	ConfigSynced    = "config.synced"

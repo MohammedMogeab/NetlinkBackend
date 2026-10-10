@@ -122,6 +122,22 @@ var adminRoutes = []struct {
 	{"PATCH", "/v1/admin/statements/" + uuid.Nil.String(), "admin"},
 	{"PUT", "/v1/admin/statements/" + uuid.Nil.String() + "/claim", "admin"},
 
+	// The support queue.
+	//
+	// staff for all four, including the write. Answering support is the most
+	// ordinary work there is, and putting it behind the role that can also set
+	// an operator's revenue share means either nobody answers tickets or
+	// everybody is an admin — and the second is how admin stops meaning
+	// anything.
+	//
+	// Reading one exposes a customer's phone number and the words they wrote,
+	// which is a real exposure. The justification is narrow and holds: the
+	// person whose data it is sent us a message asking to be contacted.
+	{"GET", "/v1/admin/support/queue", "staff"},
+	{"GET", "/v1/admin/support/tickets", "staff"},
+	{"GET", "/v1/admin/support/tickets/" + uuid.Nil.String(), "staff"},
+	{"PATCH", "/v1/admin/support/tickets/" + uuid.Nil.String(), "staff"},
+
 	// The operator's own login.
 	//
 	// admin to create, replace or reset, because this is the ONLY path to the

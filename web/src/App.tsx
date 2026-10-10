@@ -13,6 +13,7 @@ import { Routers } from './pages/Routers';
 import { RouterDetail } from './pages/RouterDetail';
 import { Packages } from './pages/Packages';
 import { Staff } from './pages/Staff';
+import { Support } from './pages/Support';
 import { Audit } from './pages/Audit';
 
 // Lazy, so the guide and the markdown renderer land in a chunk nobody
@@ -60,6 +61,7 @@ export function App() {
         <Route path="/operators" element={<Operators />} />
         <Route path="/applications" element={<Applications />} />
         <Route path="/statements" element={<Statements />} />
+        <Route path="/support" element={<Support />} />
         <Route path="/sites" element={<Sites />} />
         <Route path="/routers" element={<Routers />} />
         <Route path="/routers/:id" element={<RouterDetail />} />
