@@ -43,6 +43,15 @@ type Reconciler interface {
 	StatementsAwaitingClaim(ctx context.Context, before time.Time) (int, error)
 }
 
+// Noticer writes the notifications that have to be gone looking for.
+//
+// An interface for the reason the others are: one method, and depending on the
+// whole account surface to call it makes the job harder to test than the thing
+// it does.
+type Noticer interface {
+	SweepNotices(ctx context.Context, now time.Time) (store.NoticeCounts, error)
+}
+
 // Purger finishes account deletions whose window has closed.
 //
 // An interface for the reason Auditor and Reconciler are: this package needs
@@ -78,6 +87,7 @@ type Checks struct {
 	Audit      Auditor
 	Statements Reconciler
 	Accounts   Purger
+	Notices    Noticer
 	Log        *slog.Logger
 	M          *metrics.Registry
 
@@ -99,12 +109,42 @@ func (c Checks) Register(w *Worker) {
 	w.Handle(KindIPAMQuarantine, c.ReleaseQuarantine)
 	w.Handle(KindClaimReconcile, c.ReconcileOperatorClaims)
 	w.Handle(KindAccountPurge, c.PurgeDeletedAccounts)
+	w.Handle(KindNoticeSweep, c.SweepNotices)
 
 	// Only when there is something to send with. Registering a handler that
 	// would nil-panic is worse than not having the kind at all.
 	if c.Vouchers != nil && c.Sender != nil {
 		w.Handle(KindVoucherSend, c.SendVouchers)
 	}
+}
+
+// ─── notice.sweep ────────────────────────────────────────────────────────
+
+// SweepNotices tells customers whose card is nearly out of data or days.
+//
+// Safe to run as often as you like, which is the whole design: the queries
+// find every card that currently qualifies and the unique index on
+// (card_id, type) throws away what has already been said. There is no state
+// here to drift from the thing it describes.
+//
+// So the counts logged are notifications WRITTEN, not cards that qualified.
+// On a steady system they are zero most of the time, and a spike means
+// something changed — a batch of cards crossing a threshold together, or
+// somebody lowering a package's low_balance_bytes.
+func (c Checks) SweepNotices(ctx context.Context, _ json.RawMessage) error {
+	n, err := c.Notices.SweepNotices(ctx, time.Now())
+	if err != nil {
+		return err
+	}
+
+	c.M.Add("netlink_notices_written_total", int64(n.LowBalance+n.Expiring))
+
+	if n.LowBalance > 0 || n.Expiring > 0 {
+		c.Log.Info("notices written",
+			slog.Int("low_balance", n.LowBalance),
+			slog.Int("expiring", n.Expiring))
+	}
+	return nil
 }
 
 // ─── voucher.send ────────────────────────────────────────────────────────
@@ -481,6 +521,13 @@ func DefaultSchedule() []Schedule {
 		// buys is an account living a few days past the date the customer was
 		// given — which is the one number this whole flow promised them.
 		{Kind: KindAccountPurge, Every: 24 * time.Hour},
+
+		// Every fifteen minutes, not nightly. A customer who runs out of data
+		// at 9am and is told at 3am tomorrow was told after it stopped
+		// mattering — the point of the warning is to top up BEFORE being cut
+		// off. It is cheap to repeat because the unique index discards
+		// anything already said.
+		{Kind: KindNoticeSweep, Every: 15 * time.Minute},
 	}
 }
 

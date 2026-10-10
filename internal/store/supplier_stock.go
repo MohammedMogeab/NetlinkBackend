@@ -568,6 +568,21 @@ func (s *Supplier) Distribute(ctx context.Context, in DistributeRequest) (Distri
 			return DistributeResult{}, fmt.Errorf("create distribution: %w", err)
 		}
 
+		// If the recipient already has a NetLink account, tell them a code is
+		// on its way. In the same transaction as the distribution, so a
+		// notification cannot exist for a delivery that rolled back.
+		//
+		// Matched on the phone number rather than asked for, because the
+		// supplier types a number and does not know whether it belongs to an
+		// account. A number with no account gets nothing here and the SMS is
+		// the whole delivery — which is the common case and is fine.
+		//
+		// The card id is NOT set, so this is not deduplicated: a customer who
+		// buys from the same supplier twice should hear about both.
+		if err := s.notifyRecipient(ctx, tx, r.Phone, held[i]); err != nil {
+			return DistributeResult{}, err
+		}
+
 		out.TotalCostMinor += pkg.WholesaleMinor
 		out.TotalRetailMinor += pkg.RetailMinor
 		out.Distributions = append(out.Distributions, Distribution{
@@ -604,6 +619,44 @@ func (s *Supplier) Distribute(ctx context.Context, in DistributeRequest) (Distri
 		return DistributeResult{}, fmt.Errorf("commit: %w", err)
 	}
 	return out, nil
+}
+
+// notifyRecipient tells a registered buyer that a code is on its way.
+//
+// Does nothing when the number belongs to no account, which is the common case
+// — most people a supplier sells to have never installed the app, and the SMS
+// is the whole delivery for them.
+//
+// 'voucherReceived' rather than 'purchase': they did not buy it here, somebody
+// handed it to them, and the app renders the two differently. The deep link
+// points at the claim screen, because the card is still the supplier's until
+// they claim it — see store.Cards.Claim.
+func (s *Supplier) notifyRecipient(ctx context.Context, tx pgx.Tx,
+	phone string, cardID uuid.UUID) error {
+
+	const find = `
+		SELECT id FROM users
+		WHERE phone_e164 = $1 AND status = 'active' AND role IN ('customer', 'supplier')`
+
+	var userID uuid.UUID
+	err := tx.QueryRow(ctx, find, phone).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("look up the recipient: %w", err)
+	}
+
+	return s.p.Me().Notify(ctx, tx, NewNotification{
+		UserID:  userID,
+		Type:    "voucherReceived",
+		TitleAr: "وصلك رمز نت لينك",
+		TitleEn: "A NetLink code is waiting for you",
+		BodyAr:  "أرسل لك أحد الموزعين رمزًا. أضفه إلى حسابك لتستخدمه في أي شبكة نت لينك.",
+		BodyEn:  "A supplier sent you a code. Add it to your account to use it on any NetLink network.",
+
+		DeepLink: "netlink://cards/claim",
+	})
 }
 
 // lockFreeStock takes up to n of a supplier's unsent cards and locks them.

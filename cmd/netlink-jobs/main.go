@@ -130,6 +130,7 @@ func run() error {
 		Audit:      pg.Admin(),
 		Statements: pg.Admin(),
 		Accounts:   pg.Me(),
+		Notices:    pg.Me(),
 		Log:        log,
 		M:          reg,
 	}

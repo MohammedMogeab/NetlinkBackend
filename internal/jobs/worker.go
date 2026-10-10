@@ -62,6 +62,14 @@ const (
 	KindSessionSweep      = "session.sweep"
 	KindSessionDisconnect = "session.disconnect"
 
+	// KindNoticeSweep writes the notifications that are a condition rather
+	// than an event: a card nearly out of data, and one nearly out of days.
+	//
+	// Nothing else can produce these. A purchase notification is written by
+	// the transaction that issues the card; running low is simply true of a
+	// card from some point onwards, so something has to go looking.
+	KindNoticeSweep = "notice.sweep"
+
 	// KindVoucherSend drains the queued supplier distributions.
 	//
 	// The sending has to happen here and not in the request that created the
