@@ -52,6 +52,11 @@ const (
 	KindIPAMQuarantine   = "ipam.quarantine"
 	KindClaimReconcile   = "statement.reconcile"
 
+	// The second half of deleting an account. The first is the request, which
+	// opens a window the customer can still close by signing in; this is what
+	// happens when the window runs out and nobody did.
+	KindAccountPurge = "account.purge"
+
 	// Two halves of ending a session: decide, then deliver. Separate because
 	// a switched-off router must not stop the rest of the sweep.
 	KindSessionSweep      = "session.sweep"

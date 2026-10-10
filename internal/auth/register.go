@@ -203,6 +203,9 @@ func (s *Service) completeRegistration(ctx context.Context, c Challenge,
 		Locale:    p.Locale,
 		Status:    "active",
 		CreatedAt: now,
+
+		BusinessName: p.BusinessName,
+		City:         p.City,
 	}
 
 	if err := s.store.CreateUser(ctx, user, p.PasswordHash); err != nil {
@@ -459,4 +462,64 @@ func MaskPhone(phone string) string {
 		keepFront = 2
 	}
 	return string(r[:keepFront]) + "••••" + string(r[len(r)-keepBack:])
+}
+
+// ─── Changing a password while signed in ─────────────────────────────────
+
+// ChangePassword swaps a password for a caller who is already signed in.
+//
+// The current password is required even though the caller holds a valid
+// token, and that is the whole point of the endpoint existing separately from
+// the reset flow. A phone left unlocked on a table is exactly the situation
+// where somebody changes the password and takes the account; knowing the old
+// one is the only thing that tells the owner apart from whoever picked it up.
+//
+// Every session ends, including the caller's own. ResetPassword does the same
+// and for the same reason: a password change is what somebody does when they
+// think they have been compromised, and leaving any existing session alive
+// makes the gesture pointless. The practical cost is that the app signs out
+// within the access token's fifteen minutes and they sign in again — which is
+// what a person changing a password expects, and is cheaper than reasoning
+// about which family to spare.
+func (s *Service) ChangePassword(ctx context.Context, userID uuid.UUID,
+	current, next string) error {
+
+	// The new one is checked first, before anything is read. Telling somebody
+	// their current password is wrong and then, once they fix it, that the new
+	// one is too short, is two round trips for one form.
+	if err := ValidatePassword(next); err != nil {
+		return err
+	}
+
+	user, err := s.store.UserByID(ctx, userID)
+	if err != nil {
+		// A valid token for a user who is not there. Not their problem to
+		// solve and not a credential error, so it stays an error.
+		return err
+	}
+
+	_, hash, err := s.store.UserByPhone(ctx, user.Phone)
+	if err != nil {
+		return err
+	}
+
+	ok, err := VerifyPassword(current, hash)
+	if err != nil {
+		s.log.Error("stored password hash is malformed",
+			slog.String("user", userID.String()))
+		return ErrBadCredentials
+	}
+	if !ok {
+		return ErrBadCredentials
+	}
+
+	newHash, err := HashPassword(next)
+	if err != nil {
+		return err
+	}
+	if err := s.store.UpdatePasswordHash(ctx, userID, newHash); err != nil {
+		return err
+	}
+
+	return s.store.RevokeAllForUser(ctx, userID, "password_change")
 }

@@ -112,6 +112,7 @@ func run() error {
 		Q:          pg.Jobs(),
 		Audit:      pg.Admin(),
 		Statements: pg.Admin(),
+		Accounts:   pg.Me(),
 		Log:        log,
 		M:          reg,
 	}

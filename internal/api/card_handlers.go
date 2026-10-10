@@ -348,7 +348,7 @@ func optionalAuth(v Verifier) func(http.Handler) http.Handler {
 				return
 			}
 
-			userID, role, audience, err := v.Verify(raw)
+			userID, role, audience, deviceID, err := v.Verify(raw)
 			if err != nil {
 				// A bad token on a public route is not an error. The
 				// customer is inside a walled garden with a stale token and
@@ -363,7 +363,7 @@ func optionalAuth(v Verifier) func(http.Handler) http.Handler {
 			// console or operator account is. Refusing a wrong-audience token
 			// outright would turn a readable page into a 403 for no gain.
 			next.ServeHTTP(w, r.WithContext(
-				withUser(r.Context(), userID, role, audience)))
+				withUser(r.Context(), userID, role, audience, deviceID)))
 		})
 	}
 }

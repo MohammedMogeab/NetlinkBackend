@@ -18,6 +18,13 @@ type Auth struct{ p *Postgres }
 
 func (p *Postgres) Auth() *Auth { return &Auth{p: p} }
 
+// CancelPendingDeletion clears a scheduled deletion. See store.Me for the
+// rest of that flow; it lives on Auth as well because Login is what calls it
+// and Login only ever holds an auth.Store.
+func (a *Auth) CancelPendingDeletion(ctx context.Context, userID uuid.UUID) (bool, error) {
+	return (&Me{p: a.p}).CancelDeletion(ctx, userID)
+}
+
 // ─── Users ───────────────────────────────────────────────────────────────
 
 const userColumns = `id, phone_e164, full_name, COALESCE(email,''), role,
@@ -68,12 +75,15 @@ func (a *Auth) CreateUser(ctx context.Context, u auth.User, hash string) error {
 
 	const q = `
 		INSERT INTO users (id, phone_e164, phone_hash, full_name, email,
-		                   role, locale, region, status, password_hash, created_at)
-		VALUES ($1, $2, $3, $4, NULLIF($5,''), $6, $7, NULLIF($8,''), $9, $10, $11)`
+		                   role, locale, region, status, password_hash, created_at,
+		                   business_name, city)
+		VALUES ($1, $2, $3, $4, NULLIF($5,''), $6, $7, NULLIF($8,''), $9, $10, $11,
+		        NULLIF($12,''), NULLIF($13,''))`
 
 	_, err := a.p.db.Exec(ctx, q,
 		u.ID, u.Phone, sum[:], u.FullName, u.Email,
-		u.Role, u.Locale, u.Region, u.Status, hash, u.CreatedAt)
+		u.Role, u.Locale, u.Region, u.Status, hash, u.CreatedAt,
+		u.BusinessName, u.City)
 
 	if isUniqueViolation(err) {
 		return auth.ErrPhoneTaken

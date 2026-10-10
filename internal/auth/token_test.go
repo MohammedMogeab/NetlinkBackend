@@ -31,7 +31,7 @@ func TestAccessRoundTrip(t *testing.T) {
 	i := newIssuer(t)
 	user := uuid.New()
 
-	token, expiresIn, err := i.Access(user, "customer", AudienceApp)
+	token, expiresIn, err := i.Access(user, "customer", AudienceApp, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestAccessRoundTrip(t *testing.T) {
 		t.Errorf("expiresIn = %d, want 900 (API.md section 3)", expiresIn)
 	}
 
-	gotUser, gotRole, _, err := i.Verify(token)
+	gotUser, gotRole, _, _, err := i.Verify(token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,9 +57,9 @@ func TestTokenFromAnotherKeyIsRejected(t *testing.T) {
 	mine := newIssuer(t)
 	theirs, _ := NewIssuer([]byte("a-different-key-also-long-enough32"))
 
-	token, _, _ := theirs.Access(uuid.New(), "customer", AudienceApp)
+	token, _, _ := theirs.Access(uuid.New(), "customer", AudienceApp, "")
 
-	if _, _, _, err := mine.Verify(token); err != ErrSignature {
+	if _, _, _, _, err := mine.Verify(token); err != ErrSignature {
 		t.Errorf("err = %v, want ErrSignature", err)
 	}
 }
@@ -71,7 +71,7 @@ func TestPayloadCannotBeEditedWithoutTheKey(t *testing.T) {
 	i := newIssuer(t)
 	victim, attacker := uuid.New(), uuid.New()
 
-	token, _, _ := i.Access(victim, "customer", AudienceApp)
+	token, _, _ := i.Access(victim, "customer", AudienceApp, "")
 	payload, sig, _ := strings.Cut(token, ".")
 
 	raw, err := base64.RawURLEncoding.DecodeString(payload)
@@ -92,7 +92,7 @@ func TestPayloadCannotBeEditedWithoutTheKey(t *testing.T) {
 	edited, _ := json.Marshal(c)
 	forged := base64.RawURLEncoding.EncodeToString(edited) + "." + sig
 
-	if _, _, _, err := i.Verify(forged); err != ErrSignature {
+	if _, _, _, _, err := i.Verify(forged); err != ErrSignature {
 		t.Fatalf("an edited token verified with err = %v. "+
 			"Anyone holding a token could become anyone else.", err)
 	}
@@ -103,20 +103,20 @@ func TestExpiredTokenIsReportedAsExpired(t *testing.T) {
 
 	// Issue in the past so it is already dead.
 	i.now = func() time.Time { return time.Now().Add(-2 * AccessTTL) }
-	token, _, _ := i.Access(uuid.New(), "customer", AudienceApp)
+	token, _, _ := i.Access(uuid.New(), "customer", AudienceApp, "")
 
 	i.now = time.Now
 
 	// Expired, not malformed. The app refreshes on one and signs the
 	// customer out on the other.
-	if _, _, _, err := i.Verify(token); err != ErrExpired {
+	if _, _, _, _, err := i.Verify(token); err != ErrExpired {
 		t.Errorf("err = %v, want ErrExpired", err)
 	}
 }
 
 func TestMalformedTokens(t *testing.T) {
 	i := newIssuer(t)
-	valid, _, _ := i.Access(uuid.New(), "customer", AudienceApp)
+	valid, _, _ := i.Access(uuid.New(), "customer", AudienceApp, "")
 	payload, sig, _ := strings.Cut(valid, ".")
 
 	cases := map[string]string{
@@ -133,7 +133,7 @@ func TestMalformedTokens(t *testing.T) {
 
 	for name, token := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, _, _, err := i.Verify(token); err == nil {
+			if _, _, _, _, err := i.Verify(token); err == nil {
 				t.Errorf("%q was accepted", token)
 			}
 		})
@@ -144,7 +144,7 @@ func TestMalformedTokens(t *testing.T) {
 // field in it is a field that leaks.
 func TestAccessTokenCarriesNoPersonalData(t *testing.T) {
 	i := newIssuer(t)
-	token, _, _ := i.Access(uuid.New(), "customer", AudienceApp)
+	token, _, _ := i.Access(uuid.New(), "customer", AudienceApp, "")
 
 	payload, _, _ := strings.Cut(token, ".")
 	raw, _ := base64.RawURLEncoding.DecodeString(payload)

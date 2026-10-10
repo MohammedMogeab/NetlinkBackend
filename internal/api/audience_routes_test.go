@@ -120,7 +120,7 @@ func TestRequireAudienceFailsClosed(t *testing.T) {
 			})
 
 			req := httptest.NewRequest("GET", "/", nil)
-			req = req.WithContext(withUser(req.Context(), uuid.New(), "admin", c.has))
+			req = req.WithContext(withUser(req.Context(), uuid.New(), "admin", c.has, ""))
 
 			w := httptest.NewRecorder()
 			RequireAudience(c.allowed...)(next).ServeHTTP(w, req)

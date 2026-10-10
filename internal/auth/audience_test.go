@@ -116,12 +116,12 @@ func TestAnAccessTokenRemembersItsAudience(t *testing.T) {
 	iss := newIssuer(t)
 
 	for _, aud := range []string{AudienceApp, AudienceConsole, AudienceOperator} {
-		token, _, err := iss.Access(uuid.New(), "customer", aud)
+		token, _, err := iss.Access(uuid.New(), "customer", aud, "")
 		if err != nil {
 			t.Fatalf("Access(%q): %v", aud, err)
 		}
 
-		_, _, got, err := iss.Verify(token)
+		_, _, got, _, err := iss.Verify(token)
 		if err != nil {
 			t.Fatalf("Verify: %v", err)
 		}
@@ -139,7 +139,7 @@ func TestAnAccessTokenCannotBeMintedWithoutAnAudience(t *testing.T) {
 	iss := newIssuer(t)
 
 	for _, bad := range []string{"", "web", "APP"} {
-		if _, _, err := iss.Access(uuid.New(), "admin", bad); err == nil {
+		if _, _, err := iss.Access(uuid.New(), "admin", bad, ""); err == nil {
 			t.Errorf("Access with audience %q succeeded; it must refuse", bad)
 		}
 	}
