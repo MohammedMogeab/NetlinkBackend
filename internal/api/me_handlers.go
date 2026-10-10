@@ -95,6 +95,15 @@ type updateProfileRequest struct {
 	Locale       *string `json:"locale"`
 	BusinessName *string `json:"businessName"`
 	City         *string `json:"city"`
+
+	// Pointers, like the rest. A plain bool would make every PATCH that did
+	// not mention alerts turn all three off — and the screen that sends the
+	// most PATCHes is the one that edits a name.
+	Alerts *struct {
+		LowBalance *bool `json:"lowBalance"`
+		Expiry     *bool `json:"expiry"`
+		Promotions *bool `json:"promotions"`
+	} `json:"alerts"`
 }
 
 func (h *MeHandler) update(w http.ResponseWriter, r *http.Request) {
@@ -132,13 +141,20 @@ func (h *MeHandler) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p, err := h.me.UpdateProfile(r.Context(), UserIDOf(r.Context()), store.ProfilePatch{
+	patch := store.ProfilePatch{
 		FullName:     body.FullName,
 		Email:        body.Email,
 		Locale:       body.Locale,
 		BusinessName: body.BusinessName,
 		City:         body.City,
-	})
+	}
+	if body.Alerts != nil {
+		patch.AlertLowBalance = body.Alerts.LowBalance
+		patch.AlertExpiry = body.Alerts.Expiry
+		patch.AlertPromotions = body.Alerts.Promotions
+	}
+
+	p, err := h.me.UpdateProfile(r.Context(), UserIDOf(r.Context()), patch)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -469,6 +485,11 @@ func toProfile(p store.Profile) userResponse {
 		BusinessName: p.BusinessName,
 		City:         p.City,
 		CreatedAt:    p.CreatedAt.UTC().Format(time.RFC3339),
+		Alerts: alertsResponse{
+			LowBalance: p.AlertLowBalance,
+			Expiry:     p.AlertExpiry,
+			Promotions: p.AlertPromotions,
+		},
 	}
 }
 
