@@ -163,6 +163,13 @@ func run() error {
 	// answered 404 the app signed the customer out on every launch.
 	api.NewMeHandler(pg.Me(), authSvc, log).Register(srv.Mux(), issuer)
 
+	// The Connect tab, the order list and the support screens. The realm is
+	// the same one /v1/meta/config advertises, so the walled-garden probe and
+	// the config the app bootstraps from cannot disagree about which network
+	// the phone is sitting on.
+	api.NewCustomerHandler(pg.Me(), metaConfig().DefaultRealm, log).
+		Register(srv.Mux(), issuer)
+
 	// The catalogue is readable without a token, but a supplier's token is
 	// still read when present, so they see wholesale prices.
 	api.NewCatalogHandler(catalog.NewService(pg.Catalog()), log).
