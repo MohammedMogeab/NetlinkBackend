@@ -55,6 +55,19 @@ import (
 // write down here.
 const otpTemplate = "رمز التحقق الخاص بك في نت لينك هو: %s\nلا تشاركه مع أي شخص."
 
+// voucherTemplate is the access code a supplier sold, as the buyer receives it.
+//
+// Same 70-unit ceiling as the OTP, and less room to spare: a code is "NL" plus
+// up to six vanity characters plus eight random ones, so 16 at worst against
+// the OTP's fixed 6. That is why SendVoucher measures the finished message
+// instead of relying on a number written in a comment — the OTP template can
+// be counted once and this one cannot.
+//
+// It says the code works anywhere on purpose. The buyer has just been handed a
+// code in one shop, and the single thing they need to know that no paper
+// voucher ever told them is that it is not tied to that shop.
+const voucherTemplate = "رمز نت لينك: %s\nيعمل في أي شبكة نت لينك."
+
 // oneMessage is the UCS-2 limit for a single SMS.
 const oneMessage = 70
 
@@ -219,13 +232,52 @@ type envelope struct {
 func (h *HTTPSMS) SendOTP(ctx context.Context, phone, code string,
 	challengeID uuid.UUID) error {
 
-	text := fmt.Sprintf(otpTemplate, code)
+	return h.send(ctx, phone, fmt.Sprintf(otpTemplate, code),
+		challengeID.String(), code, "OTP")
+}
+
+// SendVoucher sends an access code a supplier sold to somebody.
+//
+// Separate from SendOTP because the two fail differently and must be counted
+// differently. An OTP that does not arrive is one customer unable to register
+// and retrying in a minute. A voucher that does not arrive is a customer who
+// has PAID and has nothing — the supplier took their money — so it is retried
+// by the jobs worker rather than abandoned, and the distribution row records
+// why it failed so the supplier can see whether to fix the number or wait.
+//
+// ref is the distribution id, which is also what makes a retry traceable to
+// the same sale.
+func (h *HTTPSMS) SendVoucher(ctx context.Context, phone, code, ref string) error {
+	text := fmt.Sprintf(voucherTemplate, code)
+
+	// Checked rather than trusted. The code length varies — "NL" plus up to six
+	// vanity characters plus eight random ones — so unlike the OTP template
+	// this one cannot be measured once and written down. Over the limit the
+	// gateway silently sends two messages: the customer sees one, and the
+	// supplier is charged twice on every sale.
+	if n := smsLength(text); n > oneMessage {
+		return fmt.Errorf("%w: the voucher message is %d units, over the %d "+
+			"a single Arabic SMS carries", ErrRejected, n, oneMessage)
+	}
+
+	return h.send(ctx, phone, text, ref, code, "voucher")
+}
+
+// send posts one message and interprets the answer.
+//
+// secret is removed from any error built out of the gateway's reply — see
+// refusal. kind appears in the log line only, so the two kinds of message can
+// be told apart when one of them starts failing.
+func (h *HTTPSMS) send(ctx context.Context, phone, text, requestID, secret,
+	kind string) error {
+
+	code := secret
 
 	body, err := json.Marshal(sendRequest{
 		From:      h.from,
 		To:        phone,
 		Content:   text,
-		RequestID: challengeID.String(),
+		RequestID: requestID,
 	})
 	if err != nil {
 		return fmt.Errorf("sms: build the request: %w", err)
@@ -282,9 +334,10 @@ func (h *HTTPSMS) SendOTP(ctx context.Context, phone, code string,
 
 	// Queued, not delivered — the wording is deliberate, so nobody reading the
 	// log concludes the customer has the code.
-	h.log.Info("OTP queued with the SMS gateway",
+	h.log.Info("message queued with the SMS gateway",
+		slog.String("kind", kind),
 		slog.String("phone", auth.MaskPhone(phone)),
-		slog.String("challengeId", challengeID.String()),
+		slog.String("ref", requestID),
 		slog.String("gatewayMessageId", sent.ID),
 		slog.String("gatewayStatus", sent.Status))
 

@@ -3,13 +3,17 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/sms"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
 
@@ -48,6 +52,26 @@ type Purger interface {
 	PurgeDue(ctx context.Context, now time.Time) (int64, error)
 }
 
+// VoucherQueue is the distribution side of the supplier store.
+//
+// An interface for the reason the three above are: three methods, and
+// depending on the whole supplier surface to call them makes the job harder to
+// test than the thing it does.
+type VoucherQueue interface {
+	PendingSends(ctx context.Context, limit int) ([]store.PendingSend, error)
+	MarkSent(ctx context.Context, distID uuid.UUID, at time.Time) error
+	MarkFailed(ctx context.Context, distID uuid.UUID, reason string) error
+}
+
+// VoucherSender puts one voucher message on the wire.
+//
+// Satisfied by *sms.HTTPSMS. Narrow on purpose: this package has no business
+// knowing about heartbeats, metrics or API keys, and a narrow interface is
+// what lets the test count sends without a gateway.
+type VoucherSender interface {
+	SendVoucher(ctx context.Context, phone, code, ref string) error
+}
+
 // Checks holds what the handlers need.
 type Checks struct {
 	Q          *store.Jobs
@@ -56,6 +80,12 @@ type Checks struct {
 	Accounts   Purger
 	Log        *slog.Logger
 	M          *metrics.Registry
+
+	// Vouchers and Sender are both needed for voucher.send, and both nil on a
+	// deployment with no SMS provider. DistributionSchedule is what keeps that
+	// from becoming a job kind with no handler failing every minute for ever.
+	Vouchers VoucherQueue
+	Sender   VoucherSender
 }
 
 // Register wires every check into a worker.
@@ -69,6 +99,150 @@ func (c Checks) Register(w *Worker) {
 	w.Handle(KindIPAMQuarantine, c.ReleaseQuarantine)
 	w.Handle(KindClaimReconcile, c.ReconcileOperatorClaims)
 	w.Handle(KindAccountPurge, c.PurgeDeletedAccounts)
+
+	// Only when there is something to send with. Registering a handler that
+	// would nil-panic is worse than not having the kind at all.
+	if c.Vouchers != nil && c.Sender != nil {
+		w.Handle(KindVoucherSend, c.SendVouchers)
+	}
+}
+
+// ─── voucher.send ────────────────────────────────────────────────────────
+
+// voucherBatch is how many messages one run of the job will attempt.
+//
+// The gateway is a single Android handset sending serially, so this is not a
+// throughput knob — it is how long the job holds its lock. Twenty messages at
+// a second or two each stays well inside StuckAfter, and the next run picks up
+// where this one stopped.
+const voucherBatch = 20
+
+// SendVouchers sends the queued supplier distributions.
+//
+// ─── Why a failure here does not fail the job ────────────────────────────
+//
+// One bad phone number must not stop the other nineteen messages. So each
+// send is recorded against its own distribution row — 'sent' or 'failed' with
+// a reason the supplier can read — and the job itself only returns an error
+// for something that makes the whole batch pointless, like being unable to
+// read the queue at all.
+//
+// A job that returned an error on the first bad number would be retried by the
+// worker, re-read the same queue, and fail on the same number for ever, while
+// every good message behind it waited.
+//
+// ─── Why it is safe to run twice ─────────────────────────────────────────
+//
+// PendingSends only returns rows in 'queued', and a successful send moves the
+// row out of it in the same loop iteration. A second run therefore sees a
+// shorter queue, not the same one. The gap that remains is a send that
+// succeeded and whose MarkSent failed: that row stays queued and is sent
+// again. A customer receiving their code twice is the right way round for this
+// to be wrong — the alternative is marking it sent before it was.
+func (c Checks) SendVouchers(ctx context.Context, _ json.RawMessage) error {
+	pending, err := c.Vouchers.PendingSends(ctx, voucherBatch)
+	if err != nil {
+		return fmt.Errorf("read the voucher queue: %w", err)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	var sent, failed int
+
+	for _, p := range pending {
+		// WhatsApp is in the schema's channel CHECK and there is no WhatsApp
+		// integration. Marked failed with a reason rather than left queued, so
+		// the supplier sees "we cannot send this" instead of a row that sits
+		// at 'queued' for ever looking like it is about to go.
+		if p.Channel != "sms" {
+			if err := c.Vouchers.MarkFailed(ctx, p.ID,
+				"channel_unavailable"); err != nil {
+				c.Log.Error("could not record an unsendable voucher",
+					slog.String("distribution", p.ID.String()),
+					slog.Any("err", err))
+			}
+			failed++
+			continue
+		}
+
+		// A row with no code is a card whose encrypted code could not be
+		// opened, or one issued before migration 0008 added the column. Either
+		// way there is nothing to send and a message saying "your code is "
+		// would be worse than none.
+		if p.Code == "" {
+			if err := c.Vouchers.MarkFailed(ctx, p.ID, "code_unavailable"); err != nil {
+				c.Log.Error("could not record a voucher with no code",
+					slog.String("distribution", p.ID.String()),
+					slog.Any("err", err))
+			}
+			failed++
+			continue
+		}
+
+		if err := c.Sender.SendVoucher(ctx, p.Phone, p.Code, p.ID.String()); err != nil {
+			// Never the code, and never the phone number in full. This line is
+			// read by more people than can read an SMS.
+			c.Log.Warn("a voucher could not be sent",
+				slog.String("distribution", p.ID.String()),
+				slog.Any("err", err))
+
+			if merr := c.Vouchers.MarkFailed(ctx, p.ID,
+				reasonFor(err)); merr != nil {
+				c.Log.Error("could not record a failed voucher",
+					slog.String("distribution", p.ID.String()),
+					slog.Any("err", merr))
+			}
+			failed++
+			continue
+		}
+
+		// 'sent', not 'delivered'. A 200 from the gateway means queued on a
+		// phone — internal/sms says so in its first paragraph — and claiming
+		// delivery is how a supplier ends up telling a customer their code
+		// arrived when it did not.
+		if err := c.Vouchers.MarkSent(ctx, p.ID, time.Now()); err != nil {
+			// The message is gone and we could not write that down. Logged
+			// loudly because the row stays queued and will be sent again.
+			c.Log.Error("a voucher was sent and could not be marked sent; "+
+				"it will be sent again",
+				slog.String("distribution", p.ID.String()),
+				slog.Any("err", err))
+		}
+		sent++
+	}
+
+	c.M.Add("netlink_voucher_sends_total", int64(sent))
+	c.M.Add("netlink_voucher_send_failures_total", int64(failed))
+
+	c.Log.Info("voucher queue drained",
+		slog.Int("sent", sent),
+		slog.Int("failed", failed),
+		slog.Int("attempted", len(pending)))
+
+	return nil
+}
+
+// reasonFor turns a send error into something a supplier can act on.
+//
+// The supplier's next move depends entirely on which of these it is: a number
+// they typed wrong needs correcting, and a gateway that is down needs waiting
+// for. "failed" on its own leaves them retrying something that cannot succeed.
+//
+// Deliberately a short token rather than the error text. The error can carry
+// the gateway's own prose, and that goes in the log — not into a column the
+// app renders.
+func reasonFor(err error) string {
+	switch {
+	case errors.Is(err, sms.ErrRejected):
+		return "number_rejected"
+	case errors.Is(err, sms.ErrGatewayAuth):
+		return "gateway_unauthorised"
+	case errors.Is(err, sms.ErrNoHeartbeat):
+		return "gateway_offline"
+	default:
+		return "send_failed"
+	}
 }
 
 // ─── account.purge ───────────────────────────────────────────────────────
@@ -307,6 +481,30 @@ func DefaultSchedule() []Schedule {
 		// buys is an account living a few days past the date the customer was
 		// given — which is the one number this whole flow promised them.
 		{Kind: KindAccountPurge, Every: 24 * time.Hour},
+	}
+}
+
+// DistributionSchedule is the voucher sender.
+//
+// Deliberately NOT part of DefaultSchedule, for the same reason as
+// SessionSchedule: it needs an SMS provider, and a deployment without one must
+// not schedule it. The worker claims whatever is in the queue, so a kind with
+// no registered handler fails every minute for ever and buries every real
+// failure in the log.
+//
+// ─── Why every minute ────────────────────────────────────────────────────
+//
+// A supplier sells a code to somebody standing in front of them. PRD §3 puts
+// the whole interaction at "well under a minute" and §8 targets a median
+// delivery under 45 seconds, so the queue has to be drained continuously
+// rather than on a tidy interval.
+//
+// It will not hit 45 seconds through one handset under load, and that is a
+// property of the gateway rather than of this schedule — see internal/sms on
+// what one phone and one SIM mean.
+func DistributionSchedule() []Schedule {
+	return []Schedule{
+		{Kind: KindVoucherSend, Every: time.Minute},
 	}
 }
 
