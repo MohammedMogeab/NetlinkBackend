@@ -205,77 +205,35 @@ func (s *OrdersStore) IssueCard(ctx context.Context, in orders.Issue) (uuid.UUID
 	}
 	defer tx.Rollback(ctx)
 
-	// ─── The card ────────────────────────────────────────────────────────
+	// ─── The card, its entitlement and its balance ───────────────────────
 	//
-	// expires_at and activated_at are both NULL for an unused card, which the
-	// cards_unused_has_no_dates constraint enforces. A top-up of an active card
-	// carries the activation forward from the old one, because the validity
-	// clock started then and must not restart.
-	const insertCard = `
-		INSERT INTO cards
-			(id, owner_user_id, code_mac, code_lookup, code_encrypted,
-			 vanity_part, realm, status, package_id,
-			 replaces_card_id, issued_by_order_id,
-			 activated_at, expires_at)
-		VALUES ($1, $2, $3, $4, $5,
-		        NULLIF($6, ''), $7, $8, $9,
-		        $10, $11,
-		        CASE WHEN $8 = 'active'
-		             THEN (SELECT activated_at FROM cards WHERE id = $10)
-		             ELSE NULL END,
-		        $12)`
-
-	_, err = tx.Exec(ctx, insertCard,
-		cardID, in.UserID,
-		s.hasher.Mac(plain), s.hasher.Lookup(plain), sealed,
-		in.Vanity, in.Realm, string(in.Status), in.PackageID,
-		in.Replaces, in.OrderID,
-		in.ExpiresAt)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("insert card: %w", err)
-	}
-
-	// ─── What was granted, append only ───────────────────────────────────
-	//
-	// This is the truth; card_balances below is the same thing added up. A
-	// nightly job compares them, so writing one without the other turns into an
-	// alert rather than a silent drift.
-	const insertEntitlement = `
-		INSERT INTO card_entitlements
-			(id, card_id, source_order_id, granted_at,
-			 data_bytes, time_seconds, validity_seconds, note)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
-
+	// Three rows that have to agree, written by writeCardRows in cardwrite.go
+	// because the supplier's bulk stock purchase writes exactly the same three
+	// and a second copy of this SQL would drift from this one.
 	note := "purchase"
 	if in.Replaces != nil {
 		note = fmt.Sprintf("top-up, carried from card %s", *in.Replaces)
 	}
 
-	if err := checkGrant(in.Grant); err != nil {
+	orderID := in.OrderID
+	if err := writeCardRows(ctx, tx, cardWrite{
+		CardID:    cardID,
+		OwnerID:   in.UserID,
+		PackageID: in.PackageID,
+		Mac:       s.hasher.Mac(plain),
+		Lookup:    s.hasher.Lookup(plain),
+		Sealed:    sealed,
+		Vanity:    in.Vanity,
+		Realm:     in.Realm,
+		Status:    in.Status,
+		Replaces:  in.Replaces,
+		OrderID:   &orderID,
+		ExpiresAt: in.ExpiresAt,
+		Grant:     in.Grant,
+		Note:      note,
+		Now:       in.Now,
+	}); err != nil {
 		return uuid.Nil, err
-	}
-
-	_, err = tx.Exec(ctx, insertEntitlement,
-		uuid.New(), cardID, in.OrderID, in.Now,
-		in.Grant.DataBytes, in.Grant.TimeSeconds, in.Grant.ValiditySeconds, note)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("insert entitlement: %w", err)
-	}
-
-	// ─── The same, ready to read ─────────────────────────────────────────
-	const insertBalance = `
-		INSERT INTO card_balances
-			(card_id, data_entitled, data_used, time_entitled, time_used,
-			 expires_at, upload_bps, download_bps,
-			 session_timeout_seconds, idle_timeout_seconds, updated_at)
-		VALUES ($1, $2, 0, $3, 0, $4, $5, $6, NULLIF($7, 0::bigint), NULLIF($8, 0::bigint), $9)`
-
-	_, err = tx.Exec(ctx, insertBalance,
-		cardID, in.Grant.DataBytes, in.Grant.TimeSeconds, in.ExpiresAt,
-		in.Grant.UploadBps, in.Grant.DownloadBps,
-		in.Grant.SessionTimeoutSeconds, in.Grant.IdleTimeoutSeconds, in.Now)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("insert balance: %w", err)
 	}
 
 	// ─── The old card, on a top-up ───────────────────────────────────────

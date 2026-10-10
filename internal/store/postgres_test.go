@@ -667,6 +667,129 @@ func TestCloseSessionTwiceIsSafe(t *testing.T) {
 	}
 }
 
+// ─── The zombie session ──────────────────────────────────────────────────
+
+// What really happens when a reaped router starts talking again.
+//
+// This test exists because the comment on LiveSessionFor in customer.go is easy
+// to read as a money bug, and it is not. Written down here so nobody "fixes"
+// it the way I first tried to.
+//
+// The reaper ends a session three minutes after the last accounting packet and
+// writes 'Lost-Carrier'. If the router was never actually down, its next packet
+// arrives on a session row that says ended.
+//
+// The thing that makes this survivable is that LiveSession does NOT filter on
+// ended_at. Accounting still finds the row, still computes a delta against its
+// stored counters, and still charges it. Usage is not lost.
+//
+// What IS wrong is narrower and worth knowing:
+//
+//   - LiveSessionFor (the Connect tab) filters ended_at IS NULL, so the
+//     customer is told "not connected" while browsing.
+//   - The reaper deleted the lease on its way out, so the session's fencing
+//     token is stale: RenewLease fails and holdCard asks for a disconnect.
+//
+// The tempting fix is to clear ended_at in OpenSession's ON CONFLICT when the
+// cause is 'Lost-Carrier'. Do not do that on its own. It makes the token NULL
+// instead of stale, which turns "ask for a disconnect" into "neither renew nor
+// disconnect" — the session keeps being charged while holding no lease, so a
+// second router can take the same card and one code runs in two places. A real
+// fix has to re-acquire the lease, not just reopen the row.
+func TestAReapedSessionIsStillChargedWhenTheRouterComesBack(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	if _, err := f.pg.OpenSession(ctx, aaa.SessionOpen{
+		CardID: f.card, RouterID: f.routerA, OperatorID: f.operator,
+		AcctSessionID: "zombie01", At: now.Add(-10 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.pg.ReapStaleSessions(ctx, now, 3*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	var ended *time.Time
+	if err := f.pool.QueryRow(ctx,
+		`SELECT ended_at FROM sessions WHERE acct_session_id = 'zombie01'`).
+		Scan(&ended); err != nil {
+		t.Fatal(err)
+	}
+	if ended == nil {
+		t.Fatal("the reaper did not close the session; the rest proves nothing")
+	}
+
+	// The accounting path still finds it. This is the load-bearing fact: if
+	// LiveSession ever grows an `ended_at IS NULL` filter, traffic on a reaped
+	// session stops being charged and the customer browses for free.
+	sess, ok, err := f.pg.LiveSession(ctx, f.routerA, "zombie01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("LiveSession stopped returning a reaped session — usage " +
+			"arriving on it is now silently uncharged")
+	}
+
+	// And it can still be charged.
+	if _, err := f.pg.ApplyUsage(ctx, aaa.Usage{
+		SessionID: sess.ID, CardID: f.card, RouterID: f.routerA,
+		OperatorID: f.operator,
+		Delta:      domain.Delta{InputBytes: 1 << 20, Seconds: 60},
+		At:         now,
+	}); err != nil {
+		t.Fatalf("ApplyUsage on a reaped session: %v", err)
+	}
+
+	var used int64
+	if err := f.pool.QueryRow(ctx,
+		`SELECT data_used FROM card_balances WHERE card_id = $1`, f.card).
+		Scan(&used); err != nil {
+		t.Fatal(err)
+	}
+	if used != 1<<20 {
+		t.Errorf("data_used = %d after charging a reaped session, want %d",
+			used, 1<<20)
+	}
+}
+
+// The other half: the Connect tab is the thing that lies.
+func TestTheConnectTabHidesAReapedSessionThatIsStillRunning(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	owner := newUser(t, f)
+	exec(t, f.pool, `UPDATE cards SET owner_user_id = $2 WHERE id = $1`, f.card, owner)
+
+	if _, err := f.pg.OpenSession(ctx, aaa.SessionOpen{
+		CardID: f.card, RouterID: f.routerA, OperatorID: f.operator,
+		AcctSessionID: "zombie02", At: now.Add(-10 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Visible while it is open.
+	if _, err := f.pg.Me().LiveSessionFor(ctx, owner); err != nil {
+		t.Fatalf("LiveSessionFor on an open session: %v", err)
+	}
+
+	if _, err := f.pg.ReapStaleSessions(ctx, now, 3*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	// Gone from the customer's screen, even though accounting would still
+	// charge traffic arriving on it. This is the actual defect, and it is a
+	// display one.
+	if _, err := f.pg.Me().LiveSessionFor(ctx, owner); !errors.Is(err, store.ErrNoSuchRow) {
+		t.Errorf("LiveSessionFor returned %v; today a reaped session is hidden "+
+			"from the Connect tab and this test is the record of that", err)
+	}
+}
+
 // ─── Stale sessions ──────────────────────────────────────────────────────
 
 // A router that loses power never sends Accounting-Stop. Without this the
