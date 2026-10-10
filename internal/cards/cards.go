@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/domain"
 )
@@ -108,6 +109,28 @@ type Record struct {
 	OwnerID  *uuid.UUID
 }
 
+// ClaimResult is what the store reports after a claim.
+//
+// Declared here rather than in internal/store because internal/store already
+// imports this package — a type in the other direction would be an import
+// cycle. The same reason domain.Decision lives in internal/domain.
+type ClaimResult struct {
+	CardID uuid.UUID
+
+	// AlsoHeld is how many live cards the account already had before this one.
+	//
+	// Passed on to the app because the customer now holds more than one code
+	// and the Home screen shows one of them. The store's comment on Claim
+	// explains why these are not merged into one.
+	AlsoHeld int
+}
+
+// Claimed is a successful claim, with the card as the app will render it.
+type Claimed struct {
+	Card       Card
+	OthersHeld int
+}
+
 type Store interface {
 	// ActiveForUser returns the card the Home screen is about: the active
 	// one, or failing that the most recent unused one.
@@ -117,6 +140,17 @@ type Store interface {
 
 	ListForUser(ctx context.Context, userID uuid.UUID, status string,
 		limit int, cursor string) ([]Record, string, error)
+
+	// Claim moves an unclaimed card to this customer. The typed code is
+	// verified inside the store, against the keyed hash — this package holds
+	// the decryption key and not the HMAC one, so it cannot do that check.
+	Claim(ctx context.Context, actor audit.Actor, userID uuid.UUID,
+		typed string) (ClaimResult, error)
+
+	// Rotate replaces a card's code and returns the new one in the clear. The
+	// only time a code is returned by anything other than reveal.
+	Rotate(ctx context.Context, actor audit.Actor, userID,
+		cardID uuid.UUID) (string, error)
 }
 
 type Service struct {
@@ -285,4 +319,72 @@ func CalculateUsage(rec Record, now time.Time) Usage {
 	}
 
 	return u
+}
+
+// ─── Writes ──────────────────────────────────────────────────────────────
+
+// Claim adds a voucher somebody else bought to this account.
+//
+// The typed code is normalised first, because it arrives from a keyboard on a
+// phone: a customer reading a code off a scrap of paper types lower case, adds
+// a space, or includes the realm. Normalize handles all three, and the store
+// then verifies what is left against the keyed hash.
+//
+// The card comes back with its code revealed, because the customer has just
+// proved they hold it — and the app shows it immediately so they can use it
+// without hunting for the paper again.
+func (s *Service) Claim(ctx context.Context, actor audit.Actor,
+	userID uuid.UUID, typed string) (Claimed, error) {
+
+	normalised := code.Normalize(typed)
+
+	res, err := s.store.Claim(ctx, actor, userID, normalised)
+	if err != nil {
+		return Claimed{}, err
+	}
+
+	// Read back rather than assembled from what we know, so the response is
+	// the same shape as every other card the app receives — with the package
+	// name, the balance's expiry and the status the database actually holds.
+	rec, err := s.store.ByID(ctx, res.CardID)
+	if err != nil {
+		return Claimed{}, err
+	}
+
+	s.reveal(&rec.Card)
+	return Claimed{Card: rec.Card, OthersHeld: res.AlsoHeld}, nil
+}
+
+// Rotate issues a new code for a card the customer owns.
+//
+// Returns the card with the NEW code already revealed. This is the one place a
+// freshly generated code is handed back in a response body rather than read
+// out of the vault, and it is deliberate: a customer rotating a leaked code is
+// standing somewhere needing to get online, and making them re-fetch the card
+// to discover their own new code is a round trip they may not have the signal
+// for.
+func (s *Service) Rotate(ctx context.Context, actor audit.Actor,
+	userID, cardID uuid.UUID) (Card, error) {
+
+	plain, err := s.store.Rotate(ctx, actor, userID, cardID)
+	if err != nil {
+		return Card{}, err
+	}
+
+	rec, err := s.store.ByID(ctx, cardID)
+	if err != nil {
+		return Card{}, err
+	}
+
+	// Filled in from what Rotate returned rather than by decrypting what was
+	// just written. Same value either way, and this cannot report Unreadable
+	// for a code we are holding in a variable.
+	c := rec.Card
+	c.Username = plain
+	c.LoginID = plain + "@" + c.Realm
+	c.Unreadable = false
+	c.CodeSealed = nil
+	c.ReplacesSealed = nil
+
+	return c, nil
 }

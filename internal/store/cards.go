@@ -10,13 +10,29 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/cards"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/domain"
 )
 
 // Cards is the PostgreSQL side of the customer's code and balance.
-type Cards struct{ p *Postgres }
+//
+// It holds the two code keys because of the writes in cards_write.go: claiming
+// a voucher has to verify a typed code against code_mac, and rotating one has
+// to generate, hash and seal a new code inside the same transaction that ends
+// whatever session the old one was being used on.
+//
+// The reads do not use them. A query cannot leak a code by accident, because
+// the columns it selects are ciphertext and the decryption happens a layer up
+// in cards.Service.
+type Cards struct {
+	p      *Postgres
+	hasher *code.Hasher
+	vault  *code.Vault
+}
 
-func (p *Postgres) Cards() *Cards { return &Cards{p: p} }
+func NewCardsStore(p *Postgres, hasher *code.Hasher, vault *code.Vault) *Cards {
+	return &Cards{p: p, hasher: hasher, vault: vault}
+}
 
 // The card, its balance and its package name in one query.
 //

@@ -180,7 +180,16 @@ func run() error {
 		return err
 	}
 
-	api.NewCardHandler(cards.NewService(pg.Cards(), vault), log).
+	// The hasher is moved up from the orders block below, because the cards
+	// store needs it too now: claiming a voucher verifies a typed code against
+	// code_mac, and rotating one generates and seals a new code.
+	hasher, err := code.NewHasher(codeHMACKey)
+	if err != nil {
+		return err
+	}
+
+	api.NewCardHandler(
+		cards.NewService(store.NewCardsStore(pg, hasher, vault), vault), log).
 		Register(srv.Mux(), issuer)
 
 	// How to pay. No provider is integrated, so every real wallet comes back
@@ -196,15 +205,10 @@ func run() error {
 	api.NewPaymentHandler(env("ENV", "production") == "production", log).
 		Register(srv.Mux(), issuer)
 
-	// Buying. The hasher is needed as well as the vault: issuing a card means
+	// Buying. The hasher built above is the same one: issuing a card means
 	// generating a code, and a code is hashed twice for the login path and
 	// encrypted once so the customer can read it back. Three columns, three
 	// jobs, two keys — see internal/code.
-	hasher, err := code.NewHasher(codeHMACKey)
-	if err != nil {
-		return err
-	}
-
 	ordersStore := store.NewOrdersStore(pg, hasher, vault)
 	// Same production flag as the payment handler, and for the same reason:
 	// off production an order paid with the "manual" test method settles

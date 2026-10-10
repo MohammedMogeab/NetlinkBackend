@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/domain"
 )
@@ -194,6 +195,12 @@ func TestSyncedAtIsCarried(t *testing.T) {
 type fakeStore struct {
 	rec     Record
 	missing bool
+
+	// claimedWith records what reached the store, so the test can prove the
+	// service normalised it first.
+	claimedWith string
+	alsoHeld    int
+	rotatedTo   string
 }
 
 func (f *fakeStore) ActiveForUser(_ context.Context, _ uuid.UUID) (Record, error) {
@@ -216,6 +223,28 @@ func (f *fakeStore) ListForUser(_ context.Context, _ uuid.UUID, _ string,
 		return nil, "", nil
 	}
 	return []Record{f.rec}, "", nil
+}
+
+// The two writes. Both are proved against a real database in
+// internal/store/cards_write_test.go, because what they guarantee is about
+// transactions and locking and a fake cannot fail halfway. Here they only need
+// to exist, plus the normalisation check below, which is this layer's job.
+
+func (f *fakeStore) Claim(_ context.Context, _ audit.Actor, _ uuid.UUID,
+	typed string) (ClaimResult, error) {
+	f.claimedWith = typed
+	if f.missing {
+		return ClaimResult{}, ErrNotFound
+	}
+	return ClaimResult{CardID: f.rec.Card.ID, AlsoHeld: f.alsoHeld}, nil
+}
+
+func (f *fakeStore) Rotate(_ context.Context, _ audit.Actor, _,
+	_ uuid.UUID) (string, error) {
+	if f.missing {
+		return "", ErrNotFound
+	}
+	return f.rotatedTo, nil
 }
 
 // The code is the whole credential, so returning somebody else's card is

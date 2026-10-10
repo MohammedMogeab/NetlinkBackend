@@ -115,6 +115,16 @@ const (
 	PackageRetired  = "package.retired"
 	OrderSettled    = "order.settled"
 	CardDisabled    = "card.disabled"
+
+	// CardClaimed moves a card between accounts — usually from the supplier
+	// who sold it to the customer who paid for it. Audited because it moves
+	// something worth money, and "why does this customer hold a card the
+	// supplier says they sold to somebody else" needs an answer.
+	CardClaimed = "card.claimed"
+
+	// CardRotated replaced a card's code. Recorded without the code, ever:
+	// audit_log is read by more people than cards is.
+	CardRotated     = "card.rotated"
 	StaffCreated    = "staff.created"
 	UserRoleChanged = "user.role_changed"
 	ConfigSynced    = "config.synced"

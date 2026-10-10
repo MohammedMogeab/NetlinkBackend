@@ -5,12 +5,15 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/cards"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/catalog"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
 
 // CatalogHandler serves the package list. Public, deliberately.
@@ -152,6 +155,100 @@ func (h *CardHandler) Register(mux *http.ServeMux, verifier Verifier) {
 	mux.Handle("GET /v1/cards/active", app(http.HandlerFunc(h.active)))
 	mux.Handle("GET /v1/cards/{id}", app(http.HandlerFunc(h.get)))
 	mux.Handle("GET /v1/cards/{id}/usage", app(http.HandlerFunc(h.usage)))
+
+	// Adding a voucher somebody else bought, and replacing a leaked code.
+	//
+	// POST /v1/cards/claim is a literal where {id} also matches, and Go's
+	// ServeMux prefers the more specific pattern — but the two are different
+	// methods here anyway, so the trap that bit /v1/packages/quote cannot
+	// apply.
+	mux.Handle("POST /v1/cards/claim", app(http.HandlerFunc(h.claim)))
+	mux.Handle("POST /v1/cards/{id}/rotate-code", app(http.HandlerFunc(h.rotate)))
+}
+
+type claimCardRequest struct {
+	// LoginID is what the customer typed. It may carry the realm, spaces and
+	// the wrong case; code.Normalize deals with all three.
+	LoginID string `json:"loginId"`
+}
+
+// claim adds a code the customer holds but does not own.
+//
+// The common case is a supplier's SMS: the card belongs to the supplier who
+// sold it until the buyer claims it, which is how a paper voucher behaves. The
+// other is the diaspora case from PRD section 3 — somebody abroad buys for
+// family in Yemen.
+func (h *CardHandler) claim(w http.ResponseWriter, r *http.Request) {
+	var body claimCardRequest
+	if !decode(w, r, &body) {
+		return
+	}
+
+	if strings.TrimSpace(body.LoginID) == "" {
+		FailWith(w, r, ValidationFailed, "Enter the code from your voucher.",
+			map[string]string{"loginId": "is required"})
+		return
+	}
+
+	userID := UserIDOf(r.Context())
+
+	got, err := h.svc.Claim(r.Context(), audit.Customer(userID), userID, body.LoginID)
+	if err != nil {
+		h.failClaim(w, r, err)
+		return
+	}
+
+	out := map[string]any{"card": toCard(got.Card)}
+	if got.OthersHeld > 0 {
+		// Said out loud, because this is the one thing the app's contract
+		// expected to happen differently: the balances are not merged, so the
+		// customer now holds more than one code and the Home screen shows one
+		// of them. store.Cards.Claim explains why merging would be worse.
+		out["alsoHeld"] = got.OthersHeld
+	}
+	Created(w, out)
+}
+
+// rotate replaces a code the customer believes somebody else has.
+//
+// One code means one session, so a stranger using a leaked code keeps the
+// owner off their own card. This is the only recovery, which is why the
+// session on the old code is asked to disconnect in the same transaction —
+// otherwise the stranger browses on until Session-Timeout, hours away.
+func (h *CardHandler) rotate(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		Fail(w, r, BadRequest, "That card id is not valid.")
+		return
+	}
+
+	userID := UserIDOf(r.Context())
+
+	c, err := h.svc.Rotate(r.Context(), audit.Customer(userID), userID, id)
+	if err != nil {
+		h.failClaim(w, r, err)
+		return
+	}
+	OK(w, toCard(c))
+}
+
+func (h *CardHandler) failClaim(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, cards.ErrNotFound):
+		// Shape failures and unknown codes answer the same, because the two are
+		// indistinguishable to somebody who mistyped and the advice is
+		// identical: check the code and try again.
+		Fail(w, r, CodeInvalid, "We cannot find that code. Please check it and try again.")
+
+	case errors.Is(err, store.ErrAlreadyClaimed):
+		Fail(w, r, CodeTaken, "That code is already on another account.")
+
+	case errors.Is(err, store.ErrNotClaimable):
+		Fail(w, r, CardExpired, "That code can no longer be used.")
+
+	default:
+		FailInternal(w, r, h.log, err)
+	}
 }
 
 type cardResponse struct {
