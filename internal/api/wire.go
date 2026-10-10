@@ -37,7 +37,26 @@ type userResponse struct {
 	BusinessName string `json:"businessName,omitempty"`
 	City         string `json:"city,omitempty"`
 
+	// What the customer asked to be told about.
+	//
+	// Not omitempty: false is the meaningful value here, and omitting it would
+	// make "turned off" indistinguishable from "this build of the server does
+	// not know about alerts" — which the app would then render as on.
+	Alerts alertsResponse `json:"alerts"`
+
 	CreatedAt string `json:"createdAt"`
+}
+
+// alertsResponse is what the Settings screen renders and writes back.
+//
+// On the user rather than on a settings route of its own, because the app
+// reads the profile on every cold start anyway. A second round trip to learn
+// three booleans is a second thing that can fail on a bad connection, in an
+// app whose customers are frequently on no connection at all.
+type alertsResponse struct {
+	LowBalance bool `json:"lowBalance"`
+	Expiry     bool `json:"expiry"`
+	Promotions bool `json:"promotions"`
 }
 
 // sessionResponse is AuthSession: the tokens, plus the user.

@@ -57,19 +57,31 @@ type Profile struct {
 	// it is here so a support question — "he says he deleted it, did he?" —
 	// has an answer that is not a database shell.
 	DeletionScheduledFor *time.Time
+
+	// What the customer asked to be told about.
+	//
+	// On the profile rather than on a settings route of their own, because the
+	// app reads this on every cold start anyway and a second round trip to
+	// learn three booleans would be a second thing that can fail on a bad
+	// connection. notice.sweep is the only reader that matters.
+	AlertLowBalance bool
+	AlertExpiry     bool
+	AlertPromotions bool
 }
 
 const profileColumns = `
 	id, phone_e164, full_name, COALESCE(email, ''), role, locale,
 	COALESCE(region, ''), created_at,
 	COALESCE(business_name, ''), COALESCE(city, ''),
-	deletion_scheduled_for`
+	deletion_scheduled_for,
+	alert_low_balance, alert_expiry, alert_promotions`
 
 func scanProfile(row pgx.Row) (Profile, error) {
 	var p Profile
 	err := row.Scan(&p.ID, &p.Phone, &p.FullName, &p.Email, &p.Role, &p.Locale,
 		&p.Region, &p.CreatedAt, &p.BusinessName, &p.City,
-		&p.DeletionScheduledFor)
+		&p.DeletionScheduledFor,
+		&p.AlertLowBalance, &p.AlertExpiry, &p.AlertPromotions)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Profile{}, ErrNoSuchRow
 	}
@@ -100,6 +112,13 @@ type ProfilePatch struct {
 	Locale       *string
 	BusinessName *string
 	City         *string
+
+	// Pointers, like everything else here, so "not mentioned" and "set to
+	// false" are different. A plain bool would make every PATCH that did not
+	// mention alerts silently turn all three off.
+	AlertLowBalance *bool
+	AlertExpiry     *bool
+	AlertPromotions *bool
 }
 
 // UpdateProfile applies a patch and returns the account as it now stands.
@@ -123,12 +142,18 @@ func (m *Me) UpdateProfile(ctx context.Context, userID uuid.UUID, patch ProfileP
 			                     ELSE NULLIF($5, '') END,
 			city          = CASE WHEN $6::text IS NULL THEN city
 			                     ELSE NULLIF($6, '') END,
+
+			alert_low_balance = COALESCE($7, alert_low_balance),
+			alert_expiry      = COALESCE($8, alert_expiry),
+			alert_promotions  = COALESCE($9, alert_promotions),
+
 			updated_at    = now()
 		WHERE id = $1 AND status <> 'deleted'
 		RETURNING ` + profileColumns
 
 	return scanProfile(m.p.db.QueryRow(ctx, q, userID,
-		patch.FullName, patch.Email, patch.Locale, patch.BusinessName, patch.City))
+		patch.FullName, patch.Email, patch.Locale, patch.BusinessName, patch.City,
+		patch.AlertLowBalance, patch.AlertExpiry, patch.AlertPromotions))
 }
 
 // ─── Devices ─────────────────────────────────────────────────────────────

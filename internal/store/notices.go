@@ -24,6 +24,18 @@ import (
 // That is deliberately the cheap way round. The alternative — tracking what we
 // have told whom in the job — is state in two places that can disagree, and
 // the way it disagrees is a customer being told eighteen times.
+//
+// ─── Both queries check the customer asked for it ────────────────────────
+//
+// users.alert_low_balance and users.alert_expiry. The toggles existed in the
+// app from the beginning as useState, then as a device-local preference, and
+// neither of those reached this code — so a customer who turned a warning off
+// was warned anyway. A preference the acting system cannot see is not a
+// preference.
+//
+// A deleted or suspended account is skipped too. Writing a notification for
+// somebody who cannot sign in is a row nobody will ever read, attached to a
+// user row that is about to be purged.
 
 // ExpiryNotice is how close to expiry a card has to be.
 //
@@ -113,9 +125,18 @@ func (m *Me) sweepLowBalance(ctx context.Context, now time.Time) (int, error) {
 			c.id
 		FROM cards c
 		JOIN card_balances b     ON b.card_id = c.id
+		JOIN users u             ON u.id = c.owner_user_id
 		LEFT JOIN packages p     ON p.id = c.package_id
 		WHERE c.owner_user_id IS NOT NULL
 		  AND c.status = 'active'
+
+		  -- What the customer asked for. The toggle on the Settings screen was
+		  -- useState for the whole life of the app, then device-local, and
+		  -- neither of those reached the thing doing the notifying — so a
+		  -- customer who turned this off was told anyway.
+		  AND u.alert_low_balance
+		  AND u.status = 'active'
+
 		  AND b.data_entitled IS NOT NULL
 
 		  -- Still has something, so this is a warning and not an obituary. A
@@ -158,8 +179,11 @@ func (m *Me) sweepExpiring(ctx context.Context, now time.Time) (int, error) {
 			'netlink://cards/' || c.id::text,
 			c.id
 		FROM cards c
+		JOIN users u ON u.id = c.owner_user_id
 		WHERE c.owner_user_id IS NOT NULL
 		  AND c.status = 'active'
+		  AND u.alert_expiry
+		  AND u.status = 'active'
 		  AND c.expires_at IS NOT NULL
 		  AND c.expires_at <= $1
 		ON CONFLICT DO NOTHING`

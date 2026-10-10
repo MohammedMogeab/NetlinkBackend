@@ -439,3 +439,176 @@ func TestACardTypeIsRefusedByTheAccountRoute(t *testing.T) {
 		}
 	}
 }
+
+// ─── The customer asked us not to ────────────────────────────────────────
+
+// The toggle on the Settings screen has to reach the thing doing the
+// notifying.
+//
+// It was useState for the whole life of the app, then a device-local
+// preference, and neither reached this query — so a customer who turned the
+// warning off was warned anyway. A preference the acting system cannot see is
+// not a preference, and fixing only the half the customer can see makes the
+// remaining half HARDER to notice.
+func TestACustomerWhoTurnedLowBalanceOffIsNotTold(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	owner := newUser(t, f)
+
+	nearlyEmptyCard(t, f, owner)
+	exec(t, f.pool, `UPDATE users SET alert_low_balance = false WHERE id = $1`, owner)
+
+	got, err := f.pg.Me().SweepNotices(ctx, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LowBalance != 0 {
+		t.Errorf("wrote %d low-balance notices to somebody who turned them off",
+			got.LowBalance)
+	}
+}
+
+func TestACustomerWhoTurnedExpiryOffIsNotTold(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	owner := newUser(t, f)
+
+	exec(t, f.pool, `UPDATE cards
+	                 SET owner_user_id = $2, status = 'active',
+	                     activated_at = now(),
+	                     expires_at = now() + interval '2 days'
+	                 WHERE id = $1`, f.card, owner)
+	exec(t, f.pool, `UPDATE users SET alert_expiry = false WHERE id = $1`, owner)
+
+	got, err := f.pg.Me().SweepNotices(ctx, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Expiring != 0 {
+		t.Errorf("wrote %d expiry notices to somebody who turned them off",
+			got.Expiring)
+	}
+}
+
+// Turning one off does not turn the other off.
+func TestTheTwoAlertsAreIndependent(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	owner := newUser(t, f)
+
+	// Both conditions true at once: nearly empty AND nearly expired.
+	exec(t, f.pool, `UPDATE cards
+	                 SET owner_user_id = $2, status = 'active',
+	                     activated_at = now(),
+	                     expires_at = now() + interval '2 days'
+	                 WHERE id = $1`, f.card, owner)
+	exec(t, f.pool, `UPDATE card_balances
+	                 SET data_used = data_entitled - 1048576 WHERE card_id = $1`, f.card)
+
+	exec(t, f.pool, `UPDATE users SET alert_low_balance = false WHERE id = $1`, owner)
+
+	got, err := f.pg.Me().SweepNotices(ctx, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LowBalance != 0 {
+		t.Errorf("low balance was written despite being turned off")
+	}
+	if got.Expiring != 1 {
+		t.Errorf("expiry = %d, want 1 — turning one alert off must not turn "+
+			"the other off", got.Expiring)
+	}
+}
+
+// Everyone gets them unless they said otherwise.
+//
+// NOT NULL with a default of true, so an account that existed before the
+// column did still gets warned. A nullable column would have needed a
+// COALESCE in two queries, and forgetting it once means somebody silently
+// stops being told their data is running out.
+func TestAnExistingAccountStillGetsWarned(t *testing.T) {
+	f := seed(t)
+	owner := newUser(t, f)
+	nearlyEmptyCard(t, f, owner)
+
+	var low, expiry bool
+	if err := f.pool.QueryRow(context.Background(),
+		`SELECT alert_low_balance, alert_expiry FROM users WHERE id = $1`, owner).
+		Scan(&low, &expiry); err != nil {
+		t.Fatal(err)
+	}
+	if !low || !expiry {
+		t.Fatalf("a new account defaults to low=%v expiry=%v; both must be on",
+			low, expiry)
+	}
+
+	got, err := f.pg.Me().SweepNotices(context.Background(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LowBalance != 1 {
+		t.Errorf("wrote %d, want 1", got.LowBalance)
+	}
+}
+
+// A suspended or deleted account is not notified.
+//
+// The row would be written against a user who cannot sign in to read it, and
+// attached to a user row that account.purge is about to replace.
+func TestASuspendedAccountIsNotNotified(t *testing.T) {
+	f := seed(t)
+	owner := newUser(t, f)
+	nearlyEmptyCard(t, f, owner)
+
+	exec(t, f.pool, `UPDATE users SET status = 'suspended' WHERE id = $1`, owner)
+
+	got, err := f.pg.Me().SweepNotices(context.Background(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LowBalance != 0 {
+		t.Errorf("wrote %d notices to a suspended account", got.LowBalance)
+	}
+}
+
+// The preference round-trips through the profile the app actually reads.
+func TestTheAlertPreferencesRideOnTheProfile(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	me := f.pg.Me()
+	owner := newUser(t, f)
+
+	before, err := me.Profile(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !before.AlertLowBalance || !before.AlertExpiry || before.AlertPromotions {
+		t.Errorf("defaults are %v/%v/%v, want true/true/false",
+			before.AlertLowBalance, before.AlertExpiry, before.AlertPromotions)
+	}
+
+	off := false
+	after, err := me.UpdateProfile(ctx, owner, store.ProfilePatch{AlertLowBalance: &off})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.AlertLowBalance {
+		t.Error("the patch did not turn low balance off")
+	}
+
+	// And the fields it did not mention are untouched. A plain bool here
+	// would have turned the other two off as well, and the screen that sends
+	// the most patches is the one editing a name.
+	if !after.AlertExpiry {
+		t.Error("patching one alert turned another off")
+	}
+
+	name := "Ahmed Renamed"
+	renamed, err := me.UpdateProfile(ctx, owner, store.ProfilePatch{FullName: &name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renamed.AlertLowBalance {
+		t.Error("editing a name turned the alert back on")
+	}
+}
