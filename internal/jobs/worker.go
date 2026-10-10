@@ -61,6 +61,16 @@ const (
 	// a switched-off router must not stop the rest of the sweep.
 	KindSessionSweep      = "session.sweep"
 	KindSessionDisconnect = "session.disconnect"
+
+	// KindVoucherSend drains the queued supplier distributions.
+	//
+	// The sending has to happen here and not in the request that created the
+	// batch. PRD §4 is explicit that a supplier's own handset must never be
+	// what sends — "the send is unverifiable, uses the supplier's own credit,
+	// cannot be retried, produces no audit trail, and silently fails when they
+	// have no signal" — and a batch of fifty messages through one Android
+	// phone is not something to hold an HTTP request open for either.
+	KindVoucherSend = "voucher.send"
 )
 
 // Config is how the worker behaves. The zero value is not useful; New fills in

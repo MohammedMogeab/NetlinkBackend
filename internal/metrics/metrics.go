@@ -78,6 +78,14 @@ func (r *Registry) declare() {
 		"netlink_sms_failed_total":               "OTP messages the SMS gateway refused or never received. Each one is a customer who cannot register.",
 		"netlink_sms_gateway_check_errors_total": "Failed attempts to ask the gateway whether its phone is alive. While this is climbing, the liveness gauge below is not being updated and cannot be trusted.",
 
+		// Counted apart from the OTP numbers above because they mean different
+		// things. An OTP that fails is somebody who cannot register and will
+		// try again in a minute. A voucher that fails is somebody who has
+		// already PAID a supplier and has nothing, so this climbing is a
+		// queue of people owed internet.
+		"netlink_voucher_sends_total":         "Supplier voucher messages the SMS gateway accepted. Accepted, not delivered.",
+		"netlink_voucher_send_failures_total": "Supplier voucher messages that could not be sent. Each one is a customer who paid a supplier and has no code.",
+
 		"netlink_http_requests_total": "HTTP requests served.",
 		"netlink_http_errors_total":   "HTTP requests answered with 5xx.",
 

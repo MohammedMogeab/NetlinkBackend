@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
 )
 
@@ -479,4 +480,52 @@ func counter(t *testing.T, reg *metrics.Registry, name string) int64 {
 	t.Fatalf("%s is not in the metrics output at all, so it was never declared "+
 		"in metrics.declare() and every Inc on it is silently doing nothing", name)
 	return 0
+}
+
+// The voucher message has to be one SMS at the longest code there is.
+//
+// Same reason as TestOneMessageIsOneSMS, and tighter: a code is "NL" plus up
+// to MaxVanity characters plus RandomLength random ones, so the worst case is
+// sixteen against the OTP's fixed six. Over 70 UCS-2 units the gateway
+// silently sends two messages — the customer sees one, and the supplier pays
+// twice on every sale they make.
+func TestAVoucherIsOneSMSEvenWithTheLongestCode(t *testing.T) {
+	longest := code.Prefix + strings.Repeat("A", code.MaxVanity) +
+		strings.Repeat("7", code.RandomLength)
+
+	if len(longest) != 16 {
+		t.Fatalf("the longest code is %d characters, not 16 — this test's "+
+			"premise has moved", len(longest))
+	}
+
+	text := fmt.Sprintf(voucherTemplate, longest)
+	n := smsLength(text)
+
+	if n > oneMessage {
+		t.Errorf("the voucher message is %d UCS-2 units, over the %d a single "+
+			"Arabic SMS carries.\n%s\n\nEvery sale would cost two messages.",
+			n, oneMessage, text)
+	}
+	t.Logf("voucher message is %d of %d units; %d spare", n, oneMessage, oneMessage-n)
+}
+
+// And SendVoucher refuses rather than sending two messages, if an edit ever
+// does spend the room above.
+func TestSendVoucherRefusesAMessageThatWouldSplit(t *testing.T) {
+	// A code far longer than anything Generate can produce, standing in for a
+	// template that grew.
+	absurd := strings.Repeat("X", 120)
+
+	srv := gateway(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a message over the single-SMS limit was sent anyway")
+	})
+	c := client(t, srv.URL, metrics.NewRegistry())
+
+	err := c.SendVoucher(context.Background(), "+967771234567", absurd, "ref")
+	if err == nil {
+		t.Fatal("SendVoucher accepted a message that does not fit in one SMS")
+	}
+	if !errors.Is(err, ErrRejected) {
+		t.Errorf("err = %v, want ErrRejected", err)
+	}
 }

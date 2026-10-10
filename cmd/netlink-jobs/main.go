@@ -42,6 +42,7 @@ import (
 	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/jobs"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/sms"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
 
@@ -108,6 +109,22 @@ func run() error {
 		Retention:  envDuration("JOBS_RETENTION", 14*24*time.Hour),
 	})
 
+	// ─── Sending the vouchers a supplier sold ────────────────────────────
+	//
+	// Built before Checks because Checks.Register only wires voucher.send when
+	// both halves are present, and the schedule below only adds the kind when
+	// the handler exists. Either missing means no job and a warning, not a kind
+	// that fails every minute for ever.
+	//
+	// This is the half of the supplier feature that makes it real: Distribute
+	// writes rows at 'queued' and nothing else moves them, so without this
+	// every voucher a supplier sells sits in the queue and the customer who
+	// paid for it never gets a code.
+	voucherSender, err := newVoucherSender(log, reg)
+	if err != nil {
+		return err
+	}
+
 	checks := jobs.Checks{
 		Q:          pg.Jobs(),
 		Audit:      pg.Admin(),
@@ -116,6 +133,19 @@ func run() error {
 		Log:        log,
 		M:          reg,
 	}
+
+	if voucherSender != nil {
+		// The same hasher and vault the API uses. A supplier's stock is real
+		// cards, and PendingSends opens the encrypted code to put it in the
+		// message — so the keys have to be the ones the codes were sealed with.
+		hasher, vault, kerr := codeKeys()
+		if kerr != nil {
+			return kerr
+		}
+		checks.Vouchers = store.NewSupplierStore(pg, hasher, vault)
+		checks.Sender = voucherSender
+	}
+
 	checks.Register(w)
 
 	// ─── Cutting off sessions ────────────────────────────────────────────
@@ -124,6 +154,17 @@ func run() error {
 	// shared secret can be opened and every attempt would fail. Off and said out
 	// loud beats on and failing silently every minute.
 	schedule := jobs.DefaultSchedule()
+
+	if voucherSender != nil {
+		schedule = append(schedule, jobs.DistributionSchedule()...)
+	} else {
+		// Said out loud, because the symptom is a supplier insisting they sent
+		// a code and a customer insisting they never got one — and both are
+		// telling the truth.
+		log.Warn("no SMS provider is configured, so supplier vouchers cannot " +
+			"be sent. Every distribution will stay queued and every customer " +
+			"who pays a supplier will get nothing.")
+	}
 
 	disconnects, err := newDisconnects(pg, log, reg)
 	if err != nil {
@@ -242,6 +283,86 @@ func newDisconnects(pg *store.Postgres, log *slog.Logger,
 		// for minutes while every other check waits behind it.
 		Batch: envInt("COA_BATCH", 200),
 	}, nil
+}
+
+// newVoucherSender builds the SMS client for supplier distributions, or nil.
+//
+// nil, not an error, when SMS_PROVIDER is unset: a deployment without an SMS
+// gateway is a legitimate state — development, and any staging box before the
+// gateway phone is set up — and the caller turns nil into a warning and no
+// scheduled job.
+//
+// Deliberately NOT refusing to start in production the way the API's newSender
+// does. There, no provider means no customer can register at all, so refusing
+// is the only honest outcome. Here it means queued vouchers accumulate, which
+// is bad but visible: the rows stay at 'queued', the supplier can see them,
+// and they send as soon as a provider appears. Taking the whole jobs process
+// down would also stop the balance reconciliation and the account purges,
+// which have nothing to do with SMS.
+func newVoucherSender(log *slog.Logger, reg *metrics.Registry) (*sms.HTTPSMS, error) {
+	switch p := os.Getenv("SMS_PROVIDER"); p {
+	case "", "log":
+		return nil, nil
+
+	case "httpsms":
+		c, err := sms.NewHTTPSMS(sms.Config{
+			BaseURL: os.Getenv("SMS_HTTPSMS_BASE_URL"),
+			APIKey:  os.Getenv("SMS_HTTPSMS_API_KEY"),
+			From:    os.Getenv("SMS_HTTPSMS_FROM"),
+			Log:     log,
+			Metrics: reg,
+		})
+		if err != nil {
+			return nil, err
+		}
+		log.Info("supplier vouchers will be sent by SMS",
+			slog.String("provider", "httpsms"),
+			slog.String("from", c.From()))
+		return c, nil
+
+	default:
+		return nil, fmt.Errorf("unknown SMS_PROVIDER %q", p)
+	}
+}
+
+// codeKeys reads the two keys a card's code is derived with.
+//
+// Both, or neither. The lookup and verification HMAC and the encryption key are
+// separate on purpose — internal/code explains why — and a process holding one
+// of them can do half the job, which is the half that fails at the worst
+// moment. So this refuses unless both are present and valid.
+func codeKeys() (*code.Hasher, *code.Vault, error) {
+	hmacKey, err := hexKey("CODE_KEY")
+	if err != nil {
+		return nil, nil, err
+	}
+	encKey, err := hexKey("CODE_VAULT_KEY")
+	if err != nil {
+		return nil, nil, err
+	}
+
+	hasher, err := code.NewHasher(hmacKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("CODE_KEY: %w", err)
+	}
+	vault, err := code.NewVault(encKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("CODE_VAULT_KEY: %w", err)
+	}
+	return hasher, vault, nil
+}
+
+func hexKey(name string) ([]byte, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return nil, fmt.Errorf("%s is not set, and sending a voucher means "+
+			"opening the code on the card it was sold from", name)
+	}
+	key, err := hex.DecodeString(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not hex: %w", name, err)
+	}
+	return key, nil
 }
 
 // checkHealth asks the running process, not the database.
