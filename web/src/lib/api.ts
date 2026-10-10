@@ -482,7 +482,114 @@ export type OperatorContact = {
   role: string;
 };
 
+// ─── Support ───────────────────────────────────────────────────────────────
+
+/**
+ * One complaint, as the queue shows it.
+ *
+ * The customer's phone number is on the LIST and not one click away, because
+ * support's first action is almost always to call them back. That is personal
+ * data in front of every staff member, and the justification is narrow: the
+ * person whose number it is sent us a message asking to be contacted.
+ */
+export interface Ticket {
+  id: string;
+  /** NL-1000. What the customer reads down a crackly phone line. */
+  reference: string;
+  subject: string;
+  category: 'account' | 'buying' | 'connecting' | 'payment' | 'supplier';
+  status: 'open' | 'pending' | 'resolved';
+
+  userId: string;
+  fullName: string;
+  phone: string;
+  userRole: string;
+
+  hasOrder: boolean;
+  hasCard: boolean;
+
+  /**
+   * Computed by the server, not from createdAt here. A browser with a wrong
+   * clock would otherwise get this wrong, and it is the number deciding which
+   * customer has been ignored longest.
+   */
+  waitingHours: number;
+
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TicketDetail extends Ticket {
+  body: string;
+
+  orderId?: string;
+  orderStatus?: string;
+  cardId?: string;
+  cardStatus?: string;
+
+  /** For the next agent. The phone app has no field that can carry it. */
+  internalNote?: string;
+}
+
+/**
+ * The badge.
+ *
+ * oldestOpenHours matters more than the count: a queue of five can sit at
+ * five for a month with the same five tickets in it and look healthy.
+ */
+export interface TicketQueue {
+  open: number;
+  pending: number;
+  resolved: number;
+  oldestOpenAt?: string;
+  oldestOpenHours?: number;
+}
+
 export const api = {
+
+  /**
+   * The other side of the help button.
+   *
+   * Customers have been able to file tickets since migration 0023 and nobody
+   * could read them — the only way to find one was a database shell. A help
+   * button whose complaints go nowhere is worse than no help button, because
+   * the customer believes somebody is reading.
+   *
+   * Staff, not admin. Answering support is the most ordinary work there is.
+   */
+  support: {
+    queue: () => request<TicketQueue>('/v1/admin/support/queue'),
+
+    list: (filter: {
+      status?: Ticket['status'];
+      category?: Ticket['category'];
+      search?: string;
+      cursor?: string;
+    } = {}) =>
+      request<{ items: Ticket[]; nextCursor?: string }>(
+        `/v1/admin/support/tickets${query(filter)}`,
+      ),
+
+    get: (id: string) => request<TicketDetail>(`/v1/admin/support/tickets/${id}`),
+
+    /**
+     * `note` is required to resolve and ignored when empty otherwise.
+     *
+     * Resolving is the transition that makes a ticket vanish from the queue,
+     * and "resolved" with no words is indistinguishable from "closed because
+     * the list was long".
+     */
+    setStatus: (
+      id: string,
+      input: { status: Ticket['status']; note?: string },
+      reason?: string,
+    ) =>
+      request<TicketDetail>(`/v1/admin/support/tickets/${id}`, {
+        method: 'PATCH',
+        body: { status: input.status, note: input.note ?? '' },
+        reason,
+      }),
+  },
   /**
    * Requests to join.
    *
