@@ -215,6 +215,24 @@ func run() error {
 		env("ENV", "production") == "production", log).
 		Register(srv.Mux(), issuer)
 
+	// ─── The reseller's routes ───────────────────────────────────────────
+	//
+	// /v1/supplier/*: the wallet, the stock, the sending and the books. The app
+	// has had ten screens calling these for a long time and the server has
+	// never answered any of them — and because every one of those screens reads
+	// `query.data ?? []`, the whole feature rendered as an empty shop instead
+	// of as an error, which is why nobody reported it.
+	//
+	// The same hasher and vault as ordersStore, deliberately. A supplier buying
+	// stock issues real cards, and a code has to be derived exactly the way the
+	// login path expects to find it; two key sources would mean stock that
+	// cannot authenticate.
+	//
+	// This is also the revenue path. PRD §5: NetLink is paid when a reseller
+	// tops up their wallet, not once per walk-in customer.
+	api.NewSupplierHandler(store.NewSupplierStore(pg, hasher, vault), log).
+		Register(srv.Mux(), issuer)
+
 	// ─── The team's routes ───────────────────────────────────────────────
 	//
 	// So that adding an operator or enrolling a router no longer needs an SSH
