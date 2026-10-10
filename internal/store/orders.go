@@ -308,6 +308,33 @@ func (s *OrdersStore) IssueCard(ctx context.Context, in orders.Issue) (uuid.UUID
 		after["replacesCardId"] = in.Replaces.String()
 	}
 
+	// ─── Telling the customer ────────────────────────────────────────────
+	//
+	// In the same transaction, which is the whole reason Notify takes an
+	// Execer. A purchase notification written after the commit is one that can
+	// exist for a card that does not — and written before it, one that survives
+	// a rollback and tells the customer they bought something they did not.
+	//
+	// Only this path. A supplier buying twenty cards of stock goes through
+	// buyInto and writeCardRows instead, deliberately: they did not "get a new
+	// code", they bought twenty, and twenty notifications for one action is how
+	// a bell stops being read.
+	if err := s.Postgres.Me().Notify(ctx, tx, NewNotification{
+		UserID:  in.UserID,
+		Type:    "purchase",
+		TitleAr: "تم تجهيز رمزك",
+		TitleEn: "Your code is ready",
+		BodyAr:  "رمز نت لينك الجديد جاهز للاستخدام في أي شبكة نت لينك.",
+		BodyEn:  "Your new NetLink code is ready to use on any NetLink network.",
+
+		// Deliberately no CardID, so this is NOT deduplicated. A purchase is
+		// an event and every one deserves its own line; the dedupe index
+		// exists for conditions, which this is not.
+		DeepLink: "netlink://cards/" + cardID.String(),
+	}); err != nil {
+		return uuid.Nil, fmt.Errorf("notify the customer: %w", err)
+	}
+
 	e := in.Actor.Entry(audit.OrderSettled)
 	e.TargetType = "order"
 	e.TargetID = &in.OrderID

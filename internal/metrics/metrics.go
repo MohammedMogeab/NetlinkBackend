@@ -86,6 +86,12 @@ func (r *Registry) declare() {
 		"netlink_voucher_sends_total":         "Supplier voucher messages the SMS gateway accepted. Accepted, not delivered.",
 		"netlink_voucher_send_failures_total": "Supplier voucher messages that could not be sent. Each one is a customer who paid a supplier and has no code.",
 
+		// Notifications the sweep actually wrote, which is not how many cards
+		// qualified: the unique index discards anything already said. So this
+		// being flat is the healthy state and a spike means a batch of cards
+		// crossed a threshold together.
+		"netlink_notices_written_total": "Low-balance and expiry notifications written.",
+
 		"netlink_http_requests_total": "HTTP requests served.",
 		"netlink_http_errors_total":   "HTTP requests answered with 5xx.",
 

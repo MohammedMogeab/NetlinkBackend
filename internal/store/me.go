@@ -455,12 +455,22 @@ type Notification struct {
 // only Arabic renders as an empty line for a customer reading in English, and
 // nothing in the type system would have caught it.
 type NewNotification struct {
-	UserID   uuid.UUID
-	Type     string
-	TitleAr  string
-	TitleEn  string
-	BodyAr   string
-	BodyEn   string
+	UserID  uuid.UUID
+	Type    string
+	TitleAr string
+	TitleEn string
+	BodyAr  string
+	BodyEn  string
+
+	// CardID makes this notification deduplicated: one of each type per card,
+	// ever. Set it for anything that is a condition rather than an event —
+	// lowBalance and expiry — or a nightly check will say the same thing every
+	// night.
+	//
+	// Leave it as the zero uuid for promo and system, which are about the
+	// account or about nothing and may repeat freely.
+	CardID uuid.UUID
+
 	DeepLink string
 }
 
@@ -478,6 +488,21 @@ type Execer interface {
 // Takes an Execer so it can join the transaction that caused it. A purchase
 // notification written outside the transaction that issued the card is a
 // notification that can exist for a card that does not.
+//
+// ─── Why the duplicate is not an error ───────────────────────────────────
+//
+// ON CONFLICT DO NOTHING against notifications_one_per_card_idx, which allows
+// one notification of each type per card. That matters for the two types that
+// are a CONDITION rather than an event: a job looking for cards running low
+// finds the same card every time it runs, and without this the customer gets
+// told every fifteen minutes until they top up.
+//
+// Swallowed rather than returned, because the caller's correct response to it
+// is always "fine, carry on" — and a job that had to distinguish "already
+// said" from "could not say" would end up ignoring both.
+//
+// A notification with no card_id is never deduplicated. promo and system are
+// about the account or about nothing, and there can be any number of them.
 func (m *Me) Notify(ctx context.Context, q Execer, n NewNotification) error {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -486,11 +511,18 @@ func (m *Me) Notify(ctx context.Context, q Execer, n NewNotification) error {
 
 	const ins = `
 		INSERT INTO notifications
-			(id, user_id, type, title_ar, title_en, body_ar, body_en, deep_link)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))`
+			(id, user_id, type, title_ar, title_en, body_ar, body_en,
+			 deep_link, card_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9)
+		ON CONFLICT DO NOTHING`
+
+	var cardID *uuid.UUID
+	if n.CardID != uuid.Nil {
+		cardID = &n.CardID
+	}
 
 	_, err = q.Exec(ctx, ins, id, n.UserID, n.Type,
-		n.TitleAr, n.TitleEn, n.BodyAr, n.BodyEn, n.DeepLink)
+		n.TitleAr, n.TitleEn, n.BodyAr, n.BodyEn, n.DeepLink, cardID)
 	return err
 }
 
