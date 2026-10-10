@@ -31,6 +31,16 @@ func Operator(id uuid.UUID) Actor {
 	return Actor{ID: &id, Type: ActorOperator}
 }
 
+// Supplier is a signed-in reseller, acting on their own wallet and stock.
+func Supplier(id uuid.UUID) Actor {
+	return Actor{ID: &id, Type: ActorSupplier}
+}
+
+// Customer is a signed-in customer acting on their own account.
+func Customer(id uuid.UUID) Actor {
+	return Actor{ID: &id, Type: ActorCustomer}
+}
+
 // System is a job, a timer, or a command-line tool on the server.
 //
 // why should say which, because "system" on its own tells a reader nothing when

@@ -32,11 +32,16 @@ func seedOrder(t *testing.T, db store.Execer, userID uuid.UUID, status string) u
 		t.Fatal(err)
 	}
 
+	// kind has to agree with which source column is populated. Migration 0024
+	// replaced the two-way orders_one_source with a three-way one tied to kind,
+	// so a quote-sourced order left at the default kind of 'package' is now
+	// refused — which is the constraint doing its job, and is how this fixture
+	// was found to be only half-describing the row it writes.
 	const q = `
-		INSERT INTO orders (id, user_id, status, quote_id, quantity,
+		INSERT INTO orders (id, user_id, status, kind, quote_id, quantity,
 		                    unit_price_minor, total_minor, currency,
 		                    payment_method, is_top_up)
-		VALUES ($1, $2, $3, gen_random_uuid(), 1, 150000, 150000, 'YER',
+		VALUES ($1, $2, $3, 'quote', gen_random_uuid(), 1, 150000, 150000, 'YER',
 		        'manual', false)`
 
 	if _, err := db.Exec(context.Background(), q, id, userID, status); err != nil {

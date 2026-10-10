@@ -51,6 +51,14 @@ const (
 	ActorOperator = "operator"
 	ActorCustomer = "customer"
 	ActorSystem   = "system"
+
+	// ActorSupplier is a reseller acting on their own wallet and stock.
+	//
+	// Its own type rather than reusing customer, even though a supplier signs
+	// in through the same app door. The question these rows get read to answer
+	// is "who moved this money", and a wallet debit attributed to "customer"
+	// sends the reader looking for a purchase that does not exist.
+	ActorSupplier = "supplier"
 )
 
 // Actions, named subject-first so they group when read.
@@ -110,6 +118,16 @@ const (
 	StaffCreated    = "staff.created"
 	UserRoleChanged = "user.role_changed"
 	ConfigSynced    = "config.synced"
+
+	// The supplier's money. Every one of these moves a wallet, which is why
+	// they are audited at all: a balance is a number, and a number nobody can
+	// explain the history of is a number a supplier will eventually dispute.
+	//
+	// The actor on a wallet credit is usually audit.System with the payment
+	// provider's name, because nobody on the team approved it — a webhook did.
+	WalletCredited      = "wallet.credited"
+	StockPurchased      = "supplier.stock_purchased"
+	VouchersDistributed = "supplier.vouchers_distributed"
 )
 
 var ErrNoAction = errors.New("an audit entry needs an action")
