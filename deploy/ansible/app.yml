@@ -134,7 +134,11 @@
       form-action 'self'
 
   tasks:
+    # Tagged `config` along with the env file itself. A --tags config run that
+    # skipped these would happily write an env file with an empty key in it,
+    # which is the failure this task exists to catch.
     - name: Refuse to run without keys
+      tags: config
       ansible.builtin.fail:
         msg: >-
           {{ item }} is not set. The services refuse to start without their
@@ -165,6 +169,7 @@
     # one. This exists so the failure happens here, where the message can name
     # the inventory key, instead of as a container that will not come up.
     - name: Refuse a half-configured SMS gateway
+      tags: config
       ansible.builtin.fail:
         msg: >-
           sms_provider is "httpsms" but {{ item }} is not set. All three of
@@ -273,7 +278,13 @@
     # mean two values that must agree, and nothing to notice when they stop:
     # every newly enrolled router would simply fail to connect, while the ones
     # already in the field kept working.
+    #
+    # Tagged `config`, because the env file below reads wg_pub.stdout. Without
+    # the tag here a --tags config run dies on an undefined variable — after
+    # the fail tasks have already passed, which makes it look like a bug in
+    # the template rather than a missing step.
     - name: The server's WireGuard public key, from its private key
+      tags: config
       ansible.builtin.shell:
         cmd: wg pubkey
         stdin: "{{ wg_private_key }}"
@@ -283,7 +294,31 @@
 
     # 0600 and owned by root. Every key in the system is in this file, and
     # it is the reason the services can be trusted at all.
+    #
+    # ─── Tagged `config`, and it notifies ────────────────────────────────
+    #
+    # Two things were wrong here, and they compounded.
+    #
+    # It notified nothing. `Up` further down runs `docker compose up -d`
+    # unconditionally, and whether that notices a changed env_file depends on
+    # the Compose version's config hash — so switching on an SMS gateway could
+    # rewrite this file, report changed, and leave three containers running
+    # with the old environment. The playbook says success and not one OTP is
+    # sent.
+    #
+    # And changing one key meant a full run, which restarts FreeRADIUS and
+    # drops every live session in the country. That is the same trade the
+    # `dashboard` and `site` tags exist to avoid:
+    #
+    #   ansible-playbook -i inventory.ini app.yml --tags config \
+    #       -e @../secrets/production.yaml
+    #
+    # freeradius has no env_file, so it is deliberately not recreated — the
+    # one service whose restart a customer feels is the one that does not need
+    # restarting for a key change.
     - name: The environment file
+      tags: config
+      notify: recreate the services that read the environment
       ansible.builtin.copy:
         dest: "{{ app_dir }}/config/netlink.env"
         owner: root
@@ -1479,6 +1514,20 @@
     - name: restart services
       ansible.builtin.command:
         cmd: docker compose up -d
+        chdir: "{{ app_dir }}"
+
+    # --force-recreate, and only these three.
+    #
+    # `up -d` on its own may leave a container running with the environment it
+    # started with; a container's environment is fixed at creation, so the only
+    # way a changed key reaches the process is a new container.
+    #
+    # Named explicitly rather than recreating everything, because freeradius
+    # has no env_file and nothing to pick up — and its restart is the one a
+    # customer standing in a shop actually feels.
+    - name: recreate the services that read the environment
+      ansible.builtin.command:
+        cmd: docker compose up -d --force-recreate api aaa jobs
         chdir: "{{ app_dir }}"
 
     - name: reload nginx
