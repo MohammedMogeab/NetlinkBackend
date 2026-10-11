@@ -13,6 +13,7 @@ import (
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/push"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/sms"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
@@ -61,6 +62,21 @@ type Purger interface {
 	PurgeDue(ctx context.Context, now time.Time) (int64, error)
 }
 
+// PushQueue is the notification side of the account store.
+type PushQueue interface {
+	PendingPushes(ctx context.Context, locale string, limit int) ([]store.Pushable, error)
+	MarkPushed(ctx context.Context, id uuid.UUID, at time.Time, reason string) error
+	RetirePushToken(ctx context.Context, token string, at time.Time) error
+}
+
+// Pusher hands a batch to the push service.
+//
+// Satisfied by *push.Client. Narrow on purpose, like VoucherSender: this
+// package has no business knowing about Expo, access tokens or HTTP.
+type Pusher interface {
+	Send(ctx context.Context, msgs []push.Message) ([]push.Receipt, error)
+}
+
 // VoucherQueue is the distribution side of the supplier store.
 //
 // An interface for the reason the three above are: three methods, and
@@ -96,6 +112,12 @@ type Checks struct {
 	// from becoming a job kind with no handler failing every minute for ever.
 	Vouchers VoucherQueue
 	Sender   VoucherSender
+
+	// Both needed for notification.push, and both nil when no push service is
+	// configured. DistributionSchedule's reasoning applies here too: a kind
+	// with no handler fails every minute for ever.
+	Pushes PushQueue
+	Push   Pusher
 }
 
 // Register wires every check into a worker.
@@ -116,6 +138,173 @@ func (c Checks) Register(w *Worker) {
 	if c.Vouchers != nil && c.Sender != nil {
 		w.Handle(KindVoucherSend, c.SendVouchers)
 	}
+	if c.Pushes != nil && c.Push != nil {
+		w.Handle(KindNotificationPush, c.PushNotifications)
+	}
+}
+
+// --- notification.push ---------------------------------------------------
+
+// pushBatch is how many notifications one run will attempt.
+//
+// Expo accepts 100 MESSAGES per request and a notification can go to more
+// than one device, so this is deliberately well under that: fifty
+// notifications across a customer base averaging one device each leaves room
+// before the batch has to be trimmed.
+const pushBatch = 50
+
+// PushNotifications taps customers on the shoulder about what is already in
+// their bell.
+//
+// --- Why it never fails the job for one bad token ---
+//
+// Same reasoning as SendVouchers. A dead token on one phone must not stop the
+// other forty-nine notifications; the job returns an error only for something
+// that makes the whole run pointless, like being unable to read the queue.
+//
+// --- Why a notification with nowhere to go is still marked pushed ---
+//
+// A customer who has never installed the app still gets notification ROWS --
+// the bell is correct for them the day they do install it. If those stayed
+// unpushed they would be re-read on every run for ever, and the queue would
+// grow by every notification for every customer without a phone attached.
+//
+// So they are marked with a reason, which also means "they say they never got
+// it" has an answer.
+func (c Checks) PushNotifications(ctx context.Context, _ json.RawMessage) error {
+	// Arabic, because it is the default and the overwhelming majority. The
+	// locale is the ONE guess in here: notification rows carry both languages
+	// and nothing on the server knows which one this phone is set to.
+	//
+	// Fixing it properly means storing the device's language when it
+	// registers. Worth doing; not worth blocking push on, because the bell
+	// shows the right language the moment they open the app.
+	pending, err := c.Pushes.PendingPushes(ctx, "ar", pushBatch)
+	if err != nil {
+		return fmt.Errorf("read the push queue: %w", err)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	// Flattened to one message per device, keeping which notification each
+	// came from so a receipt can be attributed back to it.
+	type addressed struct {
+		notification uuid.UUID
+		token        string
+	}
+
+	var (
+		msgs     []push.Message
+		where    []addressed
+		noDevice int
+	)
+
+	for _, p := range pending {
+		if len(p.Tokens) == 0 {
+			if err := c.Pushes.MarkPushed(ctx, p.ID, time.Now(),
+				"no_registered_device"); err != nil {
+				c.Log.Error("could not close a notification with no device",
+					slog.String("notification", p.ID.String()),
+					slog.Any("err", err))
+			}
+			noDevice++
+			continue
+		}
+
+		for _, token := range p.Tokens {
+			msgs = append(msgs, push.Message{
+				To:    token,
+				Title: p.Title,
+				Body:  p.Body,
+				Data:  map[string]string{"deepLink": p.DeepLink, "id": p.ID.String()},
+			})
+			where = append(where, addressed{notification: p.ID, token: token})
+		}
+	}
+
+	if len(msgs) == 0 {
+		if noDevice > 0 {
+			c.Log.Info("push queue drained", slog.Int("no_device", noDevice))
+		}
+		return nil
+	}
+
+	// Checked rather than assumed. Over the limit is a 400 for the WHOLE
+	// batch, so one customer with many devices would mean nobody is pushed.
+	if len(msgs) > push.MaxBatch {
+		msgs = msgs[:push.MaxBatch]
+		where = where[:push.MaxBatch]
+	}
+
+	receipts, err := c.Push.Send(ctx, msgs)
+	if err != nil {
+		// Nothing was sent, and nothing was marked. Returned so the worker
+		// retries the whole batch, which is safe for exactly that reason.
+		return fmt.Errorf("push: %w", err)
+	}
+
+	// A notification counts as pushed if ANY of its devices accepted it. A
+	// customer with a working phone and a dead tablet has been reached.
+	accepted := map[uuid.UUID]bool{}
+	failure := map[uuid.UUID]string{}
+
+	for i, r := range receipts {
+		at := where[i]
+		if r.OK {
+			accepted[at.notification] = true
+			continue
+		}
+		if _, seen := failure[at.notification]; !seen {
+			failure[at.notification] = r.Error
+		}
+
+		// The one error worth acting on automatically. The app was uninstalled
+		// or its data cleared; the token will never work again, and leaving it
+		// means a failure on every notification for this customer for ever.
+		if r.Error == push.DeviceNotRegistered {
+			if err := c.Pushes.RetirePushToken(ctx, at.token, time.Now()); err != nil {
+				c.Log.Error("could not retire a dead push token", slog.Any("err", err))
+			}
+		}
+	}
+
+	var sent, failed int
+	for _, p := range pending {
+		if len(p.Tokens) == 0 {
+			continue
+		}
+
+		reason := ""
+		if accepted[p.ID] {
+			sent++
+		} else {
+			reason = failure[p.ID]
+			if reason == "" {
+				reason = "no_device_accepted"
+			}
+			failed++
+		}
+
+		if err := c.Pushes.MarkPushed(ctx, p.ID, time.Now(), reason); err != nil {
+			// Already handed to the service. Logged loudly because it will go
+			// again -- a customer seeing it twice is the right way round for
+			// this to be wrong.
+			c.Log.Error("a notification was pushed and could not be marked; "+
+				"it will be pushed again",
+				slog.String("notification", p.ID.String()),
+				slog.Any("err", err))
+		}
+	}
+
+	c.M.Add("netlink_push_notifications_total", int64(sent))
+
+	c.Log.Info("push queue drained",
+		slog.Int("sent", sent),
+		slog.Int("failed", failed),
+		slog.Int("no_device", noDevice))
+
+	return nil
 }
 
 // ─── notice.sweep ────────────────────────────────────────────────────────
@@ -528,6 +717,25 @@ func DefaultSchedule() []Schedule {
 		// off. It is cheap to repeat because the unique index discards
 		// anything already said.
 		{Kind: KindNoticeSweep, Every: 15 * time.Minute},
+	}
+}
+
+// PushSchedule is the shoulder tap.
+//
+// NOT part of DefaultSchedule, for the reason SessionSchedule and
+// DistributionSchedule are not: it needs a push service, and a deployment
+// without one must not schedule a kind with no handler.
+//
+// --- Why every minute ---
+//
+// The two notifications worth pushing are "your data is nearly finished" and
+// "your plan ends soon", and both are only useful BEFORE the customer is cut
+// off. notice.sweep already runs every fifteen minutes, so a slower cadence
+// here would stack its own delay on top of that one -- and the work is a
+// single read of a partial index that is usually empty.
+func PushSchedule() []Schedule {
+	return []Schedule{
+		{Kind: KindNotificationPush, Every: time.Minute},
 	}
 }
 

@@ -42,6 +42,7 @@ import (
 	"github.com/MohammedMogeab/NetlinkBackend/internal/code"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/jobs"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/metrics"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/push"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/sms"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
@@ -125,12 +126,31 @@ func run() error {
 		return err
 	}
 
+	// ─── Tapping a closed phone on the shoulder ──────────────────────────
+	//
+	// The bell already works and is the record. This is the part that reaches
+	// somebody who is not looking at the app — which is most of the value of
+	// "your data is nearly finished", because that warning is only useful
+	// BEFORE they are cut off.
+	//
+	// Always built: unlike SMS there is no account to configure. An Expo push
+	// token is the address and holding one is what proves the right to send
+	// to that device, so EXPO_ACCESS_TOKEN is optional and turns on Expo's
+	// stricter mode when set.
+	pusher := push.New(push.Config{
+		AccessToken: os.Getenv("EXPO_ACCESS_TOKEN"),
+		Log:         log,
+		Metrics:     reg,
+	})
+
 	checks := jobs.Checks{
 		Q:          pg.Jobs(),
 		Audit:      pg.Admin(),
 		Statements: pg.Admin(),
 		Accounts:   pg.Me(),
 		Notices:    pg.Me(),
+		Pushes:     pg.Me(),
+		Push:       pusher,
 		Log:        log,
 		M:          reg,
 	}
@@ -155,6 +175,7 @@ func run() error {
 	// shared secret can be opened and every attempt would fail. Off and said out
 	// loud beats on and failing silently every minute.
 	schedule := jobs.DefaultSchedule()
+	schedule = append(schedule, jobs.PushSchedule()...)
 
 	if voucherSender != nil {
 		schedule = append(schedule, jobs.DistributionSchedule()...)
