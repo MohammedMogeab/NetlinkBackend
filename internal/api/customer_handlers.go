@@ -113,19 +113,19 @@ func (h *CustomerHandler) probe(w http.ResponseWriter, r *http.Request) {
 // ─── Orders ──────────────────────────────────────────────────────────────
 
 type orderSummaryResponse struct {
-	ID            string        `json:"id"`
-	Status        string        `json:"status"`
-	PackageID     string        `json:"packageId,omitempty"`
-	PackageName   string        `json:"packageName"`
-	Quantity      int           `json:"quantity"`
-	UnitPrice     moneyResponse `json:"unitPrice"`
-	Total         moneyResponse `json:"total"`
-	PaymentMethod string        `json:"paymentMethodId"`
-	IsTopUp       bool          `json:"isTopUp"`
-	CardID        string        `json:"cardId,omitempty"`
-	FailureCode   string        `json:"failureCode,omitempty"`
-	CreatedAt     string        `json:"createdAt"`
-	UpdatedAt     string        `json:"updatedAt"`
+	ID            string `json:"id"`
+	Status        string `json:"status"`
+	PackageID     string `json:"packageId,omitempty"`
+	PackageName   string `json:"packageName"`
+	Quantity      int    `json:"quantity"`
+	UnitPrice     money  `json:"unitPrice"`
+	Total         money  `json:"total"`
+	PaymentMethod string `json:"paymentMethodId"`
+	IsTopUp       bool   `json:"isTopUp"`
+	CardID        string `json:"cardId,omitempty"`
+	FailureCode   string `json:"failureCode,omitempty"`
+	CreatedAt     string `json:"createdAt"`
+	UpdatedAt     string `json:"updatedAt"`
 }
 
 func toOrderSummary(s store.OrderSummary) orderSummaryResponse {
@@ -134,8 +134,8 @@ func toOrderSummary(s store.OrderSummary) orderSummaryResponse {
 		Status:        s.Status,
 		PackageName:   s.PackageName,
 		Quantity:      s.Quantity,
-		UnitPrice:     moneyResponse{Minor: s.UnitMinor, Currency: s.Currency},
-		Total:         moneyResponse{Minor: s.TotalMinor, Currency: s.Currency},
+		UnitPrice:     money{Amount: s.UnitMinor, Currency: s.Currency},
+		Total:         money{Amount: s.TotalMinor, Currency: s.Currency},
 		PaymentMethod: s.Method,
 		IsTopUp:       s.IsTopUp,
 		FailureCode:   s.FailureCode,
