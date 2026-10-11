@@ -743,14 +743,24 @@
           "import sys,json;print(json.load(sys.stdin)[0]['Config']['Labels']['org.opencontainers.image.revision'])"
       register: image_revs
       changed_when: false
-      loop: [netlink-api, netlink-aaa, netlink-provision, netlink-admin]
+      # netlink-jobs is in this list, and was not.
+      #
+      # It is the one image where a stale pull is hardest to notice. The API
+      # answers a request and a wrong version shows up as a 404 or a bad field.
+      # The jobs container answers nobody: it sends the low-balance warnings,
+      # the expiry warnings, the supplier vouchers and the pushes. An old build
+      # there means the bell never rings and the queue fills up, with every
+      # other check on this page green — including the health check, which an
+      # old jobs binary passes perfectly well.
+      loop: [netlink-api, netlink-aaa, netlink-jobs, netlink-provision,
+             netlink-admin]
 
     - name: They must all be the same build
       ansible.builtin.assert:
         that:
           - image_revs.results | map(attribute='stdout') | map('trim') | unique | length == 1
         success_msg: >-
-          All three images are from
+          All {{ image_revs.results | length }} images are from
           {{ (image_revs.results[0].stdout | trim)[:12] }}.
         fail_msg: >-
           The images are from different commits, so something was not pulled:
