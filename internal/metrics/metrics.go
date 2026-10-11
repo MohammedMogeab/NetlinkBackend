@@ -92,6 +92,14 @@ func (r *Registry) declare() {
 		// crossed a threshold together.
 		"netlink_notices_written_total": "Low-balance and expiry notifications written.",
 
+		// Push. "Accepted by the service", not delivered — Expo queues it,
+		// Firebase queues it, and the handset gets it when it next has a
+		// network. Nothing here ever learns it arrived, which is the same
+		// caveat the SMS counters carry and for the same reason.
+		"netlink_push_notifications_total": "Notifications at least one device accepted a push for.",
+		"netlink_push_sent_total":          "Individual push messages the service accepted.",
+		"netlink_push_failures_total":      "Push messages the service rejected or never received.",
+
 		"netlink_http_requests_total": "HTTP requests served.",
 		"netlink_http_errors_total":   "HTTP requests answered with 5xx.",
 

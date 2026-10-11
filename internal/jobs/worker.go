@@ -70,6 +70,15 @@ const (
 	// card from some point onwards, so something has to go looking.
 	KindNoticeSweep = "notice.sweep"
 
+	// KindNotificationPush taps the customer on the shoulder about a
+	// notification already written to the bell.
+	//
+	// Separate from notice.sweep, which decides WHAT to say. This decides
+	// whether a phone that is closed hears about it, and the two fail
+	// differently: the sweep failing is a customer not being told at all, and
+	// this failing is a customer being told late, when they next open the app.
+	KindNotificationPush = "notification.push"
+
 	// KindVoucherSend drains the queued supplier distributions.
 	//
 	// The sending has to happen here and not in the request that created the

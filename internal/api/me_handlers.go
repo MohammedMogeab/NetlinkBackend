@@ -57,6 +57,12 @@ func (h *MeHandler) Register(mux *http.ServeMux, verifier Verifier) {
 	mux.Handle("POST /v1/me/deletion-request", app(http.HandlerFunc(h.requestDeletion)))
 
 	mux.Handle("GET /v1/me/devices", app(http.HandlerFunc(h.devices)))
+
+	// Registered after sign-in rather than during it. Getting a push token
+	// means asking for notification permission, and a system prompt before
+	// the customer knows what the app is, is the prompt people refuse — on
+	// Android 13 and later, close to permanently.
+	mux.Handle("PUT /v1/me/push-token", app(http.HandlerFunc(h.setPushToken)))
 	mux.Handle("DELETE /v1/me/devices/{id}", app(http.HandlerFunc(h.signOutDevice)))
 
 	// read-all before {id}/read is not required — Go's ServeMux prefers the
@@ -160,6 +166,48 @@ func (h *MeHandler) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	OK(w, toProfile(p))
+}
+
+type pushTokenRequest struct {
+	// Which phone. The app's own installation id, the same one it sends at
+	// sign-in — a token belongs to one handset, and writing it against the
+	// wrong row would send this customer's warnings to somebody else's phone.
+	InstallationID string `json:"installationId"`
+
+	// Empty turns push off for this device, which is how the app reports a
+	// customer revoking notification permission in their phone settings.
+	Token string `json:"token"`
+}
+
+func (h *MeHandler) setPushToken(w http.ResponseWriter, r *http.Request) {
+	var body pushTokenRequest
+	if !decode(w, r, &body) {
+		return
+	}
+
+	if strings.TrimSpace(body.InstallationID) == "" {
+		FailWith(w, r, ValidationFailed, "Which device is this?",
+			map[string]string{"installationId": "is required"})
+		return
+	}
+
+	// Shape-checked, not validated against the service. An Expo token looks
+	// like ExponentPushToken[...]; anything else is either a mistake or an
+	// attempt to have us send somewhere else, and both are worth refusing
+	// before the value reaches the queue.
+	token := strings.TrimSpace(body.Token)
+	if token != "" && !strings.HasPrefix(token, "ExponentPushToken[") {
+		FailWith(w, r, ValidationFailed, "That is not a push token.",
+			map[string]string{"token": "is not valid"})
+		return
+	}
+
+	if err := h.me.SetPushToken(r.Context(), UserIDOf(r.Context()),
+		strings.TrimSpace(body.InstallationID), token); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	OK(w, map[string]any{"ok": true})
 }
 
 // ─── Deleting the account ────────────────────────────────────────────────
