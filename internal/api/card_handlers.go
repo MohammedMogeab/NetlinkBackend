@@ -55,15 +55,38 @@ type packageResponse struct {
 	UploadBps   int64 `json:"uploadBps"`
 	DownloadBps int64 `json:"downloadBps"`
 
-	IsActive  bool   `json:"isActive"`
-	Badge     string `json:"badge,omitempty"`
-	IconType  string `json:"iconType,omitempty"`
+	IsActive bool   `json:"isActive"`
+	Badge    string `json:"badge,omitempty"`
+	// No omitempty. Every package has an icon, even one nobody chose for it.
+	//
+	// With omitempty an empty icon_type column — which is every package on
+	// staging — dropped the key from the JSON entirely. The app indexed its
+	// icon table with undefined, got undefined back, and drew an icon chip
+	// with no glyph in it: a plain orange circle on every row of the packages
+	// list, with nothing logged anywhere.
+	//
+	// The app now defaults too, in toPackage(). Both ends, because either one
+	// alone leaves the other free to reintroduce the hole.
+	IconType  string `json:"iconType"`
 	SortOrder int    `json:"sortOrder"`
 }
 
 type money struct {
 	Amount   int64  `json:"amount"`
 	Currency string `json:"currency"`
+}
+
+// iconTypeOr fills in an icon for a package created without one.
+//
+// Done here rather than with a column default, because the column default
+// would only help rows inserted after a migration — and the packages that
+// are already live, with no icon, are exactly the ones showing a blank
+// circle today. A read-time default fixes the rows that exist.
+func iconTypeOr(got, fallback string) string {
+	if strings.TrimSpace(got) == "" {
+		return fallback
+	}
+	return got
 }
 
 func toPackage(p catalog.Package, locale string) packageResponse {
@@ -78,7 +101,7 @@ func toPackage(p catalog.Package, locale string) packageResponse {
 		DownloadBps:      p.DownloadBps,
 		IsActive:         p.IsActive,
 		Badge:            p.Badge,
-		IconType:         p.IconType,
+		IconType:         iconTypeOr(p.IconType, "basic"),
 		SortOrder:        p.SortOrder,
 	}
 	if p.WholesalePrice != nil {

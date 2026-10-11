@@ -405,21 +405,38 @@ func (h *MeHandler) markAllRead(w http.ResponseWriter, r *http.Request) {
 
 // ─── Transactions ────────────────────────────────────────────────────────
 
-type moneyResponse struct {
-	Minor    int64  `json:"minor"`
-	Currency string `json:"currency"`
-}
+// moneyResponse is gone. It used to be:
+//
+//	type moneyResponse struct {
+//	    Minor    int64  `json:"minor"`
+//	    Currency string `json:"currency"`
+//	}
+//
+// Two structs described one idea. `money` in card_handlers.go sends
+// {"amount": 150000}, this one sent {"minor": 150000}, and both were
+// labelled "amount" by the field that held them. The app reads
+// money.amount, so package prices rendered and transaction amounts came
+// out as
+//
+//	NaN YER
+//
+// on every row — because Math.round(undefined / 100) is NaN and nothing in
+// TypeScript objects to reading a field the type promised was there.
+//
+// One shape now, everywhere the app reads. The operator portal has its own
+// moneyJSON with `minor`: a different consumer that is self-consistent, and
+// changing it buys nothing today.
 
 type transactionResponse struct {
-	ID        string        `json:"id"`
-	Type      string        `json:"type"`
-	Title     string        `json:"title"`
-	Subtitle  string        `json:"subtitle,omitempty"`
-	Amount    moneyResponse `json:"amount"`
-	Status    string        `json:"status"`
-	OrderID   string        `json:"orderId,omitempty"`
-	CardID    string        `json:"cardId,omitempty"`
-	CreatedAt string        `json:"createdAt"`
+	ID        string `json:"id"`
+	Type      string `json:"type"`
+	Title     string `json:"title"`
+	Subtitle  string `json:"subtitle,omitempty"`
+	Amount    money  `json:"amount"`
+	Status    string `json:"status"`
+	OrderID   string `json:"orderId,omitempty"`
+	CardID    string `json:"cardId,omitempty"`
+	CreatedAt string `json:"createdAt"`
 }
 
 func toTransaction(t store.Transaction) transactionResponse {
@@ -428,7 +445,7 @@ func toTransaction(t store.Transaction) transactionResponse {
 		Type:      t.Type,
 		Title:     t.Title,
 		Subtitle:  t.Subtitle,
-		Amount:    moneyResponse{Minor: t.AmountMinor, Currency: t.Currency},
+		Amount:    money{Amount: t.AmountMinor, Currency: t.Currency},
 		Status:    t.Status,
 		OrderID:   t.OrderID.String(),
 		CreatedAt: t.CreatedAt.UTC().Format(time.RFC3339),
