@@ -721,3 +721,98 @@ func TestAFulfilledOrderPointsAtItsCard(t *testing.T) {
 		t.Errorf("order names card %v, want %v", cardID, issued)
 	}
 }
+
+// The gigabytes a customer already paid for survive the top-up, all the way
+// into the row the login path reads.
+//
+// ─── The gap this fills ──────────────────────────────────────────────────
+//
+// Three things were each tested and the join between them was not:
+//
+//	orders.Add / Remaining     unit tested — 2 GB left plus 1 GB is 3 GB
+//	writeCardRows              tested, on a FIRST purchase — 1 GB arrives
+//	the top-up                 tested for linking only — status, both
+//	                           directions, the vanity part surviving
+//
+// Nothing asserted that the CARRIED total reaches card_balances. That is the
+// number the customer sees and the number AAA grants against, and losing it
+// would take data somebody paid for while every existing test stayed green.
+//
+// It is not hypothetical arithmetic either. At the time of writing, zero
+// top-ups exist in the production database — the app could not ask for one —
+// so this path has never run outside a test.
+func TestATopUpCarriesTheRemainderIntoTheNewBalance(t *testing.T) {
+	f := seed(t)
+	s := ordersStore(t, f)
+	ctx := context.Background()
+	user := newUser(t, f)
+
+	const GB = int64(1) << 30
+
+	// 1 GiB bought, 700 MiB spent, so 324 MiB should carry. Written as the
+	// subtraction rather than as a constant: the first draft of this test
+	// said 300 MB, which is what the difference looks like in decimal and is
+	// not what it is in binary. The test failed and the code was right.
+	first := paidOrder(t, f, s, user, false)
+	oldID, err := s.IssueCard(ctx, issueFor(first, f.pkg))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const used = 700 * 1024 * 1024
+	if _, err := f.pool.Exec(ctx,
+		`UPDATE card_balances SET data_used = $2 WHERE card_id = $1`,
+		oldID, int64(used)); err != nil {
+		t.Fatal(err)
+	}
+
+	// What the service would compute, read back from the database rather than
+	// assumed, so this test fails if Remaining ever stops subtracting.
+	var entitled *int64
+	var spent int64
+	if err := f.pool.QueryRow(ctx,
+		`SELECT data_entitled, data_used FROM card_balances WHERE card_id = $1`,
+		oldID).Scan(&entitled, &spent); err != nil {
+		t.Fatal(err)
+	}
+	carried := orders.Remaining(domain.Balance{DataEntitled: entitled, DataUsed: spent})
+
+	second := paidOrder(t, f, s, user, true)
+	in := issueFor(second, f.pkg)
+	in.Replaces = &oldID
+	in.Grant = orders.Add(carried, orders.Grant{
+		DataBytes:       oneGB(),
+		ValiditySeconds: 30 * 86400,
+	})
+
+	newID, err := s.IssueCard(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got *int64
+	var gotUsed int64
+	if err := f.pool.QueryRow(ctx,
+		`SELECT data_entitled, data_used FROM card_balances WHERE card_id = $1`,
+		newID).Scan(&got, &gotUsed); err != nil {
+		t.Fatal(err)
+	}
+
+	carriedBytes := GB - int64(used)
+	want := carriedBytes + GB
+	if got == nil {
+		t.Fatalf("the new card has no data limit at all, want %d bytes", want)
+	}
+	if *got != want {
+		t.Errorf("new balance %d bytes, want %d (%d carried + 1 GiB bought).\n"+
+			"The customer paid for those %d carried bytes and they are gone.",
+			*got, want, carriedBytes, carriedBytes)
+	}
+
+	// The new card starts clean. Carrying `used` across would charge this card
+	// for traffic that happened on a different code, and the customer would
+	// see 1.3 GB with 700 MB already spent.
+	if gotUsed != 0 {
+		t.Errorf("new card starts with %d bytes used, want 0", gotUsed)
+	}
+}
