@@ -42,7 +42,7 @@ func NewCardsStore(p *Postgres, hasher *code.Hasher, vault *code.Vault) *Cards {
 const cardColumns = `
 	c.id, c.owner_user_id, c.vanity_part, c.code_encrypted, c.realm,
 	c.status, c.expire_reason, c.activated_at, c.expires_at, c.created_at,
-	c.package_id,
+	c.for_someone_else, c.package_id,
 	COALESCE(pk.name ->> 'ar', pk.name ->> 'en', '')      AS package_name,
 	prev.code_encrypted                                    AS replaces_code,
 
@@ -74,7 +74,7 @@ func scanCard(row pgx.Row) (cards.Record, error) {
 	err := row.Scan(
 		&rec.Card.ID, &rec.OwnerID, &vanity, &rec.Card.CodeSealed, &rec.Card.Realm,
 		&status, &reason, &rec.Card.ActivatedAt, &rec.Card.ExpiresAt,
-		&rec.Card.CreatedAt,
+		&rec.Card.CreatedAt, &rec.Card.ForSomeoneElse,
 		&packageID, &rec.Card.PackageName, &replaces,
 
 		&rec.Balance.DataEntitled, &rec.Balance.DataUsed,
@@ -110,18 +110,34 @@ func scanCard(row pgx.Row) (cards.Record, error) {
 
 // ActiveForUser is the card the Home screen is about.
 //
-// The active one, or failing that the most recent unused one. API.md
-// section 7.2.
+// The customer's own card: the active one, or failing that the most recent
+// unused one. API.md section 7.2.
 //
 // A customer holds one usable code at a time, but they may also have older
 // expired and replaced ones, so the ordering has to be explicit rather than
 // relying on there being only one row.
+//
+// ─── Why a gift is sorted last, and not filtered out ─────────────────────
+//
+// for_someone_else leads the ORDER BY, so a code bought for a brother can
+// never displace the buyer's own — which it did, and silently. His own card
+// sits at 'unused' until he first connects, the gift he buys afterwards is
+// newer, and `created_at DESC` handed him the brother's code on his own Home
+// screen with his own code nowhere in the app.
+//
+// It is a sort key and not a WHERE clause because somebody can own nothing
+// else. A customer who buys a gift before ever buying for himself has one
+// card and it is the gift; showing him an empty Home screen with a code he
+// paid for hidden behind it would be a worse bug than the one being fixed.
+// The ordering says "prefer mine", which is true in both cases. A filter
+// would say "a gift is not a card", which is not.
 func (c *Cards) ActiveForUser(ctx context.Context, userID uuid.UUID) (cards.Record, error) {
 	const q = `
 		SELECT ` + cardColumns + cardFrom + `
 		WHERE c.owner_user_id = $1
 		  AND c.status IN ('active','unused')
 		ORDER BY
+			c.for_someone_else,
 			CASE c.status WHEN 'active' THEN 0 ELSE 1 END,
 			c.created_at DESC
 		LIMIT 1`

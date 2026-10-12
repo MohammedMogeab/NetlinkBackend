@@ -70,6 +70,14 @@ type Card struct {
 	ActivatedAt *time.Time
 	ExpiresAt   *time.Time
 
+	// ForSomeoneElse is a code the owner bought as a gift.
+	//
+	// Returned to the app so a list of codes can say which one is his. A
+	// customer holding four codes and no way to tell them apart is the
+	// problem the list was built to solve, and an unlabelled list would
+	// recreate it one screen later.
+	ForSomeoneElse bool
+
 	CreatedAt time.Time
 }
 

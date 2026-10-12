@@ -97,7 +97,7 @@ func (c *Cards) Claim(ctx context.Context, actor audit.Actor, userID uuid.UUID,
 	// Locked while we decide, so two phones typing the same code cannot both
 	// be told it is theirs.
 	const find = `
-		SELECT id, owner_user_id, status
+		SELECT id, owner_user_id, status, for_someone_else
 		FROM cards
 		WHERE code_lookup = $1
 		FOR UPDATE`
@@ -106,8 +106,10 @@ func (c *Cards) Claim(ctx context.Context, actor audit.Actor, userID uuid.UUID,
 		cardID uuid.UUID
 		owner  *uuid.UUID
 		status string
+		gift   bool
 	)
-	err = tx.QueryRow(ctx, find, c.hasher.Lookup(typed)).Scan(&cardID, &owner, &status)
+	err = tx.QueryRow(ctx, find, c.hasher.Lookup(typed)).Scan(
+		&cardID, &owner, &status, &gift)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cards.ClaimResult{}, cards.ErrNotFound
 	}
@@ -152,7 +154,32 @@ func (c *Cards) Claim(ctx context.Context, actor audit.Actor, userID uuid.UUID,
 			`SELECT role FROM users WHERE id = $1`, *owner).Scan(&ownerRole); err != nil {
 			return cards.ClaimResult{}, fmt.Errorf("read the current owner: %w", err)
 		}
-		if ownerRole != "supplier" {
+
+		// ─── The gift case ───────────────────────────────────────────────
+		//
+		// This used to be `ownerRole != "supplier"` alone, and the comment at
+		// the top of this function claimed it covered "the diaspora case —
+		// somebody abroad buys for family in Yemen". It did not. A card owned
+		// by a customer was refused outright, so a brother handed a code could
+		// use it at a portal and could never hold it in the app: no balance, no
+		// expiry date, no warning when it ran low, and nothing left if the
+		// buyer's phone was lost.
+		//
+		// for_someone_else is the buyer saying, at the moment he paid, that
+		// this code is not his. That makes it exactly a voucher, and a voucher
+		// has always been claimable by whoever holds the code.
+		//
+		// What it costs: anyone who learns a gift code can move it out of the
+		// buyer's account, and the buyer cannot take it back. That is the same
+		// exposure a paper voucher has had since the supplier path was built —
+		// the code is a keyed HMAC with a random tail, so it cannot be guessed,
+		// only told. And it is the point of a gift: the card is supposed to
+		// stop being the buyer's.
+		//
+		// What it does NOT allow is taking somebody's own card. A purchase for
+		// the buyer's own use leaves this false, which is why orders.Create
+		// refuses to set it alongside a top-up.
+		if ownerRole != "supplier" && !gift {
 			return cards.ClaimResult{}, ErrAlreadyClaimed
 		}
 	}
@@ -167,8 +194,15 @@ func (c *Cards) Claim(ctx context.Context, actor audit.Actor, userID uuid.UUID,
 		return cards.ClaimResult{}, fmt.Errorf("count existing cards: %w", err)
 	}
 
+	// for_someone_else is cleared in the same statement that moves the card.
+	//
+	// It described the buyer's relationship to the code, and that relationship
+	// has just ended. Leaving it set would mean the claimer's own card stayed
+	// permanently claimable by anyone who ever saw the code, and would sort it
+	// last in ActiveForUser — so the person who just claimed a card would be
+	// shown somebody else's, or nothing.
 	const take = `
-		UPDATE cards SET owner_user_id = $2
+		UPDATE cards SET owner_user_id = $2, for_someone_else = false
 		WHERE id = $1 AND status IN ('unused', 'active')`
 
 	tag, err := tx.Exec(ctx, take, cardID, userID)

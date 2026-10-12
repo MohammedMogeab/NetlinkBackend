@@ -55,13 +55,14 @@ func (s *OrdersStore) CreateOrder(ctx context.Context, o orders.Order) error {
 		INSERT INTO orders
 			(id, user_id, status, package_id, quantity,
 			 unit_price_minor, total_minor, currency,
-			 payment_method, is_top_up, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)`
+			 payment_method, is_top_up, for_someone_else,
+			 created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)`
 
 	_, err := s.db.Exec(ctx, q,
 		o.ID, o.UserID, o.Status, o.PackageID, o.Quantity,
 		o.UnitPriceMinor, o.TotalMinor, o.Currency,
-		o.PaymentMethod, o.IsTopUp, o.CreatedAt)
+		o.PaymentMethod, o.IsTopUp, o.ForSomeoneElse, o.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("insert order: %w", err)
 	}
@@ -72,14 +73,14 @@ func (s *OrdersStore) OrderByID(ctx context.Context, id uuid.UUID) (orders.Order
 	const q = `
 		SELECT id, user_id, status, package_id, quantity,
 		       unit_price_minor, total_minor, currency,
-		       payment_method, is_top_up, created_at
+		       payment_method, is_top_up, for_someone_else, created_at
 		FROM orders WHERE id = $1`
 
 	var o orders.Order
 	err := s.db.QueryRow(ctx, q, id).Scan(
 		&o.ID, &o.UserID, &o.Status, &o.PackageID, &o.Quantity,
 		&o.UnitPriceMinor, &o.TotalMinor, &o.Currency,
-		&o.PaymentMethod, &o.IsTopUp, &o.CreatedAt)
+		&o.PaymentMethod, &o.IsTopUp, &o.ForSomeoneElse, &o.CreatedAt)
 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return orders.Order{}, orders.ErrNoOrder
@@ -231,7 +232,10 @@ func (s *OrdersStore) IssueCard(ctx context.Context, in orders.Issue) (uuid.UUID
 		ExpiresAt: in.ExpiresAt,
 		Grant:     in.Grant,
 		Note:      note,
-		Now:       in.Now,
+
+		ForSomeoneElse: in.ForSomeoneElse,
+
+		Now: in.Now,
 	}); err != nil {
 		return uuid.Nil, err
 	}
@@ -396,7 +400,8 @@ func (s *OrdersStore) OrderForUser(ctx context.Context, userID, orderID uuid.UUI
 	const q = `
 		SELECT o.id, o.user_id, o.status, o.package_id, o.quantity,
 		       o.unit_price_minor, o.total_minor, o.currency,
-		       o.payment_method, o.is_top_up, o.created_at,
+		       o.payment_method, o.is_top_up, o.for_someone_else,
+		       o.created_at,
 		       c.id
 		FROM orders o
 		LEFT JOIN cards c ON c.issued_by_order_id = o.id
@@ -408,7 +413,7 @@ func (s *OrdersStore) OrderForUser(ctx context.Context, userID, orderID uuid.UUI
 	err := s.db.QueryRow(ctx, q, orderID, userID).Scan(
 		&o.ID, &o.UserID, &o.Status, &o.PackageID, &o.Quantity,
 		&o.UnitPriceMinor, &o.TotalMinor, &o.Currency,
-		&o.PaymentMethod, &o.IsTopUp, &o.CreatedAt,
+		&o.PaymentMethod, &o.IsTopUp, &o.ForSomeoneElse, &o.CreatedAt,
 		&cardID)
 
 	if errors.Is(err, pgx.ErrNoRows) {

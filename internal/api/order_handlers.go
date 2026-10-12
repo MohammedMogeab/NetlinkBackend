@@ -66,6 +66,12 @@ type createOrderRequest struct {
 	PaymentMethod string  `json:"paymentMethod"`
 	TopUp         bool    `json:"topUp"`
 	TopUpCardID   *string `json:"topUpCardId"`
+
+	// ForSomeoneElse is the checkout row that reads "a new code of its own,
+	// for someone else". Two things follow from it and neither can be guessed
+	// from the absence of TopUp: the card never displaces the buyer's own on
+	// his Home screen, and the person he gives the code to can claim it.
+	ForSomeoneElse bool `json:"forSomeoneElse"`
 }
 
 type orderResponse struct {
@@ -82,6 +88,12 @@ type orderResponse struct {
 
 	PaymentMethod string `json:"paymentMethod"`
 	IsTopUp       bool   `json:"isTopUp"`
+
+	// ForSomeoneElse is echoed so the success screen can say "send this code
+	// to them" instead of "this is your new code". The buyer has just paid
+	// and is looking at a code that is deliberately not his; the screen is
+	// the one place that is worth saying.
+	ForSomeoneElse bool `json:"forSomeoneElse"`
 
 	// CardID is set once the order has been fulfilled.
 	CardID string `json:"cardId,omitempty"`
@@ -119,6 +131,8 @@ func (h *OrderHandler) create(w http.ResponseWriter, r *http.Request) {
 		PaymentMethod: req.PaymentMethod,
 		TopUp:         req.TopUp,
 		TopUpCardID:   cardID,
+
+		ForSomeoneElse: req.ForSomeoneElse,
 	})
 	if err != nil {
 		h.failCreate(w, r, err)
@@ -309,7 +323,10 @@ func toOrder(o orders.Order, cardID string) orderResponse {
 		Currency:      o.Currency,
 		PaymentMethod: o.PaymentMethod,
 		IsTopUp:       o.IsTopUp,
-		CardID:        cardID,
+
+		ForSomeoneElse: o.ForSomeoneElse,
+
+		CardID: cardID,
 		// rfc3339, not a hand-written layout. wire.go already has it, it is
 		// UTC with a Z as API.md section 1.2 requires, and it returns empty for
 		// a zero time instead of the year 1.

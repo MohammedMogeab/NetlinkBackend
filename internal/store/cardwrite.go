@@ -48,6 +48,15 @@ type cardWrite struct {
 	// Replaces is set on a top-up: the old card this one takes over from.
 	Replaces *uuid.UUID
 
+	// ForSomeoneElse marks a card the buyer said is a gift.
+	//
+	// Supplier stock leaves this false even though that stock is also "for
+	// somebody else". It is already claimable — Claim has always allowed a
+	// supplier-owned card to be taken — and the column is what gives a
+	// CUSTOMER-owned card the same property. Setting it on stock would be
+	// true in English and redundant in code.
+	ForSomeoneElse bool
+
 	// OrderID is nullable because a card can exist without one. Supplier stock
 	// does have an order, but a card issued by an administrator by hand does
 	// not, and inventing an order id for it would put a row in the orders table
@@ -85,20 +94,20 @@ func writeCardRows(ctx context.Context, tx pgx.Tx, c cardWrite) error {
 			(id, owner_user_id, code_mac, code_lookup, code_encrypted,
 			 vanity_part, realm, status, package_id,
 			 replaces_card_id, issued_by_order_id,
-			 activated_at, expires_at)
+			 activated_at, expires_at, for_someone_else)
 		VALUES ($1, $2, $3, $4, $5,
 		        NULLIF($6, ''), $7, $8, $9,
 		        $10, $11,
 		        CASE WHEN $8 = 'active'
 		             THEN (SELECT activated_at FROM cards WHERE id = $10)
 		             ELSE NULL END,
-		        $12)`
+		        $12, $13)`
 
 	if _, err := tx.Exec(ctx, insertCard,
 		c.CardID, c.OwnerID, c.Mac, c.Lookup, c.Sealed,
 		c.Vanity, c.Realm, string(c.Status), c.PackageID,
 		c.Replaces, c.OrderID,
-		c.ExpiresAt); err != nil {
+		c.ExpiresAt, c.ForSomeoneElse); err != nil {
 		return fmt.Errorf("insert card: %w", err)
 	}
 
