@@ -221,15 +221,31 @@ func (h *CardHandler) claim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := map[string]any{"card": toCard(got.Card)}
-	if got.OthersHeld > 0 {
-		// Said out loud, because this is the one thing the app's contract
-		// expected to happen differently: the balances are not merged, so the
-		// customer now holds more than one code and the Home screen shows one
-		// of them. store.Cards.Claim explains why merging would be worse.
-		out["alsoHeld"] = got.OthersHeld
-	}
-	Created(w, out)
+	// A struct, not a map literal, and not a bare card.
+	//
+	// This was `map[string]any{"card": ...}` built by hand, and the app's
+	// client declared the endpoint as returning a card. Both were valid on
+	// their own side; between them the app read `.loginId` off the envelope,
+	// got undefined, and handed it to AsyncStorage.setItem — which refuses
+	// anything that is not a string. A claim that succeeded on the server
+	// threw on the way back, and the customer saw a failure.
+	//
+	// Named here so the shape is one declared thing that a test can marshal.
+	Created(w, claimResponse{
+		Card: toCard(got.Card),
+
+		// Always sent, including zero. The balances are deliberately NOT
+		// merged — store.Cards.Claim explains that merging has to kill one of
+		// two codes, and the one it kills may be written on paper somebody is
+		// holding — so the customer now holds more than one code while the
+		// Home screen shows one. This is how the app can say so.
+		AlsoHeld: got.OthersHeld,
+	})
+}
+
+type claimResponse struct {
+	Card     cardResponse `json:"card"`
+	AlsoHeld int          `json:"alsoHeld"`
 }
 
 // rotate replaces a code the customer believes somebody else has.
