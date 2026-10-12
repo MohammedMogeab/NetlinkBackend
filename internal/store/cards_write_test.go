@@ -228,6 +228,81 @@ func TestWhatCannotBeClaimed(t *testing.T) {
 	})
 }
 
+// ─── The gift case ───────────────────────────────────────────────────────
+
+// A code one customer bought FOR somebody else can be claimed by them.
+//
+// The function's own comment has always said it covers "the diaspora case —
+// somebody abroad buys for family in Yemen". It did not: the owner's role was
+// checked and a customer-owned card was refused outright, so the brother could
+// type the code at a portal and could never hold the card in the app. No
+// balance, no expiry, no low-balance warning, and nothing left if the buyer
+// changed phones.
+//
+// Mutation to prove this test: drop `&& !gift` from the role check in Claim
+// and it fails with ErrAlreadyClaimed.
+func TestAGiftCodeCanBeClaimedByThePersonItWasBoughtFor(t *testing.T) {
+	w := cardWriteStore(t)
+	ctx := context.Background()
+
+	buyer := newUser(t, w.f)
+	brother := newUser(t, w.f)
+
+	cardID, plain := w.issueTo(t, &buyer, "")
+	exec(t, w.f.pool,
+		`UPDATE cards SET for_someone_else = true WHERE id = $1`, cardID)
+
+	if _, err := w.s.Claim(ctx, audit.Customer(brother), brother, plain); err != nil {
+		t.Fatalf("Claim: %v\nThe buyer said this code was for somebody else, "+
+			"so that somebody must be able to hold it.", err)
+	}
+
+	if owner := w.ownerOf(t, cardID); owner == nil || *owner != brother {
+		t.Errorf("owner = %v, want the brother %s", owner, brother)
+	}
+}
+
+// Claiming a gift ends its life as a gift.
+//
+// Two things would otherwise be wrong at once, and both are silent. The card
+// would stay claimable by anybody who ever saw the code — so the person who
+// just claimed it could have it taken again — and ActiveForUser sorts gifts
+// last, so his own Home screen would prefer any other card he owns, or show
+// him nothing at all.
+func TestClaimingAGiftMakesItTheClaimersOwnCard(t *testing.T) {
+	w := cardWriteStore(t)
+	ctx := context.Background()
+
+	buyer := newUser(t, w.f)
+	brother := newUser(t, w.f)
+
+	cardID, plain := w.issueTo(t, &buyer, "")
+	exec(t, w.f.pool,
+		`UPDATE cards SET for_someone_else = true WHERE id = $1`, cardID)
+
+	if _, err := w.s.Claim(ctx, audit.Customer(brother), brother, plain); err != nil {
+		t.Fatal(err)
+	}
+
+	var stillAGift bool
+	if err := w.f.pool.QueryRow(ctx,
+		`SELECT for_someone_else FROM cards WHERE id = $1`, cardID).Scan(&stillAGift); err != nil {
+		t.Fatal(err)
+	}
+	if stillAGift {
+		t.Error("the card is still marked as a gift after being claimed, so " +
+			"anybody holding the code can take it from the person who just " +
+			"claimed it")
+	}
+
+	// And a third party cannot now take it.
+	stranger := newUser(t, w.f)
+	if _, err := w.s.Claim(ctx, audit.Customer(stranger), stranger, plain); !errors.Is(
+		err, store.ErrAlreadyClaimed) {
+		t.Errorf("a stranger claiming it got %v, want ErrAlreadyClaimed", err)
+	}
+}
+
 // A claim is audited, because it moves something worth money between accounts.
 func TestAClaimIsRecorded(t *testing.T) {
 	w := cardWriteStore(t)

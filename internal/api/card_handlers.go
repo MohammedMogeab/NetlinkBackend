@@ -293,6 +293,12 @@ type cardResponse struct {
 	ActivatedAt  *string `json:"activatedAt"`
 	ExpiresAt    *string `json:"expiresAt"`
 
+	// No omitempty, and that is the same lesson as iconType above: a false
+	// that disappears from the JSON is read by the app as undefined, and the
+	// list of codes would stop labelling which one is a gift with nothing
+	// logged anywhere.
+	ForSomeoneElse bool `json:"forSomeoneElse"`
+
 	CreatedAt string `json:"createdAt"`
 }
 
@@ -330,6 +336,7 @@ func toCard(c cards.Card) cardResponse {
 		ReplacesLoginID: c.ReplacesLoginID,
 		PackageName:     c.PackageName,
 		Status:          string(c.Status),
+		ForSomeoneElse:  c.ForSomeoneElse,
 		CreatedAt:       rfc3339(c.CreatedAt),
 	}
 

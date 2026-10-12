@@ -61,6 +61,12 @@ type Order struct {
 	PaymentMethod string
 	IsTopUp       bool
 
+	// ForSomeoneElse is what the buyer said at checkout: this code is a gift
+	// and not his own. It has to live on the order, not just in the request,
+	// because fulfilment is a separate request — a payment webhook — and by
+	// then the app that knew the answer is long gone.
+	ForSomeoneElse bool
+
 	CreatedAt time.Time
 }
 
@@ -78,6 +84,16 @@ type Request struct {
 	// customer's active card is used if it is nil and TopUp is true.
 	TopUp       bool
 	TopUpCardID *uuid.UUID
+
+	// ForSomeoneElse marks the card as a gift. See Order.ForSomeoneElse.
+	//
+	// Not the inverse of TopUp. "Do not add this to my balance" and "this is
+	// for my brother" are different statements: a customer may want a second
+	// code for a second handset of his own, and that code is his. Treating
+	// the absence of a top-up as a gift would hand his own card to whoever
+	// typed the code, which is exactly what the gift rule in store.Claim
+	// allows.
+	ForSomeoneElse bool
 }
 
 // CardRecord is the little a fulfilment needs to know about an existing card.
@@ -123,7 +139,11 @@ type Issue struct {
 	Realm     string
 	Status    domain.CardStatus
 	ExpiresAt *time.Time
-	Now       time.Time
+
+	// ForSomeoneElse is written onto the card. See Order.ForSomeoneElse.
+	ForSomeoneElse bool
+
+	Now time.Time
 }
 
 type Store interface {
@@ -204,7 +224,16 @@ func (s *Service) Create(ctx context.Context, req Request) (Order, error) {
 		Currency:       pkg.Price.Currency,
 		PaymentMethod:  req.PaymentMethod,
 		IsTopUp:        req.TopUp,
-		CreatedAt:      s.now(),
+
+		// A top-up wins. The two cannot both be true — a top-up adds to the
+		// buyer's own balance, so there is no gift to give — and if a client
+		// sends both, honouring the gift flag would mark the customer's own
+		// topped-up card as claimable by anybody holding the code. Dropping
+		// it is the safe direction, and the top-up is the one with a card id
+		// and a balance attached to prove what was meant.
+		ForSomeoneElse: req.ForSomeoneElse && !req.TopUp,
+
+		CreatedAt: s.now(),
 	}
 
 	if err := s.store.CreateOrder(ctx, o); err != nil {
@@ -294,7 +323,12 @@ func (s *Service) Fulfil(ctx context.Context, actor audit.Actor,
 		Grant:     bought,
 		Realm:     "nl",
 		Status:    domain.CardUnused,
-		Now:       now,
+
+		// Read off the order, not off a request. The buyer stated this when he
+		// paid; this code runs later, from a webhook, with nothing else to ask.
+		ForSomeoneElse: o.ForSomeoneElse,
+
+		Now: now,
 	}
 
 	if o.IsTopUp {
