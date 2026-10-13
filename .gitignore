@@ -114,9 +114,24 @@ docker-compose.override.yml
 # Deployment — real values never, encrypted values yes
 # ──────────────────────────────────────────────────────────────
 deploy/ansible/inventory.ini
-deploy/secrets/production.yaml
-deploy/secrets/*.dec.yaml
+
+# Everything in deploy/secrets, with the safe things named back in.
+#
+# This used to list the files one at a time — production.yaml and *.dec.yaml —
+# which covers exactly the names somebody thought of. A tool that writes
+# `production.yaml.bak-20261012-085520` beside it, as the one that edits a
+# single key does, leaves an untracked file holding the RADIUS shared secret,
+# the vault key and the registry token in the clear, one `git add -A` from
+# being published. `*.bak` higher up does not catch it either: that matches a
+# name ending in .bak, not .bak-<timestamp>.
+#
+# So deny the directory and name the exceptions. Same shape as the `secrets/*`
+# block at the top of this file, and for the reason given there: a pattern
+# containing a slash is anchored to this file's directory, so `secrets/*` never
+# reached deploy/secrets at all.
+deploy/secrets/*
 !deploy/secrets/*.example.yaml
+!deploy/secrets/README.md
 
 # Per-machine editor state: paths that only exist on one workstation.
 .claude/settings.local.json
