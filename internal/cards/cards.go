@@ -142,12 +142,17 @@ type Claimed struct {
 type Store interface {
 	// ActiveForUser returns the card the Home screen is about: the active
 	// one, or failing that the most recent unused one.
-	ActiveForUser(ctx context.Context, userID uuid.UUID) (Record, error)
+	//
+	// locale picks the language of the package name. It is threaded all the
+	// way down rather than localised here because the name lives in a jsonb
+	// column and the database is the cheapest place to choose a key from it —
+	// the same arrangement the orders and notifications queries already use.
+	ActiveForUser(ctx context.Context, userID uuid.UUID, locale string) (Record, error)
 
-	ByID(ctx context.Context, id uuid.UUID) (Record, error)
+	ByID(ctx context.Context, id uuid.UUID, locale string) (Record, error)
 
 	ListForUser(ctx context.Context, userID uuid.UUID, status string,
-		limit int, cursor string) ([]Record, string, error)
+		limit int, cursor string, locale string) ([]Record, string, error)
 
 	// Claim moves an unclaimed card to this customer. The typed code is
 	// verified inside the store, against the keyed hash — this package holds
@@ -210,8 +215,10 @@ func (s *Service) reveal(c *Card) {
 // A customer who has never bought gets an empty answer, not an error.
 // API.md section 7.2: that is a state the app renders as an invitation to
 // buy, and a 404 would be shown as something having gone wrong.
-func (s *Service) Active(ctx context.Context, userID uuid.UUID) (*Card, *Usage, error) {
-	rec, err := s.store.ActiveForUser(ctx, userID)
+func (s *Service) Active(ctx context.Context, userID uuid.UUID,
+	locale string) (*Card, *Usage, error) {
+
+	rec, err := s.store.ActiveForUser(ctx, userID, locale)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil, nil
 	}
@@ -229,8 +236,10 @@ func (s *Service) Active(ctx context.Context, userID uuid.UUID) (*Card, *Usage, 
 // API.md section 12.5: authorise the object, not just the route. Returning
 // another customer's card is handing a stranger a working voucher, because
 // the code is the whole credential.
-func (s *Service) Get(ctx context.Context, userID, cardID uuid.UUID) (Card, error) {
-	rec, err := s.store.ByID(ctx, cardID)
+func (s *Service) Get(ctx context.Context, userID, cardID uuid.UUID,
+	locale string) (Card, error) {
+
+	rec, err := s.store.ByID(ctx, cardID, locale)
 	if err != nil {
 		return Card{}, err
 	}
@@ -247,7 +256,10 @@ func (s *Service) Get(ctx context.Context, userID, cardID uuid.UUID) (Card, erro
 
 // UsageFor returns the three remaining calculations for one card.
 func (s *Service) UsageFor(ctx context.Context, userID, cardID uuid.UUID) (Usage, error) {
-	rec, err := s.store.ByID(ctx, cardID)
+	// No locale, and it does not need one: Usage carries byte counts and
+	// timestamps, never the package name. The empty string makes the COALESCE
+	// fall through to English, which nothing here reads.
+	rec, err := s.store.ByID(ctx, cardID, "")
 	if err != nil {
 		return Usage{}, err
 	}
@@ -259,13 +271,13 @@ func (s *Service) UsageFor(ctx context.Context, userID, cardID uuid.UUID) (Usage
 
 // List returns the customer's cards, newest first.
 func (s *Service) List(ctx context.Context, userID uuid.UUID, status string,
-	limit int, cursor string) ([]Card, string, error) {
+	limit int, cursor string, locale string) ([]Card, string, error) {
 
 	if limit <= 0 || limit > 100 {
 		limit = 20 // API.md section 1.5
 	}
 
-	recs, next, err := s.store.ListForUser(ctx, userID, status, limit, cursor)
+	recs, next, err := s.store.ListForUser(ctx, userID, status, limit, cursor, locale)
 	if err != nil {
 		return nil, "", err
 	}
@@ -342,7 +354,7 @@ func CalculateUsage(rec Record, now time.Time) Usage {
 // proved they hold it — and the app shows it immediately so they can use it
 // without hunting for the paper again.
 func (s *Service) Claim(ctx context.Context, actor audit.Actor,
-	userID uuid.UUID, typed string) (Claimed, error) {
+	userID uuid.UUID, typed string, locale string) (Claimed, error) {
 
 	normalised := code.Normalize(typed)
 
@@ -354,7 +366,7 @@ func (s *Service) Claim(ctx context.Context, actor audit.Actor,
 	// Read back rather than assembled from what we know, so the response is
 	// the same shape as every other card the app receives — with the package
 	// name, the balance's expiry and the status the database actually holds.
-	rec, err := s.store.ByID(ctx, res.CardID)
+	rec, err := s.store.ByID(ctx, res.CardID, locale)
 	if err != nil {
 		return Claimed{}, err
 	}
@@ -372,14 +384,14 @@ func (s *Service) Claim(ctx context.Context, actor audit.Actor,
 // to discover their own new code is a round trip they may not have the signal
 // for.
 func (s *Service) Rotate(ctx context.Context, actor audit.Actor,
-	userID, cardID uuid.UUID) (Card, error) {
+	userID, cardID uuid.UUID, locale string) (Card, error) {
 
 	plain, err := s.store.Rotate(ctx, actor, userID, cardID)
 	if err != nil {
 		return Card{}, err
 	}
 
-	rec, err := s.store.ByID(ctx, cardID)
+	rec, err := s.store.ByID(ctx, cardID, locale)
 	if err != nil {
 		return Card{}, err
 	}
