@@ -36,6 +36,20 @@ func NewCardsStore(p *Postgres, hasher *code.Hasher, vault *code.Vault) *Cards {
 
 // The card, its balance and its package name in one query.
 //
+// ─── $2 is always the locale ─────────────────────────────────────────────
+//
+// Same convention as orderListColumns in customer.go, and it is a convention
+// rather than a parameter because this is a const spliced into three
+// different queries: every caller must therefore pass the locale second, and
+// number its own placeholders around that.
+//
+// This read `pk.name ->> 'ar'` with no fallback to the caller's language, so
+// every card in the app showed its package name in Arabic — "1 غيغا" sitting
+// in an English list, and in all eight of the other languages too. The orders
+// query and the notifications query both took a locale; only this one was
+// missed, which is why nobody spotted it: the same package name was correct
+// on one screen and wrong on the next.
+//
 // This is what the Home screen reads, so it is one round trip. The balance
 // comes from card_balances rather than being added up from usage, which is
 // what keeps it O(1) as history grows.
@@ -43,7 +57,7 @@ const cardColumns = `
 	c.id, c.owner_user_id, c.vanity_part, c.code_encrypted, c.realm,
 	c.status, c.expire_reason, c.activated_at, c.expires_at, c.created_at,
 	c.for_someone_else, c.package_id,
-	COALESCE(pk.name ->> 'ar', pk.name ->> 'en', '')      AS package_name,
+	COALESCE(pk.name ->> $2, pk.name ->> 'en', pk.name ->> 'ar', '') AS package_name,
 	prev.code_encrypted                                    AS replaces_code,
 
 	b.data_entitled, b.data_used,
@@ -131,7 +145,8 @@ func scanCard(row pgx.Row) (cards.Record, error) {
 // paid for hidden behind it would be a worse bug than the one being fixed.
 // The ordering says "prefer mine", which is true in both cases. A filter
 // would say "a gift is not a card", which is not.
-func (c *Cards) ActiveForUser(ctx context.Context, userID uuid.UUID) (cards.Record, error) {
+func (c *Cards) ActiveForUser(ctx context.Context, userID uuid.UUID,
+	locale string) (cards.Record, error) {
 	const q = `
 		SELECT ` + cardColumns + cardFrom + `
 		WHERE c.owner_user_id = $1
@@ -142,17 +157,17 @@ func (c *Cards) ActiveForUser(ctx context.Context, userID uuid.UUID) (cards.Reco
 			c.created_at DESC
 		LIMIT 1`
 
-	rec, err := scanCard(c.p.db.QueryRow(ctx, q, userID))
+	rec, err := scanCard(c.p.db.QueryRow(ctx, q, userID, locale))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cards.Record{}, cards.ErrNotFound
 	}
 	return rec, err
 }
 
-func (c *Cards) ByID(ctx context.Context, id uuid.UUID) (cards.Record, error) {
+func (c *Cards) ByID(ctx context.Context, id uuid.UUID, locale string) (cards.Record, error) {
 	const q = `SELECT ` + cardColumns + cardFrom + ` WHERE c.id = $1`
 
-	rec, err := scanCard(c.p.db.QueryRow(ctx, q, id))
+	rec, err := scanCard(c.p.db.QueryRow(ctx, q, id, locale))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cards.Record{}, cards.ErrNotFound
 	}
@@ -166,7 +181,7 @@ func (c *Cards) ByID(ctx context.Context, id uuid.UUID) (cards.Record, error) {
 // opaque means it can become a keyset cursor later, when offset paging
 // starts to hurt, without the app changing.
 func (c *Cards) ListForUser(ctx context.Context, userID uuid.UUID, status string,
-	limit int, cursor string) ([]cards.Record, string, error) {
+	limit int, cursor string, locale string) ([]cards.Record, string, error) {
 
 	offset := 0
 	if cursor != "" {
@@ -180,16 +195,19 @@ func (c *Cards) ListForUser(ctx context.Context, userID uuid.UUID, status string
 		offset = n
 	}
 
+	// $2 is the locale, so status, limit and offset all shift up one. That is
+	// the cost of cardColumns being a const: the placeholder numbers in this
+	// query are decided by a string declared sixty lines above it.
 	const q = `
 		SELECT ` + cardColumns + cardFrom + `
 		WHERE c.owner_user_id = $1
-		  AND ($2 = '' OR c.status = $2)
+		  AND ($3 = '' OR c.status = $3)
 		ORDER BY c.created_at DESC
-		LIMIT $3 OFFSET $4`
+		LIMIT $4 OFFSET $5`
 
 	// One extra row, to find out whether there is another page without
 	// running a second count query.
-	rows, err := c.p.db.Query(ctx, q, userID, status, limit+1, offset)
+	rows, err := c.p.db.Query(ctx, q, userID, locale, status, limit+1, offset)
 	if err != nil {
 		return nil, "", err
 	}

@@ -139,7 +139,7 @@ func TestAGiftDoesNotTakeOverTheBuyersHomeScreen(t *testing.T) {
 	// what the old ordering preferred.
 	gift := g.buy(t, buyer, true)
 
-	rec, err := g.c.ActiveForUser(ctx, buyer)
+	rec, err := g.c.ActiveForUser(ctx, buyer, "en")
 	if err != nil {
 		t.Fatalf("ActiveForUser: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestAnActiveCardStillWinsOverAGift(t *testing.T) {
 
 	g.buy(t, buyer, true)
 
-	rec, err := g.c.ActiveForUser(ctx, buyer)
+	rec, err := g.c.ActiveForUser(ctx, buyer, "en")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestAGiftIsStillShownWhenItIsTheOnlyCard(t *testing.T) {
 
 	gift := g.buy(t, buyer, true)
 
-	rec, err := g.c.ActiveForUser(context.Background(), buyer)
+	rec, err := g.c.ActiveForUser(context.Background(), buyer, "en")
 	if err != nil {
 		t.Fatalf("ActiveForUser: %v, but this customer owns a card he paid for", err)
 	}
@@ -223,7 +223,7 @@ func TestTheCardSaysWhetherItWasBoughtForSomebodyElse(t *testing.T) {
 		{"the gift", gift, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rec, err := g.c.ByID(ctx, tc.card)
+			rec, err := g.c.ByID(ctx, tc.card, "en")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -232,5 +232,63 @@ func TestTheCardSaysWhetherItWasBoughtForSomebodyElse(t *testing.T) {
 					rec.Card.ForSomeoneElse, tc.want)
 			}
 		})
+	}
+}
+
+// The package name on a card follows the caller's language.
+//
+// ─── What this is about ──────────────────────────────────────────────────
+//
+// cardColumns read `pk.name ->> 'ar'` with no fallback to the caller's
+// locale, so every card in the app showed its package name in Arabic — "1
+// غيغا" sitting in an English list of codes, and the same in all eight of
+// the other languages the app now ships.
+//
+// It was invisible for the usual reason: the orders query and the
+// notifications query both take a locale, so the SAME package name was
+// correct on the transactions screen and wrong on the codes screen. Anyone
+// comparing the two would assume the codes screen was simply untranslated.
+func TestACardsPackageNameFollowsTheRequestedLanguage(t *testing.T) {
+	g := giftStore(t)
+	ctx := context.Background()
+	buyer := newUser(t, g.f)
+
+	// The fixture package is {"en":"5 GB"}. Give it an Arabic name too, so
+	// the two locales have genuinely different answers to choose between.
+	if _, err := g.f.pool.Exec(ctx,
+		`UPDATE packages SET name = '{"en":"5 GB","ar":"٥ غيغا"}' WHERE id = $1`,
+		g.f.pkg); err != nil {
+		t.Fatal(err)
+	}
+
+	card := g.buy(t, buyer, false)
+
+	for _, tc := range []struct {
+		locale string
+		want   string
+	}{
+		{"en", "5 GB"},
+		{"ar", "٥ غيغا"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			rec, err := g.c.ByID(ctx, card, tc.locale)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec.Card.PackageName != tc.want {
+				t.Errorf("locale %q gave package name %q, want %q",
+					tc.locale, rec.Card.PackageName, tc.want)
+			}
+		})
+	}
+
+	// A language we hold no name for falls back to English, not to Arabic.
+	// Swedish has no key here, and a Swedish speaker can read "5 GB".
+	rec, err := g.c.ByID(ctx, card, "sv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Card.PackageName != "5 GB" {
+		t.Errorf("an unknown locale gave %q, want the English name", rec.Card.PackageName)
 	}
 }

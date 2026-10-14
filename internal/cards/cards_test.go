@@ -203,14 +203,14 @@ type fakeStore struct {
 	rotatedTo   string
 }
 
-func (f *fakeStore) ActiveForUser(_ context.Context, _ uuid.UUID) (Record, error) {
+func (f *fakeStore) ActiveForUser(_ context.Context, _ uuid.UUID, _ string) (Record, error) {
 	if f.missing {
 		return Record{}, ErrNotFound
 	}
 	return f.rec, nil
 }
 
-func (f *fakeStore) ByID(_ context.Context, _ uuid.UUID) (Record, error) {
+func (f *fakeStore) ByID(_ context.Context, _ uuid.UUID, _ string) (Record, error) {
 	if f.missing {
 		return Record{}, ErrNotFound
 	}
@@ -218,7 +218,7 @@ func (f *fakeStore) ByID(_ context.Context, _ uuid.UUID) (Record, error) {
 }
 
 func (f *fakeStore) ListForUser(_ context.Context, _ uuid.UUID, _ string,
-	_ int, _ string) ([]Record, string, error) {
+	_ int, _ string, _ string) ([]Record, string, error) {
 	if f.missing {
 		return nil, "", nil
 	}
@@ -254,11 +254,11 @@ func TestAnotherCustomersCardIsRefused(t *testing.T) {
 	svc := newTestService(&fakeStore{rec: record(owner)})
 	ctx := context.Background()
 
-	if _, err := svc.Get(ctx, owner, uuid.New()); err != nil {
+	if _, err := svc.Get(ctx, owner, uuid.New(), "en"); err != nil {
 		t.Fatalf("the owner was refused their own card: %v", err)
 	}
 
-	if _, err := svc.Get(ctx, stranger, uuid.New()); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.Get(ctx, stranger, uuid.New(), "en"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a stranger got err = %v, want ErrNotFound", err)
 	}
 }
@@ -271,8 +271,8 @@ func TestAStrangerCannotTellTheCardExists(t *testing.T) {
 	exists := newTestService(&fakeStore{rec: record(uuid.New())})
 	absent := newTestService(&fakeStore{missing: true})
 
-	_, errExists := exists.Get(context.Background(), stranger, uuid.New())
-	_, errAbsent := absent.Get(context.Background(), stranger, uuid.New())
+	_, errExists := exists.Get(context.Background(), stranger, uuid.New(), "en")
+	_, errAbsent := absent.Get(context.Background(), stranger, uuid.New(), "en")
 
 	if errExists.Error() != errAbsent.Error() {
 		t.Errorf("a card that exists gives %q, one that does not gives %q. "+
@@ -294,7 +294,7 @@ func TestUsageIsAlsoOwnershipChecked(t *testing.T) {
 func TestNoCardIsAnEmptyAnswerNotAnError(t *testing.T) {
 	svc := newTestService(&fakeStore{missing: true})
 
-	card, usage, err := svc.Active(context.Background(), uuid.New())
+	card, usage, err := svc.Active(context.Background(), uuid.New(), "en")
 	if err != nil {
 		t.Fatalf("a customer with no card got an error: %v", err)
 	}
@@ -307,7 +307,7 @@ func TestActiveReturnsTheCardAndItsUsage(t *testing.T) {
 	owner := uuid.New()
 	svc := newTestService(&fakeStore{rec: record(owner)})
 
-	card, usage, err := svc.Active(context.Background(), owner)
+	card, usage, err := svc.Active(context.Background(), owner, "en")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestListClampsTheLimit(t *testing.T) {
 	// Out-of-range limits fall back to the default rather than being
 	// refused. API.md section 1.5 gives a default of 20 and a maximum of 100.
 	for _, limit := range []int{0, -5, 1000} {
-		if _, _, err := svc.List(ctx, uuid.New(), "", limit, ""); err != nil {
+		if _, _, err := svc.List(ctx, uuid.New(), "", limit, "", "en"); err != nil {
 			t.Errorf("limit %d: %v", limit, err)
 		}
 	}

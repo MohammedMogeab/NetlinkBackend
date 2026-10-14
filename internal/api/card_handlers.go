@@ -215,7 +215,7 @@ func (h *CardHandler) claim(w http.ResponseWriter, r *http.Request) {
 
 	userID := UserIDOf(r.Context())
 
-	got, err := h.svc.Claim(r.Context(), audit.Customer(userID), userID, body.LoginID)
+	got, err := h.svc.Claim(r.Context(), audit.Customer(userID), userID, body.LoginID, localeOf(r))
 	if err != nil {
 		h.failClaim(w, r, err)
 		return
@@ -263,7 +263,7 @@ func (h *CardHandler) rotate(w http.ResponseWriter, r *http.Request) {
 
 	userID := UserIDOf(r.Context())
 
-	c, err := h.svc.Rotate(r.Context(), audit.Customer(userID), userID, id)
+	c, err := h.svc.Rotate(r.Context(), audit.Customer(userID), userID, id, localeOf(r))
 	if err != nil {
 		h.failClaim(w, r, err)
 		return
@@ -390,7 +390,7 @@ func toUsage(u cards.Usage) usageResponse {
 }
 
 func (h *CardHandler) active(w http.ResponseWriter, r *http.Request) {
-	card, usage, err := h.svc.Active(r.Context(), UserIDOf(r.Context()))
+	card, usage, err := h.svc.Active(r.Context(), UserIDOf(r.Context()), localeOf(r))
 	if err != nil {
 		FailInternal(w, r, h.log, err)
 		return
@@ -416,7 +416,7 @@ func (h *CardHandler) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	card, err := h.svc.Get(r.Context(), UserIDOf(r.Context()), id)
+	card, err := h.svc.Get(r.Context(), UserIDOf(r.Context()), id, localeOf(r))
 	if err != nil {
 		h.failCard(w, r, err)
 		return
@@ -445,7 +445,8 @@ func (h *CardHandler) list(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 
 	list, next, err := h.svc.List(r.Context(), UserIDOf(r.Context()),
-		r.URL.Query().Get("status"), limit, r.URL.Query().Get("cursor"))
+		r.URL.Query().Get("status"), limit, r.URL.Query().Get("cursor"),
+		localeOf(r))
 	if err != nil {
 		FailInternal(w, r, h.log, err)
 		return
