@@ -234,6 +234,20 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	mux.Handle("POST /v1/admin/packages/{id}/retire",
 		admin(write(http.HandlerFunc(h.retirePackage))))
 
+	// ─── Customers ───────────────────────────────────────────────────────
+	//
+	// staff, not admin. Support cannot answer "where did my gigabytes go"
+	// without seeing the cards, and the queue already hands staff the
+	// customer's name, phone and card id — this stays on that line and goes
+	// no further. Notably it does NOT return the code: there is no password
+	// in this system, so the code is the whole credential, and a staff member
+	// who could read one could use that customer's internet indistinguishably
+	// from the customer.
+	mux.Handle("GET /v1/admin/users",
+		staff(http.HandlerFunc(h.listCustomers)))
+	mux.Handle("GET /v1/admin/users/{id}",
+		staff(http.HandlerFunc(h.getCustomer)))
+
 	// ─── Logins ──────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/admin/staff",
 		admin(write(http.HandlerFunc(h.createStaff))))
@@ -1603,4 +1617,149 @@ func (h *AdminHandler) failEnrol(w http.ResponseWriter, r *http.Request, err err
 	default:
 		FailInternal(w, r, h.log, err)
 	}
+}
+
+// ─── Customers ───────────────────────────────────────────────────────────
+
+type customerRow struct {
+	ID        string `json:"id"`
+	FullName  string `json:"fullName"`
+	Phone     string `json:"phone"`
+	Email     string `json:"email,omitempty"`
+	Role      string `json:"role"`
+	Status    string `json:"status"`
+	CreatedAt string `json:"createdAt"`
+
+	LiveCards int `json:"liveCards"`
+
+	// null means at least one card is unlimited, NOT zero. Summing a limit
+	// with "no limit" produces a number smaller than the truth, and a support
+	// agent reading it would tell the customer something false.
+	DataRemainingBytes *int64 `json:"dataRemainingBytes"`
+
+	Spent money `json:"spent"`
+}
+
+type customerCard struct {
+	ID          string `json:"id"`
+	PackageName string `json:"packageName"`
+	Status      string `json:"status"`
+
+	DataEntitledBytes  *int64 `json:"dataEntitledBytes"`
+	DataUsedBytes      int64  `json:"dataUsedBytes"`
+	DataRemainingBytes *int64 `json:"dataRemainingBytes"`
+
+	ActivatedAt *string `json:"activatedAt"`
+	ExpiresAt   *string `json:"expiresAt"`
+	CreatedAt   string  `json:"createdAt"`
+
+	ForSomeoneElse bool `json:"forSomeoneElse"`
+}
+
+type customerDetail struct {
+	customerRow
+	Cards []customerCard `json:"cards"`
+
+	OrdersFulfilled int `json:"ordersFulfilled"`
+	OrdersPending   int `json:"ordersPending"`
+	Devices         int `json:"devices"`
+	OpenTickets     int `json:"openTickets"`
+}
+
+func toCustomerRow(c store.CustomerRow) customerRow {
+	out := customerRow{
+		ID:                 c.ID.String(),
+		FullName:           c.FullName,
+		Phone:              c.Phone,
+		Role:               c.Role,
+		Status:             c.Status,
+		CreatedAt:          rfc3339(c.CreatedAt),
+		LiveCards:          c.LiveCards,
+		DataRemainingBytes: c.DataRemaining,
+		Spent:              money{c.SpentMinor, "YER"},
+	}
+	if c.Email != nil {
+		out.Email = *c.Email
+	}
+	return out
+}
+
+// listCustomers answers GET /v1/admin/users.
+//
+// The route that did not exist. POST /v1/admin/users/{id}/role did, so a
+// role could be changed only by somebody who already knew a UUID — and
+// nothing in the system would tell them one.
+func (h *AdminHandler) listCustomers(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+
+	list, total, err := h.store.ListCustomers(r.Context(),
+		strings.TrimSpace(q.Get("q")), q.Get("role"), limit, offset)
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+
+	items := make([]customerRow, 0, len(list))
+	for _, c := range list {
+		items = append(items, toCustomerRow(c))
+	}
+
+	// total alongside the page, because the screen needs to say "showing 50
+	// of 812" and a client cannot work that out from a page it was handed.
+	OK(w, map[string]any{"items": items, "total": total})
+}
+
+func (h *AdminHandler) getCustomer(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		Fail(w, r, NotFound, "We could not find that customer.")
+		return
+	}
+
+	d, err := h.store.CustomerByID(r.Context(), id, localeOf(r))
+	if err != nil {
+		if errors.Is(err, store.ErrNoUser) {
+			Fail(w, r, NotFound, "We could not find that customer.")
+			return
+		}
+		FailInternal(w, r, h.log, err)
+		return
+	}
+
+	cards := make([]customerCard, 0, len(d.Cards))
+	for _, c := range d.Cards {
+		row := customerCard{
+			ID:                 c.ID.String(),
+			PackageName:        c.PackageName,
+			Status:             c.Status,
+			DataEntitledBytes:  c.DataEntitled,
+			DataUsedBytes:      c.DataUsed,
+			DataRemainingBytes: c.DataRemaining,
+			CreatedAt:          rfc3339(c.CreatedAt),
+			ForSomeoneElse:     c.ForSomeoneElse,
+		}
+		if c.ActivatedAt != nil {
+			s := rfc3339(*c.ActivatedAt)
+			row.ActivatedAt = &s
+		}
+		if c.ExpiresAt != nil {
+			s := rfc3339(*c.ExpiresAt)
+			row.ExpiresAt = &s
+		}
+		cards = append(cards, row)
+	}
+
+	OK(w, customerDetail{
+		customerRow:     toCustomerRow(d.CustomerRow),
+		Cards:           cards,
+		OrdersFulfilled: d.OrdersFulfilled,
+		OrdersPending:   d.OrdersPending,
+		Devices:         d.Devices,
+		OpenTickets:     d.OpenTickets,
+	})
 }
