@@ -1081,3 +1081,235 @@ func (a *Admin) ListAudit(ctx context.Context, f AuditFilter) ([]AuditRow, error
 	}
 	return out, rows.Err()
 }
+
+// ─── Customers ───────────────────────────────────────────────────────────
+//
+// ─── Why this did not exist ──────────────────────────────────────────────
+//
+// The dashboard had nine screens — operators, routers, sites, packages,
+// staff, statements, support, applications, audit — and every one of them is
+// about our side of the business. Nothing listed the people who pay us.
+//
+// The sharpest symptom was a pair of routes: POST /v1/admin/users/{id}/role
+// existed and GET /v1/admin/users did not, so a role could only be changed by
+// somebody who already knew a UUID. There was no way to find one.
+//
+// It also hid a real problem for months. One customer held eleven cards with
+// eleven gigabytes spread across them, unreachable because GET /cards/active
+// returns one card; a list showing "cards held" would have made that obvious
+// on any Tuesday.
+
+// CustomerRow is one customer as the list shows them.
+type CustomerRow struct {
+	ID        uuid.UUID
+	FullName  string
+	Phone     string
+	Email     *string
+	Role      string
+	Status    string
+	CreatedAt time.Time
+
+	// Cards they hold that can still be used, and what is left on them.
+	//
+	// DataRemaining is nil when any of those cards is unlimited: summing a
+	// limit with "no limit" gives a number that is smaller than the truth,
+	// and a support agent reading it would tell the customer something false.
+	LiveCards     int
+	DataRemaining *int64
+
+	// SpentMinor is what they have actually paid — fulfilled orders only.
+	// Counting pending ones would inflate every figure on the page by the
+	// twelve orders that have been stuck since October.
+	SpentMinor int64
+}
+
+// ListCustomers searches users by name, phone or email.
+//
+// `q` is matched case-insensitively against all three. Empty means everybody.
+// Role is filtered separately because "show me the suppliers" and "find this
+// person" are different questions asked from the same screen.
+func (a *Admin) ListCustomers(ctx context.Context, q, role string,
+	limit, offset int) ([]CustomerRow, int, error) {
+
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+
+	// ILIKE on three columns rather than a trigram index: twenty-one users
+	// today, and a sequential scan over a few thousand is still under a
+	// millisecond. The index is worth adding when a search gets slow, not
+	// before — and this comment is here so that is a decision and not an
+	// oversight.
+	const where = `
+		WHERE ($1 = '' OR u.full_name ILIKE '%%' || $1 || '%%'
+		              OR u.phone_e164 ILIKE '%%' || $1 || '%%'
+		              OR COALESCE(u.email, '') ILIKE '%%' || $1 || '%%')
+		  AND ($2 = '' OR u.role = $2)`
+
+	var total int
+	if err := a.p.db.QueryRow(ctx,
+		`SELECT count(*) FROM users u`+where, q, role).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count customers: %w", err)
+	}
+
+	// The three aggregates are subqueries rather than joins, because a join
+	// to cards and another to orders multiplies the rows and every count
+	// afterwards is wrong in a way that looks plausible.
+	const sel = `
+		SELECT u.id, u.full_name, u.phone_e164, u.email, u.role, u.status,
+		       u.created_at,
+		       (SELECT count(*) FROM cards c
+		         WHERE c.owner_user_id = u.id
+		           AND c.status IN ('active','unused')),
+		       (SELECT CASE WHEN bool_or(b.data_entitled IS NULL) THEN NULL
+		                    ELSE COALESCE(sum(b.data_entitled - b.data_used), 0) END
+		          FROM cards c JOIN card_balances b ON b.card_id = c.id
+		         WHERE c.owner_user_id = u.id
+		           AND c.status IN ('active','unused')),
+		       (SELECT COALESCE(sum(o.total_minor), 0) FROM orders o
+		         WHERE o.user_id = u.id AND o.status = 'fulfilled')
+		FROM users u` + where + `
+		ORDER BY u.created_at DESC
+		LIMIT $3 OFFSET $4`
+
+	rows, err := a.p.db.Query(ctx, sel, q, role, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list customers: %w", err)
+	}
+	defer rows.Close()
+
+	out := []CustomerRow{}
+	for rows.Next() {
+		var c CustomerRow
+		if err := rows.Scan(&c.ID, &c.FullName, &c.Phone, &c.Email, &c.Role,
+			&c.Status, &c.CreatedAt, &c.LiveCards, &c.DataRemaining,
+			&c.SpentMinor); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, c)
+	}
+	return out, total, rows.Err()
+}
+
+// CustomerCard is one of a customer's cards, as staff may see it.
+//
+// ─── What is deliberately not here ───────────────────────────────────────
+//
+// The code. There is no password in this system — aaa.Service says so:
+// "Either works, because there is no separate password" — so the code IS the
+// credential. A staff member who can read it can use that customer's
+// internet, and nothing afterwards could tell the two apart.
+//
+// internal/store already refuses to decrypt one, on purpose: "keeping the key
+// out of this layer means a query cannot leak one by accident." Putting codes
+// on an admin screen would undo that deliberately, to solve a problem support
+// does not have — a customer who cannot read their own code can be given a
+// new one with Rotate, which is one click and is audited.
+//
+// So: the id, the status, the balance, the dates. Never the code.
+type CustomerCard struct {
+	ID          uuid.UUID
+	PackageName string
+	Status      string
+
+	DataEntitled  *int64
+	DataUsed      int64
+	DataRemaining *int64
+
+	ActivatedAt *time.Time
+	ExpiresAt   *time.Time
+	CreatedAt   time.Time
+
+	// ForSomeoneElse marks a code bought as a gift, so a support agent
+	// looking at four cards knows which one is the customer's own.
+	ForSomeoneElse bool
+}
+
+// CustomerDetail is one customer and what they hold.
+type CustomerDetail struct {
+	CustomerRow
+	Cards []CustomerCard
+
+	// Counts rather than lists. A support agent needs to know an order
+	// history exists before deciding to open it, and loading every order for
+	// a three-year-old account to render one number is work nobody asked for.
+	OrdersFulfilled int
+	OrdersPending   int
+	Devices         int
+	OpenTickets     int
+}
+
+// CustomerByID is one customer, their cards and a few counts.
+func (a *Admin) CustomerByID(ctx context.Context, id uuid.UUID,
+	locale string) (CustomerDetail, error) {
+
+	var d CustomerDetail
+	const head = `
+		SELECT u.id, u.full_name, u.phone_e164, u.email, u.role, u.status,
+		       u.created_at,
+		       (SELECT count(*) FROM cards c
+		         WHERE c.owner_user_id = u.id
+		           AND c.status IN ('active','unused')),
+		       (SELECT CASE WHEN bool_or(b.data_entitled IS NULL) THEN NULL
+		                    ELSE COALESCE(sum(b.data_entitled - b.data_used), 0) END
+		          FROM cards c JOIN card_balances b ON b.card_id = c.id
+		         WHERE c.owner_user_id = u.id
+		           AND c.status IN ('active','unused')),
+		       (SELECT COALESCE(sum(o.total_minor), 0) FROM orders o
+		         WHERE o.user_id = u.id AND o.status = 'fulfilled'),
+		       (SELECT count(*) FROM orders o
+		         WHERE o.user_id = u.id AND o.status = 'fulfilled'),
+		       (SELECT count(*) FROM orders o
+		         WHERE o.user_id = u.id AND o.status = 'pending'),
+		       (SELECT count(*) FROM devices dv WHERE dv.user_id = u.id),
+		       (SELECT count(*) FROM support_tickets t
+		         WHERE t.user_id = u.id AND t.status <> 'closed')
+		FROM users u WHERE u.id = $1`
+
+	err := a.p.db.QueryRow(ctx, head, id).Scan(
+		&d.ID, &d.FullName, &d.Phone, &d.Email, &d.Role, &d.Status,
+		&d.CreatedAt, &d.LiveCards, &d.DataRemaining, &d.SpentMinor,
+		&d.OrdersFulfilled, &d.OrdersPending, &d.Devices, &d.OpenTickets)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CustomerDetail{}, ErrNoUser
+	}
+	if err != nil {
+		return CustomerDetail{}, fmt.Errorf("read customer: %w", err)
+	}
+
+	// Every card, including expired and replaced ones. The list screen counts
+	// only live ones; here the history is the point — "where did my gigabytes
+	// go" is answered by the replaced card above the current one.
+	const cardsQ = `
+		SELECT c.id,
+		       COALESCE(pk.name ->> $2, pk.name ->> 'en', pk.name ->> 'ar', ''),
+		       c.status, b.data_entitled, b.data_used,
+		       CASE WHEN b.data_entitled IS NULL THEN NULL
+		            ELSE greatest(b.data_entitled - b.data_used, 0) END,
+		       c.activated_at, c.expires_at, c.created_at, c.for_someone_else
+		FROM cards c
+		JOIN card_balances b ON b.card_id = c.id
+		LEFT JOIN packages pk ON pk.id = c.package_id
+		WHERE c.owner_user_id = $1
+		ORDER BY c.created_at DESC`
+
+	rows, err := a.p.db.Query(ctx, cardsQ, id, locale)
+	if err != nil {
+		return CustomerDetail{}, fmt.Errorf("read customer cards: %w", err)
+	}
+	defer rows.Close()
+
+	d.Cards = []CustomerCard{}
+	for rows.Next() {
+		var c CustomerCard
+		if err := rows.Scan(&c.ID, &c.PackageName, &c.Status,
+			&c.DataEntitled, &c.DataUsed, &c.DataRemaining,
+			&c.ActivatedAt, &c.ExpiresAt, &c.CreatedAt,
+			&c.ForSomeoneElse); err != nil {
+			return CustomerDetail{}, err
+		}
+		d.Cards = append(d.Cards, c)
+	}
+	return d, rows.Err()
+}

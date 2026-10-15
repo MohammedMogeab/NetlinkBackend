@@ -94,6 +94,22 @@ var adminRoutes = []struct {
 	path   string
 	lowest string // "staff" or "admin"
 }{
+	// Customers.
+	//
+	// staff for both, and the reasoning is the same as the support queue:
+	// answering "where did my gigabytes go" needs the cards, and the queue
+	// already hands staff this customer's name, phone and card id.
+	//
+	// What keeps it at staff rather than admin is what the response leaves
+	// out. It carries no code — there is no password in this system, so a
+	// code is the whole credential and a staff member who could read one
+	// could use that customer's internet indistinguishably from them. With
+	// the code absent, this is the same class of information staff already
+	// hold, and putting it behind admin would only push support to ask an
+	// admin to read it out loud instead.
+	{"GET", "/v1/admin/users", "staff"},
+	{"GET", "/v1/admin/users/" + uuid.Nil.String(), "staff"},
+
 	{"POST", "/v1/admin/operators", "admin"},
 	{"GET", "/v1/admin/operators", "staff"},
 	{"GET", "/v1/admin/operators/" + uuid.Nil.String(), "staff"},

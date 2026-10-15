@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -290,5 +291,181 @@ func TestACardsPackageNameFollowsTheRequestedLanguage(t *testing.T) {
 	}
 	if rec.Card.PackageName != "5 GB" {
 		t.Errorf("an unknown locale gave %q, want the English name", rec.Card.PackageName)
+	}
+}
+
+// ─── The customers screen ────────────────────────────────────────────────
+
+// What the dashboard shows about a customer, and the arithmetic behind it.
+//
+// ─── Why this is tested against a real database ──────────────────────────
+//
+// The whole value of the screen is three aggregates — cards held, data left,
+// money spent — and every one of them is a subquery that can be wrong in a
+// way that still renders. A join instead of a subquery multiplies rows and
+// inflates the spend; counting every card instead of live ones tells support
+// a customer has eleven codes when two of them were replaced by top-ups.
+//
+// A fake store cannot get SQL arithmetic wrong, so a fake store proves
+// nothing here.
+func TestTheCustomersScreenCountsWhatItSays(t *testing.T) {
+	g := giftStore(t)
+	ctx := context.Background()
+	a := g.f.pg.Admin()
+	buyer := newUser(t, g.f)
+
+	// Two live cards and one that a top-up replaced. The replaced one must
+	// not be counted as held, and its balance must not be counted as left.
+	live := g.buy(t, buyer, false)
+	g.buy(t, buyer, true)
+	dead := g.buy(t, buyer, false)
+
+	// Both columns, because cards_replaced_points_forward refuses a replaced
+	// card with no successor. The first draft of this test set only the
+	// status and the database stopped it — which is the constraint doing
+	// exactly its job: a replaced card that points nowhere is a customer
+	// whose balance went somewhere nobody can name.
+	if _, err := g.f.pool.Exec(ctx,
+		`UPDATE cards SET status = 'replaced', replaced_by_card_id = $2
+		 WHERE id = $1`, dead, live); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, total, err := a.ListCustomers(ctx, "", "", 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total < 1 {
+		t.Fatalf("total = %d, want at least the customer we just made", total)
+	}
+
+	var got *store.CustomerRow
+	for i := range rows {
+		if rows[i].ID == buyer {
+			got = &rows[i]
+		}
+	}
+	if got == nil {
+		t.Fatal("the customer we just created is not in the list")
+	}
+
+	if got.LiveCards != 2 {
+		t.Errorf("liveCards = %d, want 2 — a replaced card is not one the "+
+			"customer holds, and counting it tells support they have a code "+
+			"that stopped working", got.LiveCards)
+	}
+
+	// Three purchases at 150000 each. IssueCard marks the order fulfilled in
+	// the same transaction that writes the card — orders.go:274 — so all
+	// three count.
+	//
+	// The first draft of this test asserted zero, on the assumption that buy()
+	// left the orders at 'paid'. It did not; the test was wrong and the code
+	// was right. Worth leaving the correction visible: "spent" is the one
+	// number on this screen somebody will quote back to a customer, and a
+	// test that agrees with a wrong guess is worse than no test.
+	if got.SpentMinor != 450000 {
+		t.Errorf("spent = %d, want 450000 (3 fulfilled orders at 150000)",
+			got.SpentMinor)
+	}
+
+	// And a card that was replaced must not add its balance to what is left.
+	if got.DataRemaining == nil {
+		t.Fatal("dataRemaining is nil, but no card here is unlimited")
+	}
+	if want := int64(2) << 30; *got.DataRemaining != want {
+		t.Errorf("dataRemaining = %d, want %d — two live cards at 1 GiB. "+
+			"Counting the replaced one would tell support the customer has "+
+			"data behind a code that stopped working.", *got.DataRemaining, want)
+	}
+}
+
+// Searching is how anybody reaches a customer at all.
+func TestCustomersCanBeFoundByPhoneAndName(t *testing.T) {
+	g := giftStore(t)
+	ctx := context.Background()
+	a := g.f.pg.Admin()
+	buyer := newUser(t, g.f)
+
+	var name, phone string
+	if err := g.f.pool.QueryRow(ctx,
+		`SELECT full_name, phone_e164 FROM users WHERE id = $1`, buyer).
+		Scan(&name, &phone); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		what  string
+		query string
+	}{
+		{"the whole phone number", phone},
+		// The last digits are what somebody reads off a support chat.
+		{"part of the phone number", phone[len(phone)-6:]},
+		{"the name", name},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			rows, _, err := a.ListCustomers(ctx, tc.query, "", 50, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range rows {
+				if r.ID == buyer {
+					return
+				}
+			}
+			t.Errorf("searching %q did not find the customer", tc.query)
+		})
+	}
+}
+
+// The detail screen shows every card, including the dead ones.
+//
+// "Where did my gigabytes go" is answered by the replaced card sitting above
+// the current one, so filtering history out of the history would remove the
+// reason to open the page.
+func TestACustomersDetailKeepsTheirWholeCardHistory(t *testing.T) {
+	g := giftStore(t)
+	ctx := context.Background()
+	a := g.f.pg.Admin()
+	buyer := newUser(t, g.f)
+
+	live := g.buy(t, buyer, false)
+	dead := g.buy(t, buyer, false)
+	if _, err := g.f.pool.Exec(ctx,
+		`UPDATE cards SET status = 'replaced', replaced_by_card_id = $2
+		 WHERE id = $1`, dead, live); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := a.CustomerByID(ctx, buyer, "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(d.Cards) != 2 {
+		t.Fatalf("%d cards on the detail screen, want 2 including the replaced one", len(d.Cards))
+	}
+	if d.LiveCards != 1 {
+		t.Errorf("liveCards = %d, want 1", d.LiveCards)
+	}
+
+	seen := map[uuid.UUID]string{}
+	for _, c := range d.Cards {
+		seen[c.ID] = c.Status
+	}
+	if seen[live] != "unused" {
+		t.Errorf("the live card reads %q", seen[live])
+	}
+	if seen[dead] != "replaced" {
+		t.Errorf("the replaced card reads %q", seen[dead])
+	}
+}
+
+// A customer who does not exist is not found, rather than an empty page.
+func TestAnUnknownCustomerIsNotFound(t *testing.T) {
+	g := giftStore(t)
+	_, err := g.f.pg.Admin().CustomerByID(context.Background(), uuid.New(), "en")
+	if !errors.Is(err, store.ErrNoUser) {
+		t.Errorf("got %v, want ErrNoUser", err)
 	}
 }
