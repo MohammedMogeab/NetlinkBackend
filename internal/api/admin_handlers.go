@@ -259,6 +259,21 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	mux.Handle("GET /v1/admin/users/{id}",
 		staff(perm(PermUsersRead)(http.HandlerFunc(h.getCustomer))))
 
+	// ─── Broadcasts ──────────────────────────────────────────────────────
+	//
+	// staff with notifications.send, not admin. The decision about who may
+	// send is exactly what the permission is for, and making it admin-only
+	// would mean every marketing message needs an administrator — which ends
+	// with somebody being made an admin so they can do their job.
+	//
+	// The preview carries the same permission as the send. Knowing how many
+	// customers would receive a given message is a business figure, and
+	// there is no reason to let somebody read it who cannot act on it.
+	mux.Handle("POST /v1/admin/notifications/preview",
+		staff(perm(PermNotificationsSend)(http.HandlerFunc(h.previewBroadcast))))
+	mux.Handle("POST /v1/admin/notifications",
+		staff(perm(PermNotificationsSend)(write(http.HandlerFunc(h.sendBroadcast)))))
+
 	// ─── Permissions ─────────────────────────────────────────────────────
 	//
 	// admin for all three, and not negotiable: whoever can grant permissions
@@ -1881,4 +1896,120 @@ func (h *AdminHandler) setPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	OK(w, map[string]any{"permissions": list})
+}
+
+// ─── Broadcasts ──────────────────────────────────────────────────────────
+
+type broadcastRequest struct {
+	// "promo" or "system". promo respects the customer's opt-out; system
+	// does not, because a service announcement is not something anybody
+	// opted into receiving.
+	Type string `json:"type"`
+
+	// "all", "active" or "inactive".
+	Audience string `json:"audience"`
+
+	TitleAr string `json:"titleAr"`
+	TitleEn string `json:"titleEn"`
+	BodyAr  string `json:"bodyAr"`
+	BodyEn  string `json:"bodyEn"`
+
+	// Optional, e.g. netlink://packages. Where tapping the notification goes.
+	DeepLink string `json:"deepLink"`
+}
+
+var broadcastTypes = map[string]bool{"promo": true, "system": true}
+var broadcastAudiences = map[string]bool{"all": true, "active": true, "inactive": true}
+
+// validate checks the shape before anything is counted or written.
+//
+// Both languages are required rather than optional. A notification row
+// carries title_ar and title_en and the bell picks one by the phone's
+// locale — so a message sent with only Arabic renders as an empty line to
+// every customer reading the app in English, with nothing logged.
+func (b broadcastRequest) validate() map[string]string {
+	bad := map[string]string{}
+
+	if !broadcastTypes[b.Type] {
+		bad["type"] = "must be promo or system"
+	}
+	if !broadcastAudiences[b.Audience] {
+		bad["audience"] = "must be all, active or inactive"
+	}
+	for field, v := range map[string]string{
+		"titleAr": b.TitleAr, "titleEn": b.TitleEn,
+		"bodyAr": b.BodyAr, "bodyEn": b.BodyEn,
+	} {
+		if strings.TrimSpace(v) == "" {
+			bad[field] = "is required"
+		}
+	}
+	return bad
+}
+
+func (b broadcastRequest) toStore() store.Broadcast {
+	return store.Broadcast{
+		Type:     b.Type,
+		Audience: b.Audience,
+		TitleAr:  strings.TrimSpace(b.TitleAr),
+		TitleEn:  strings.TrimSpace(b.TitleEn),
+		BodyAr:   strings.TrimSpace(b.BodyAr),
+		BodyEn:   strings.TrimSpace(b.BodyEn),
+		DeepLink: strings.TrimSpace(b.DeepLink),
+	}
+}
+
+// previewBroadcast answers "how many people would get this".
+//
+// Its own endpoint, and the screen must call it before the send button does
+// anything. There is no undo on a broadcast: once ten thousand phones have
+// buzzed, the only remedy is a second message apologising for the first.
+func (h *AdminHandler) previewBroadcast(w http.ResponseWriter, r *http.Request) {
+	var body broadcastRequest
+	if !decode(w, r, &body) {
+		return
+	}
+	if bad := body.validate(); len(bad) > 0 {
+		FailWith(w, r, ValidationFailed, "Please check the message.", bad)
+		return
+	}
+
+	n, err := h.store.CountBroadcastAudience(r.Context(), body.toStore())
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+
+	OK(w, map[string]any{"recipients": n})
+}
+
+func (h *AdminHandler) sendBroadcast(w http.ResponseWriter, r *http.Request) {
+	var body broadcastRequest
+	if !decode(w, r, &body) {
+		return
+	}
+	if bad := body.validate(); len(bad) > 0 {
+		FailWith(w, r, ValidationFailed, "Please check the message.", bad)
+		return
+	}
+
+	sent, err := h.store.SendBroadcast(r.Context(), actorOf(r), body.toStore())
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+
+	// Logged at the server too, not only in the audit table. A broadcast is
+	// the one action where somebody reading production logs after the fact
+	// should not have to open a database to find out what happened.
+	h.log.Info("broadcast sent",
+		slog.String("type", body.Type),
+		slog.String("audience", body.Audience),
+		slog.Int("recipients", sent))
+
+	// `recipients` is how many will see it in the bell. It is NOT how many
+	// phones will buzz — that depends on who has installed the app and
+	// allowed notifications, and the push worker reports on that separately.
+	// Naming it precisely here keeps the screen honest.
+	OK(w, map[string]any{"recipients": sent})
 }
