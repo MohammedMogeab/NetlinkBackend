@@ -137,6 +137,14 @@ const (
 	UserRoleChanged = "user.role_changed"
 	ConfigSynced    = "config.synced"
 
+	// What one staff member is allowed to touch.
+	//
+	// before and after both carry the whole set rather than the difference,
+	// because the question asked later is "what could this person do on the
+	// day it happened", and a list of individual grants spread over months
+	// does not answer it without replaying all of them in order.
+	PermissionsChanged = "staff.permissions_changed"
+
 	// The supplier's money. Every one of these moves a wallet, which is why
 	// they are audited at all: a balance is a number, and a number nobody can
 	// explain the history of is a number a supplier will eventually dispute.

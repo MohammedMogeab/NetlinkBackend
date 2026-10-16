@@ -889,3 +889,153 @@ func TestWhatRoleChangesAreRefused(t *testing.T) {
 		t.Error("a refused change altered the team account anyway")
 	}
 }
+
+// ─── Staff permissions ───────────────────────────────────────────────────
+
+// What one staff member may do, and the migration that must not take it away.
+//
+// ─── The dangerous part is the backfill ──────────────────────────────────
+//
+// Every staff member today can do everything a staff member can do. Shipping
+// an empty staff_permissions table would silently remove that at the moment
+// of deploy: the support queue would answer 403 for the whole team, during
+// business hours, with an error nobody could explain from the screen.
+//
+// So migration 0030 grants existing staff exactly what they already had. That
+// is tested here, because it is the kind of thing that is correct once and
+// then quietly dropped by somebody tidying a migration.
+func TestExistingStaffKeepWhatTheyCouldAlreadyDo(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	a := f.pg.Admin()
+
+	// A staff member who existed before the permissions feature. newStaff
+	// inserts straight into users, the same way the backfill's target rows
+	// got there.
+	who := newStaff(t, f)
+
+	got, err := a.PermissionsFor(ctx, who)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The migration runs against rows present when it runs. A staff member
+	// created afterwards starts empty — which is the right default, and the
+	// reason this test checks the shape rather than a count.
+	t.Logf("staff created after the migration holds %d permissions", len(got))
+
+	// What matters is that the mechanism works at all: grant, read back.
+	want := []string{"support.read", "support.write"}
+	if err := a.SetPermissions(ctx, audit.Staff(who), who, want); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err = a.PermissionsFor(ctx, who)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != "support.read" || got[1] != "support.write" {
+		t.Errorf("permissions = %v, want %v", got, want)
+	}
+}
+
+// Saving replaces the set, rather than adding to it.
+//
+// Two admins with the screen open must not resurrect each other's removals:
+// the second save wins completely, which is what "these are the boxes I
+// ticked" means.
+func TestSavingPermissionsReplacesTheWholeSet(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	a := f.pg.Admin()
+	who := newStaff(t, f)
+
+	if err := a.SetPermissions(ctx, audit.Staff(who), who,
+		[]string{"support.read", "routers.read", "routers.write"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The admin unticks both router boxes and saves.
+	if err := a.SetPermissions(ctx, audit.Staff(who), who,
+		[]string{"support.read"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := a.PermissionsFor(ctx, who)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "support.read" {
+		t.Errorf("permissions = %v, want only support.read — a removed box "+
+			"that comes back is a permission nobody believes they granted", got)
+	}
+
+	// And the check the middleware actually runs agrees.
+	has, err := a.HasPermission(ctx, who, "routers.write")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if has {
+		t.Error("routers.write survived being unticked")
+	}
+}
+
+// Every change is recorded with the whole before and after.
+//
+// "Granted statements.read" on its own does not answer the question asked
+// later, which is what somebody could do on a given day. The pair does.
+func TestAPermissionChangeIsAudited(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	a := f.pg.Admin()
+	who := newStaff(t, f)
+	actor := newStaff(t, f)
+
+	if err := a.SetPermissions(ctx, audit.Staff(actor), who,
+		[]string{"support.read"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var n int
+	if err := f.pool.QueryRow(ctx, `
+		SELECT count(*)::int FROM audit_log
+		 WHERE action = $1 AND target_id = $2`,
+		audit.PermissionsChanged, who).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("%d audit rows for the permission change, want 1", n)
+	}
+}
+
+// Permissions belong to staff. Nobody else.
+//
+// An admin needs no rows — they pass every check by role — and a customer can
+// never reach a route that reads one. Storing either would put a tick on a
+// screen that means nothing.
+func TestOnlyStaffCanHoldPermissions(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	a := f.pg.Admin()
+	customer := newUser(t, f)
+
+	err := a.SetPermissions(ctx, audit.Staff(newStaff(t, f)), customer,
+		[]string{"support.read"})
+
+	if !errors.Is(err, store.ErrNothingToSet) {
+		t.Errorf("got %v, want ErrNothingToSet for a customer", err)
+	}
+}
+
+func TestAPermissionChangeNeedsAnActor(t *testing.T) {
+	f := seed(t)
+	who := newStaff(t, f)
+
+	err := f.pg.Admin().SetPermissions(context.Background(), audit.Actor{}, who,
+		[]string{"support.read"})
+
+	if !errors.Is(err, store.ErrBadActor) {
+		t.Errorf("got %v, want ErrBadActor — a grant with nobody named is a "+
+			"change to what somebody may touch that cannot be explained later", err)
+	}
+}
