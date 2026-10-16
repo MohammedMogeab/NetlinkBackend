@@ -1461,3 +1461,137 @@ func permissionsIn(ctx context.Context, q pgx.Tx, userID uuid.UUID) ([]string, e
 	}
 	return out, rows.Err()
 }
+
+// ─── Broadcasts ──────────────────────────────────────────────────────────
+//
+// Writing a notification to many customers at once.
+//
+// ─── Why this is only an INSERT ──────────────────────────────────────────
+//
+// Nothing here talks to Expo. jobs.PushNotifications already reads
+// notifications that have not been pushed and sends them, fifty at a time,
+// handling dead tokens and receipts. A broadcast that pushed directly would
+// be a second delivery path with its own bugs, and the bell would disagree
+// with the banner.
+//
+// So a broadcast writes rows. The worker notices within a minute.
+
+// Broadcast is one message to many customers.
+type Broadcast struct {
+	// Type is 'promo' or 'system', and the difference is whether the
+	// customer's opt-out applies. A promotion a customer switched off must
+	// not arrive; a service announcement is not something they opted into
+	// receiving in the first place, and "we are down tonight" is not
+	// marketing.
+	Type string
+
+	// Audience is 'all', 'active' or 'inactive'.
+	Audience string
+
+	TitleAr, TitleEn string
+	BodyAr, BodyEn   string
+	DeepLink         string
+}
+
+// broadcastWhere is the one predicate that decides who receives this.
+//
+// Shared by the count and the insert, deliberately: a preview that showed a
+// different number from what was then sent would be worse than no preview,
+// because it is the number somebody approves before pressing send.
+//
+// $1 is the type, $2 the audience.
+const broadcastWhere = `
+	FROM users u
+	WHERE u.role = 'customer'
+	  AND u.status = 'active'
+	  AND ($1 <> 'promo' OR u.alert_promotions)
+	  AND ($2 = 'all'
+	       OR ($2 = 'active' AND EXISTS (
+	             SELECT 1 FROM cards c
+	              WHERE c.owner_user_id = u.id
+	                AND c.status IN ('active','unused')))
+	       OR ($2 = 'inactive' AND NOT EXISTS (
+	             SELECT 1 FROM cards c
+	              WHERE c.owner_user_id = u.id
+	                AND c.status IN ('active','unused'))))`
+
+// CountBroadcastAudience is the preview: how many customers would receive it.
+func (a *Admin) CountBroadcastAudience(ctx context.Context, b Broadcast) (int, error) {
+	var n int
+	err := a.p.db.QueryRow(ctx,
+		`SELECT count(*)::int `+broadcastWhere, b.Type, b.Audience).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count the audience: %w", err)
+	}
+	return n, nil
+}
+
+// SendBroadcast writes the notification to everybody in the audience.
+//
+// Returns how many rows were written, which is the number of people who will
+// see it in the bell — not the number of phones that will buzz. Those are
+// different, and the difference is every customer who has not installed the
+// app or has notifications switched off at the OS level. Reporting the first
+// as if it were the second is the mistake this whole codebase keeps making.
+func (a *Admin) SendBroadcast(ctx context.Context, actor audit.Actor,
+	b Broadcast) (int, error) {
+
+	if !actor.Valid() {
+		return 0, ErrBadActor
+	}
+
+	tx, err := a.p.db.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+
+	// One statement rather than a row at a time. A broadcast to ten thousand
+	// customers as ten thousand round trips is a minute of held transaction,
+	// and a partial failure halfway through would leave some people notified
+	// and no way to tell who.
+	//
+	// gen_random_uuid rather than the uuid.NewV7 used elsewhere: the ids are
+	// generated inside the database because the rows are, and the list query
+	// orders by (created_at, id) where created_at leads, so time-ordering the
+	// id buys nothing here.
+	const ins = `
+		INSERT INTO notifications
+			(id, user_id, type, title_ar, title_en, body_ar, body_en, deep_link)
+		SELECT gen_random_uuid(), u.id, $1, $3, $4, $5, $6, NULLIF($7, '')
+		` + broadcastWhere
+
+	tag, err := tx.Exec(ctx, ins, b.Type, b.Audience,
+		b.TitleAr, b.TitleEn, b.BodyAr, b.BodyEn, b.DeepLink)
+	if err != nil {
+		return 0, fmt.Errorf("write the broadcast: %w", err)
+	}
+	sent := int(tag.RowsAffected())
+
+	// Audited with the message itself, not just the count.
+	//
+	// This is the only write in the system that reaches people outside the
+	// company and cannot be recalled. "A promo went to 8,000 customers on
+	// Tuesday" is not enough six months later; what it said is the thing
+	// somebody will be asked about.
+	e := actor.Entry(audit.BroadcastSent)
+	e.TargetType = "broadcast"
+	e.After = map[string]any{
+		"type":       b.Type,
+		"audience":   b.Audience,
+		"recipients": sent,
+		"titleAr":    b.TitleAr,
+		"titleEn":    b.TitleEn,
+		"bodyAr":     b.BodyAr,
+		"bodyEn":     b.BodyEn,
+		"deepLink":   b.DeepLink,
+	}
+	if err := audit.Log(ctx, tx, e); err != nil {
+		return 0, fmt.Errorf("record the broadcast: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return sent, nil
+}

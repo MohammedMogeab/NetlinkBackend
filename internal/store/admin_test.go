@@ -1039,3 +1039,186 @@ func TestAPermissionChangeNeedsAnActor(t *testing.T) {
 			"change to what somebody may touch that cannot be explained later", err)
 	}
 }
+
+// ─── Broadcasts ──────────────────────────────────────────────────────────
+
+// Who receives a message, and the promise that the preview told the truth.
+//
+// ─── Why the preview and the send share one predicate ────────────────────
+//
+// The number on the confirm dialog is what somebody approves. If the send
+// then reached a different set, the approval meant nothing — and a broadcast
+// is the only write here that cannot be undone. So the count and the insert
+// run the same WHERE clause, and these tests check they agree rather than
+// checking each in isolation.
+func broadcastFixture(t *testing.T) (*fixture, uuid.UUID, uuid.UUID) {
+	t.Helper()
+	f := seed(t)
+
+	// One customer who allows promotions, one who does not. The default is
+	// false — migration 0027 says so — so the opt-in has to be set.
+	wants := newUser(t, f)
+	exec(t, f.pool, `UPDATE users SET alert_promotions = true WHERE id = $1`, wants)
+
+	doesNot := newUser(t, f)
+	return f, wants, doesNot
+}
+
+func TestAPromoSkipsCustomersWhoTurnedThemOff(t *testing.T) {
+	f, wants, doesNot := broadcastFixture(t)
+	ctx := context.Background()
+	a := f.pg.Admin()
+
+	b := store.Broadcast{
+		Type: "promo", Audience: "all",
+		TitleAr: "عرض", TitleEn: "Offer",
+		BodyAr: "خصم", BodyEn: "Discount",
+	}
+
+	n, err := a.CountBroadcastAudience(ctx, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sent, err := a.SendBroadcast(ctx, audit.Staff(newStaff(t, f)), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if sent != n {
+		t.Errorf("preview said %d, send reached %d. The number on the confirm "+
+			"dialog is what somebody approves, and a broadcast cannot be "+
+			"recalled.", n, sent)
+	}
+
+	got := notifiedUsers(t, f, "promo")
+	if !got[wants] {
+		t.Error("a customer who opted in did not receive the promo")
+	}
+	if got[doesNot] {
+		t.Error("a customer who did NOT opt in received a promo. " +
+			"alert_promotions is off by default and that default is a promise.")
+	}
+}
+
+// A service announcement ignores the marketing opt-out, on purpose.
+//
+// "We are down tonight" is not something anybody opted into receiving, and a
+// customer who switched off offers has not asked to be left uninformed about
+// the service they paid for.
+func TestASystemMessageReachesEverybody(t *testing.T) {
+	f, wants, doesNot := broadcastFixture(t)
+	ctx := context.Background()
+
+	_, err := f.pg.Admin().SendBroadcast(ctx, audit.Staff(newStaff(t, f)),
+		store.Broadcast{
+			Type: "system", Audience: "all",
+			TitleAr: "صيانة", TitleEn: "Maintenance",
+			BodyAr: "الليلة", BodyEn: "Tonight",
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := notifiedUsers(t, f, "system")
+	for who, label := range map[uuid.UUID]string{
+		wants: "opted in", doesNot: "opted out of promotions",
+	} {
+		if !got[who] {
+			t.Errorf("the customer who %s did not get the service message", label)
+		}
+	}
+}
+
+// Targeting by whether they currently hold a usable card.
+func TestABroadcastCanTargetCustomersWithNoActiveCard(t *testing.T) {
+	g := giftStore(t)
+	ctx := context.Background()
+	a := g.f.pg.Admin()
+
+	withCard := newUser(t, g.f)
+	g.buy(t, withCard, false)
+
+	without := newUser(t, g.f)
+
+	_, err := a.SendBroadcast(ctx, audit.Staff(newStaff(t, g.f)),
+		store.Broadcast{
+			Type: "system", Audience: "inactive",
+			TitleAr: "عد", TitleEn: "Come back",
+			BodyAr: "لديك عرض", BodyEn: "We have an offer",
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := notifiedUsers(t, g.f, "system")
+	if got[withCard] {
+		t.Error("a customer holding a live card got the win-back message")
+	}
+	if !got[without] {
+		t.Error("the customer with no card did not get it")
+	}
+}
+
+// The text is in the audit row, not only the count.
+func TestABroadcastIsAuditedWithWhatItSaid(t *testing.T) {
+	f, _, _ := broadcastFixture(t)
+	ctx := context.Background()
+
+	if _, err := f.pg.Admin().SendBroadcast(ctx, audit.Staff(newStaff(t, f)),
+		store.Broadcast{
+			Type: "system", Audience: "all",
+			TitleAr: "عنوان", TitleEn: "A title",
+			BodyAr: "نص", BodyEn: "Some body",
+		}); err != nil {
+		t.Fatal(err)
+	}
+
+	var after string
+	if err := f.pool.QueryRow(ctx, `
+		SELECT after::text FROM audit_log
+		 WHERE action = $1 ORDER BY at DESC LIMIT 1`,
+		audit.BroadcastSent).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{"A title", "Some body", "system", "all"} {
+		if !strings.Contains(after, want) {
+			t.Errorf("the audit row does not mention %q. Six months later the "+
+				"question is what it said, not how many got it.", want)
+		}
+	}
+}
+
+func TestABroadcastNeedsAnActor(t *testing.T) {
+	f, _, _ := broadcastFixture(t)
+
+	_, err := f.pg.Admin().SendBroadcast(context.Background(), audit.Actor{},
+		store.Broadcast{Type: "system", Audience: "all",
+			TitleAr: "x", TitleEn: "x", BodyAr: "x", BodyEn: "x"})
+
+	if !errors.Is(err, store.ErrBadActor) {
+		t.Errorf("got %v, want ErrBadActor", err)
+	}
+}
+
+// notifiedUsers is who holds a notification of this type.
+func notifiedUsers(t *testing.T, f *fixture, kind string) map[uuid.UUID]bool {
+	t.Helper()
+	rows, err := f.pool.Query(context.Background(),
+		`SELECT user_id FROM notifications WHERE type = $1`, kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+
+	out := map[uuid.UUID]bool{}
+	for rows.Next() {
+		var u uuid.UUID
+		if err := rows.Scan(&u); err != nil {
+			t.Fatal(err)
+		}
+		out[u] = true
+	}
+	return out
+}

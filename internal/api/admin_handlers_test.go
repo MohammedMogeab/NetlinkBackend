@@ -94,6 +94,16 @@ var adminRoutes = []struct {
 	path   string
 	lowest string // "staff" or "admin"
 }{
+	// Broadcasts.
+	//
+	// staff, gated by notifications.send, which nobody holds until an admin
+	// grants it. Admin-only would mean every marketing message needs an
+	// administrator, and that ends with somebody being made admin to do
+	// their job — which is the failure this whole permission system exists
+	// to avoid.
+	{"POST", "/v1/admin/notifications/preview", "staff"},
+	{"POST", "/v1/admin/notifications", "staff"},
+
 	// Permissions.
 	//
 	// admin for all three, and not negotiable: whoever can grant permissions

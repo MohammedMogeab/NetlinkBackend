@@ -145,6 +145,14 @@ const (
 	// does not answer it without replaying all of them in order.
 	PermissionsChanged = "staff.permissions_changed"
 
+	// A message sent to customers.
+	//
+	// The only write in the system that reaches people outside the company
+	// and cannot be recalled, which is why `after` carries the text and not
+	// only the count. "A promo went to 8,000 people on Tuesday" is not the
+	// question anybody asks six months later.
+	BroadcastSent = "notification.broadcast_sent"
+
 	// The supplier's money. Every one of these moves a wallet, which is why
 	// they are audited at all: a balance is a number, and a number nobody can
 	// explain the history of is a number a supplier will eventually dispute.
