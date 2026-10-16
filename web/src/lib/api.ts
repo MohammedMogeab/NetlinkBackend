@@ -545,6 +545,74 @@ export interface TicketQueue {
   oldestOpenHours?: number;
 }
 
+/* ── Customers ────────────────────────────────────────────────────────── */
+
+export interface CustomerRow {
+  id: string;
+  fullName: string;
+  phone: string;
+  email?: string;
+  role: string;
+  status: string;
+  createdAt: string;
+
+  /** Cards that can still be used. A replaced or expired one is not counted. */
+  liveCards: number;
+
+  /**
+   * null means at least one card is UNLIMITED, not zero.
+   *
+   * Summing a limit with "no limit" gives a number smaller than the truth, so
+   * the server refuses to guess. Render it as "unlimited", never as 0 B.
+   */
+  dataRemainingBytes: number | null;
+
+  spent: { amount: number; currency: string };
+}
+
+export interface CustomerCard {
+  id: string;
+  packageName: string;
+  status: string;
+  dataEntitledBytes: number | null;
+  dataUsedBytes: number;
+  dataRemainingBytes: number | null;
+  activatedAt: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  /** Bought as a gift, so support can tell it from the customer's own. */
+  forSomeoneElse: boolean;
+}
+
+export interface CustomerDetail extends CustomerRow {
+  cards: CustomerCard[];
+  ordersFulfilled: number;
+  ordersPending: number;
+  devices: number;
+  openTickets: number;
+}
+
+/* ── Permissions ──────────────────────────────────────────────────────── */
+
+export interface PermissionInfo {
+  key: string;
+  group: string;
+  /** What this actually exposes. Shown beside the checkbox, not hidden. */
+  description: string;
+}
+
+/* ── Broadcasts ───────────────────────────────────────────────────────── */
+
+export interface BroadcastInput {
+  type: 'promo' | 'system';
+  audience: 'all' | 'active' | 'inactive';
+  titleAr: string;
+  titleEn: string;
+  bodyAr: string;
+  bodyEn: string;
+  deepLink?: string;
+}
+
 export const api = {
 
   /**
@@ -843,6 +911,60 @@ export const api = {
 
     retire: (id: string, reason?: string) =>
       request<void>(`/v1/admin/packages/${id}/retire`, { method: 'POST', body: {}, reason }),
+  },
+
+  customers: {
+    list: (filter: { q?: string; role?: string; limit?: number; offset?: number } = {}) =>
+      request<{ items: CustomerRow[]; total: number }>(
+        `/v1/admin/users${query(filter)}`,
+      ),
+
+    get: (id: string) => request<CustomerDetail>(`/v1/admin/users/${id}`),
+
+    permissions: (id: string) =>
+      request<{ permissions: string[] }>(`/v1/admin/users/${id}/permissions`),
+
+    /**
+     * The WHOLE set, not a change to it.
+     *
+     * Two admins with the screen open must not resurrect each other's
+     * removals: the second save wins completely, which is what "these are the
+     * boxes I ticked" means.
+     */
+    setPermissions: (id: string, permissions: string[], reason?: string) =>
+      request<{ permissions: string[] }>(`/v1/admin/users/${id}/permissions`, {
+        method: 'PUT',
+        body: { permissions },
+        reason,
+      }),
+  },
+
+  permissions: {
+    catalogue: () => request<PermissionInfo[]>('/v1/admin/permissions'),
+  },
+
+  notifications: {
+    /**
+     * How many customers would receive this. Call it before sending, always:
+     * a broadcast cannot be recalled, and this number is what the person
+     * pressing the button is approving.
+     */
+    preview: (input: BroadcastInput) =>
+      request<{ recipients: number }>('/v1/admin/notifications/preview', {
+        method: 'POST',
+        body: input,
+      }),
+
+    /**
+     * `recipients` is how many will see it in the bell — NOT how many phones
+     * will buzz. Those differ by everyone who has not installed the app.
+     */
+    send: (input: BroadcastInput, reason?: string) =>
+      request<{ recipients: number }>('/v1/admin/notifications', {
+        method: 'POST',
+        body: input,
+        reason,
+      }),
   },
 
   staff: {
