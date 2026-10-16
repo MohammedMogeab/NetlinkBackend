@@ -1313,3 +1313,151 @@ func (a *Admin) CustomerByID(ctx context.Context, id uuid.UUID,
 	}
 	return d, rows.Err()
 }
+
+// ─── Staff permissions ───────────────────────────────────────────────────
+
+// PermissionsFor returns everything one staff member has been granted.
+//
+// An empty slice is a real answer, not an error: a staff member created
+// after migration 0030 starts with nothing until an admin grants something.
+func (a *Admin) PermissionsFor(ctx context.Context, userID uuid.UUID) ([]string, error) {
+	const q = `SELECT permission FROM staff_permissions
+	            WHERE user_id = $1 ORDER BY permission`
+
+	rows, err := a.p.db.Query(ctx, q, userID)
+	if err != nil {
+		return nil, fmt.Errorf("read permissions: %w", err)
+	}
+	defer rows.Close()
+
+	out := []string{}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// HasPermission answers the question the middleware asks on every request.
+//
+// ─── Why this does not consider the role ─────────────────────────────────
+//
+// It answers only "is this row present". Whether an admin bypasses the check
+// is a decision for the caller, and keeping it there means this function
+// cannot be the reason an admin is locked out — the bypass is one `if` in
+// middleware that is read every time somebody looks at the route, rather
+// than a branch buried in SQL.
+func (a *Admin) HasPermission(ctx context.Context, userID uuid.UUID,
+	permission string) (bool, error) {
+
+	const q = `SELECT EXISTS (
+	             SELECT 1 FROM staff_permissions
+	              WHERE user_id = $1 AND permission = $2)`
+
+	var ok bool
+	if err := a.p.db.QueryRow(ctx, q, userID, permission).Scan(&ok); err != nil {
+		return false, fmt.Errorf("check permission: %w", err)
+	}
+	return ok, nil
+}
+
+// SetPermissions replaces one staff member's grants with exactly this set.
+//
+// ─── Why replace rather than add and remove ──────────────────────────────
+//
+// The screen shows a list of checkboxes and the admin presses Save. What
+// they mean is "this is the set now", and sending the set is the only
+// version of that which is correct when two admins have the screen open:
+// the second save wins completely, instead of resurrecting a permission the
+// first one removed because the diff was computed against a stale view.
+//
+// The audit row records the whole before and after for the same reason —
+// "granted statements.read" is not enough to reconstruct what somebody could
+// do on a given day.
+func (a *Admin) SetPermissions(ctx context.Context, actor audit.Actor,
+	userID uuid.UUID, permissions []string) error {
+
+	if !actor.Valid() {
+		return ErrBadActor
+	}
+
+	tx, err := a.p.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	// Locked, and the role read inside the transaction, so a user promoted
+	// to admin between the check and the write cannot end up holding rows
+	// that will never be read again.
+	var role string
+	if err := tx.QueryRow(ctx,
+		`SELECT role FROM users WHERE id = $1 FOR UPDATE`, userID).
+		Scan(&role); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNoUser
+		}
+		return fmt.Errorf("read user: %w", err)
+	}
+	if role != "staff" {
+		// Granting permissions to a customer would be meaningless — no admin
+		// route lets them past the role gate — and granting them to an admin
+		// implies the rows matter, which they never do.
+		return fmt.Errorf("%w: permissions are for staff, and this user is %s",
+			ErrNothingToSet, role)
+	}
+
+	before, err := permissionsIn(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM staff_permissions WHERE user_id = $1`, userID); err != nil {
+		return fmt.Errorf("clear permissions: %w", err)
+	}
+
+	for _, p := range permissions {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO staff_permissions (user_id, permission, granted_by)
+			 VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+			userID, p, actor.ID); err != nil {
+			return fmt.Errorf("grant %s: %w", p, err)
+		}
+	}
+
+	// Last in the transaction, like every audit.Log in this codebase.
+	e := actor.Entry(audit.PermissionsChanged)
+	e.TargetType = "user"
+	e.TargetID = &userID
+	e.Before = map[string]any{"permissions": before}
+	e.After = map[string]any{"permissions": permissions}
+	if err := audit.Log(ctx, tx, e); err != nil {
+		return fmt.Errorf("record the permission change: %w", err)
+	}
+
+	return tx.Commit(ctx)
+}
+
+func permissionsIn(ctx context.Context, q pgx.Tx, userID uuid.UUID) ([]string, error) {
+	rows, err := q.Query(ctx,
+		`SELECT permission FROM staff_permissions WHERE user_id = $1 ORDER BY permission`,
+		userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []string{}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

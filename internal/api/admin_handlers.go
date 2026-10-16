@@ -114,13 +114,24 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 		return authed(console(RequireAnyRole("admin")(next)))
 	}
 
+	// perm narrows a staff route to the staff who have been granted it.
+	//
+	// Always wrapped INSIDE staff(), never instead of it. The role check is
+	// what keeps a customer or an app token out; this only decides which
+	// staff member. If somebody later deletes a perm() by accident the worst
+	// case is a staff member keeping access they already had — whereas
+	// deleting the staff() would open the route to anybody signed in.
+	perm := func(p Permission) func(http.Handler) http.Handler {
+		return RequirePermission(h.store, h.log, p)
+	}
+
 	// ─── Operators ───────────────────────────────────────────────────────
 	mux.Handle("POST /v1/admin/operators",
 		admin(write(http.HandlerFunc(h.createOperator))))
 	mux.Handle("GET /v1/admin/operators",
-		staff(http.HandlerFunc(h.listOperators)))
+		staff(perm(PermOperatorsRead)(http.HandlerFunc(h.listOperators))))
 	mux.Handle("GET /v1/admin/operators/{id}",
-		staff(http.HandlerFunc(h.getOperator)))
+		staff(perm(PermOperatorsRead)(http.HandlerFunc(h.getOperator))))
 	mux.Handle("PATCH /v1/admin/operators/{id}",
 		admin(write(http.HandlerFunc(h.updateOperator))))
 
@@ -130,7 +141,7 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	mux.Handle("POST /v1/admin/operators/{id}/rates",
 		admin(write(http.HandlerFunc(h.setOperatorRate))))
 	mux.Handle("GET /v1/admin/operators/{id}/rates",
-		staff(http.HandlerFunc(h.listOperatorRates)))
+		staff(perm(PermOperatorsRead)(http.HandlerFunc(h.listOperatorRates))))
 
 	// ─── The operator's own login ────────────────────────────────────────
 	//
@@ -140,7 +151,7 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	// who the contact is stays staff, because support answers "can he log in?"
 	// twice a week.
 	mux.Handle("GET /v1/admin/operators/{id}/contact",
-		staff(http.HandlerFunc(h.getContact)))
+		staff(perm(PermOperatorsRead)(http.HandlerFunc(h.getContact))))
 	mux.Handle("POST /v1/admin/operators/{id}/contact",
 		admin(write(http.HandlerFunc(h.createContact))))
 	mux.Handle("PUT /v1/admin/operators/{id}/contact",
@@ -154,9 +165,9 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	// admin, because approving creates an operator, a price and a login in one
 	// action.
 	mux.Handle("GET /v1/admin/applications",
-		staff(http.HandlerFunc(h.listApplications)))
+		staff(perm(PermApplicationsRead)(http.HandlerFunc(h.listApplications))))
 	mux.Handle("POST /v1/admin/applications/{id}/contacted",
-		staff(write(http.HandlerFunc(h.markContacted))))
+		staff(perm(PermApplicationsWrite)(write(http.HandlerFunc(h.markContacted)))))
 	mux.Handle("POST /v1/admin/applications/{id}/approve",
 		admin(write(http.HandlerFunc(h.approveApplication))))
 	mux.Handle("POST /v1/admin/applications/{id}/reject",
@@ -169,7 +180,7 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	// before it is issued is ordinary work and seeing an issued one is how
 	// support answers an operator's question.
 	mux.Handle("GET /v1/admin/operators/{id}/statements/preview",
-		staff(http.HandlerFunc(h.previewStatement)))
+		staff(perm(PermStatementsRead)(http.HandlerFunc(h.previewStatement))))
 	mux.Handle("POST /v1/admin/operators/{id}/statements",
 		admin(write(http.HandlerFunc(h.issueStatement))))
 	// ─── The support queue ───────────────────────────────────────────────
@@ -181,18 +192,18 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	// Writes go through `write`, like every other admin write, so a dashboard
 	// that retries a failed status change cannot resolve a ticket twice.
 	mux.Handle("GET /v1/admin/support/queue",
-		staff(http.HandlerFunc(h.ticketQueue)))
+		staff(perm(PermSupportRead)(http.HandlerFunc(h.ticketQueue))))
 	mux.Handle("GET /v1/admin/support/tickets",
-		staff(http.HandlerFunc(h.listTickets)))
+		staff(perm(PermSupportRead)(http.HandlerFunc(h.listTickets))))
 	mux.Handle("GET /v1/admin/support/tickets/{id}",
-		staff(http.HandlerFunc(h.getTicket)))
+		staff(perm(PermSupportRead)(http.HandlerFunc(h.getTicket))))
 	mux.Handle("PATCH /v1/admin/support/tickets/{id}",
-		staff(write(http.HandlerFunc(h.setTicketStatus))))
+		staff(perm(PermSupportWrite)(write(http.HandlerFunc(h.setTicketStatus)))))
 
 	mux.Handle("GET /v1/admin/statements",
-		staff(http.HandlerFunc(h.listStatements)))
+		staff(perm(PermStatementsRead)(http.HandlerFunc(h.listStatements))))
 	mux.Handle("GET /v1/admin/statements/{id}",
-		staff(http.HandlerFunc(h.getStatement)))
+		staff(perm(PermStatementsRead)(http.HandlerFunc(h.getStatement))))
 	mux.Handle("PATCH /v1/admin/statements/{id}",
 		admin(write(http.HandlerFunc(h.patchStatement))))
 
@@ -204,23 +215,23 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 
 	// ─── Sites ───────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/admin/sites",
-		staff(write(http.HandlerFunc(h.createSite))))
+		staff(perm(PermSitesWrite)(write(http.HandlerFunc(h.createSite)))))
 	mux.Handle("GET /v1/admin/sites",
-		staff(http.HandlerFunc(h.listSites)))
+		staff(perm(PermSitesRead)(http.HandlerFunc(h.listSites))))
 
 	// ─── Routers ─────────────────────────────────────────────────────────
 	mux.Handle("GET /v1/admin/routers",
-		staff(http.HandlerFunc(h.listRouters)))
+		staff(perm(PermRoutersRead)(http.HandlerFunc(h.listRouters))))
 	mux.Handle("GET /v1/admin/routers/{id}",
-		staff(http.HandlerFunc(h.getRouter)))
+		staff(perm(PermRoutersRead)(http.HandlerFunc(h.getRouter))))
 
 	if h.enrol != nil {
 		mux.Handle("POST /v1/admin/routers",
-			staff(write(http.HandlerFunc(h.enrolRouter))))
+			staff(perm(PermRoutersWrite)(write(http.HandlerFunc(h.enrolRouter)))))
 		mux.Handle("POST /v1/admin/routers/{id}/confirm",
-			staff(write(http.HandlerFunc(h.confirmRouter))))
+			staff(perm(PermRoutersWrite)(write(http.HandlerFunc(h.confirmRouter)))))
 		mux.Handle("POST /v1/admin/routers/{id}/golive",
-			staff(write(http.HandlerFunc(h.goLiveRouter))))
+			staff(perm(PermRoutersWrite)(write(http.HandlerFunc(h.goLiveRouter)))))
 	} else {
 		h.log.Warn("router enrolment over HTTP is off: the provisioning " +
 			"configuration is not set, so POST /v1/admin/routers is not registered")
@@ -230,7 +241,7 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	mux.Handle("POST /v1/admin/packages",
 		admin(write(http.HandlerFunc(h.createPackage))))
 	mux.Handle("GET /v1/admin/packages",
-		staff(http.HandlerFunc(h.listPackages)))
+		staff(perm(PermPackagesRead)(http.HandlerFunc(h.listPackages))))
 	mux.Handle("POST /v1/admin/packages/{id}/retire",
 		admin(write(http.HandlerFunc(h.retirePackage))))
 
@@ -244,9 +255,22 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	// who could read one could use that customer's internet indistinguishably
 	// from the customer.
 	mux.Handle("GET /v1/admin/users",
-		staff(http.HandlerFunc(h.listCustomers)))
+		staff(perm(PermUsersRead)(http.HandlerFunc(h.listCustomers))))
 	mux.Handle("GET /v1/admin/users/{id}",
-		staff(http.HandlerFunc(h.getCustomer)))
+		staff(perm(PermUsersRead)(http.HandlerFunc(h.getCustomer))))
+
+	// ─── Permissions ─────────────────────────────────────────────────────
+	//
+	// admin for all three, and not negotiable: whoever can grant permissions
+	// can grant themselves anything. Reading the catalogue is admin too — a
+	// staff member cannot usefully act on a list of things they are not
+	// allowed to ask for, and the descriptions name what each one exposes.
+	mux.Handle("GET /v1/admin/permissions",
+		admin(http.HandlerFunc(h.listPermissions)))
+	mux.Handle("GET /v1/admin/users/{id}/permissions",
+		admin(http.HandlerFunc(h.getPermissions)))
+	mux.Handle("PUT /v1/admin/users/{id}/permissions",
+		admin(write(http.HandlerFunc(h.setPermissions))))
 
 	// ─── Logins ──────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/admin/staff",
@@ -1762,4 +1786,99 @@ func (h *AdminHandler) getCustomer(w http.ResponseWriter, r *http.Request) {
 		Devices:         d.Devices,
 		OpenTickets:     d.OpenTickets,
 	})
+}
+
+// ─── Permissions ─────────────────────────────────────────────────────────
+
+type permissionInfo struct {
+	Key         string `json:"key"`
+	Group       string `json:"group"`
+	Description string `json:"description"`
+}
+
+// listPermissions is the catalogue the admin screen renders as checkboxes.
+//
+// It comes from the server rather than being hardcoded in the dashboard,
+// because a dashboard built before a permission existed would simply not show
+// it — and a permission nobody can tick is one nobody knows they are missing.
+func (h *AdminHandler) listPermissions(w http.ResponseWriter, r *http.Request) {
+	out := make([]permissionInfo, 0, len(permissionCatalogue))
+	for _, p := range permissionCatalogue {
+		out = append(out, permissionInfo{
+			Key:         string(p.Key),
+			Group:       p.Group,
+			Description: p.Description,
+		})
+	}
+	OK(w, out)
+}
+
+func (h *AdminHandler) getPermissions(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		Fail(w, r, NotFound, "We could not find that user.")
+		return
+	}
+
+	list, err := h.store.PermissionsFor(r.Context(), id)
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+	OK(w, map[string]any{"permissions": list})
+}
+
+type setPermissionsRequest struct {
+	// The whole set, not a change to it. See store.SetPermissions for why:
+	// two admins with the screen open must not resurrect each other's
+	// removals.
+	Permissions []string `json:"permissions"`
+}
+
+func (h *AdminHandler) setPermissions(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		Fail(w, r, NotFound, "We could not find that user.")
+		return
+	}
+
+	var body setPermissionsRequest
+	if !decode(w, r, &body) {
+		return
+	}
+
+	// Unknown keys are refused rather than stored. A key the server does not
+	// enforce would sit in the table looking granted, show as ticked on the
+	// screen, and do nothing — which is worse than an error, because it reads
+	// as a decision somebody made.
+	for _, p := range body.Permissions {
+		if !KnownPermission(p) {
+			FailWith(w, r, ValidationFailed,
+				"That is not a permission this server knows about.",
+				map[string]string{"permission": p})
+			return
+		}
+	}
+
+	if err := h.store.SetPermissions(r.Context(), actorOf(r), id, body.Permissions); err != nil {
+		switch {
+		case errors.Is(err, store.ErrNoUser):
+			Fail(w, r, NotFound, "We could not find that user.")
+		case errors.Is(err, store.ErrNothingToSet):
+			// Raised when the target is not staff. An admin needs no rows and
+			// a customer can never reach a route that reads them, so storing
+			// either would be a lie the screen would then display.
+			Fail(w, r, ValidationFailed, err.Error())
+		default:
+			FailInternal(w, r, h.log, err)
+		}
+		return
+	}
+
+	list, err := h.store.PermissionsFor(r.Context(), id)
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+	OK(w, map[string]any{"permissions": list})
 }

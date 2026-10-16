@@ -77,6 +77,23 @@ func newUser(t *testing.T, f *fixture) uuid.UUID {
 	return u
 }
 
+// newStaff is newUser with a different role.
+//
+// Separate helper rather than a parameter, because every existing caller
+// means "a customer" and threading a role through all of them to serve one
+// new test would make the common case read worse.
+func newStaff(t *testing.T, f *fixture) uuid.UUID {
+	t.Helper()
+	u := id()
+	n := seededCustomers.Add(1)
+
+	exec(t, f.pool, `INSERT INTO users
+	                 (id, phone_e164, phone_hash, full_name, role, status, password_hash)
+	                 VALUES ($1, $2, $3, 'Test Staff', 'staff', 'active', 'x')`,
+		u, fmt.Sprintf("+9677%08d", n%100000000), []byte("hash-"+u.String()))
+	return u
+}
+
 func paidOrder(t *testing.T, f *fixture, s *store.OrdersStore,
 	user uuid.UUID, topUp bool) orders.Order {
 	t.Helper()

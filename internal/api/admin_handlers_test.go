@@ -94,6 +94,17 @@ var adminRoutes = []struct {
 	path   string
 	lowest string // "staff" or "admin"
 }{
+	// Permissions.
+	//
+	// admin for all three, and not negotiable: whoever can grant permissions
+	// can grant themselves anything, so this cannot sit behind a permission
+	// without becoming grantable. Reading the catalogue is admin too — the
+	// descriptions name what each key exposes, and a staff member cannot act
+	// on a list of things they may not ask for.
+	{"GET", "/v1/admin/permissions", "admin"},
+	{"GET", "/v1/admin/users/" + uuid.Nil.String() + "/permissions", "admin"},
+	{"PUT", "/v1/admin/users/" + uuid.Nil.String() + "/permissions", "admin"},
+
 	// Customers.
 	//
 	// staff for both, and the reasoning is the same as the support queue:
