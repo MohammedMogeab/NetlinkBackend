@@ -104,6 +104,12 @@ var adminRoutes = []struct {
 	{"POST", "/v1/admin/notifications/preview", "staff"},
 	{"POST", "/v1/admin/notifications", "staff"},
 
+	// Any console account may ask what it is allowed to do. No permission
+	// guards it: requiring one to read your own permissions is the loop that
+	// leaves a new staff member with a blank dashboard and no way to find out
+	// why.
+	{"GET", "/v1/admin/me", "staff"},
+
 	// Permissions.
 	//
 	// admin for all three, and not negotiable: whoever can grant permissions
@@ -131,33 +137,50 @@ var adminRoutes = []struct {
 	{"GET", "/v1/admin/users", "staff"},
 	{"GET", "/v1/admin/users/" + uuid.Nil.String(), "staff"},
 
-	{"POST", "/v1/admin/operators", "admin"},
+	// Operators.
+	//
+	// These four were admin-only, and that is what changed here. Being
+	// admin-only made them ungrantable: an admin who wanted one person to
+	// keep the operator list tidy had no way to say so, and the only move
+	// available was to make that person an admin — which is exactly how
+	// admin stops meaning anything.
+	//
+	// So the floor is staff and operators.write decides. Nobody holds that
+	// key until an admin ticks it — migration 30 backfilled the read keys
+	// only. The money is still protected, by the key rather than by the role.
+	{"POST", "/v1/admin/operators", "staff"},
 	{"GET", "/v1/admin/operators", "staff"},
 	{"GET", "/v1/admin/operators/" + uuid.Nil.String(), "staff"},
-	{"PATCH", "/v1/admin/operators/" + uuid.Nil.String(), "admin"},
+	{"PATCH", "/v1/admin/operators/" + uuid.Nil.String(), "staff"},
 
-	// admin to set: this number decides every invoice we ever pay an operator,
-	// which is the same reason revenue share was admin-only before it.
-	// staff to read: the operator list and detail screens they already use
-	// show the current rate.
-	{"POST", "/v1/admin/operators/" + uuid.Nil.String() + "/rates", "admin"},
+	// The rate decides every invoice we ever pay an operator. It sits under
+	// operators.write with the rest of the operator writes rather than taking
+	// a key of its own: somebody trusted to create an operator and agree
+	// terms is the same person who sets the rate, and splitting them would
+	// produce a permission that is always ticked together with another.
+	{"POST", "/v1/admin/operators/" + uuid.Nil.String() + "/rates", "staff"},
 	{"GET", "/v1/admin/operators/" + uuid.Nil.String() + "/rates", "staff"},
 
 	// Statements.
 	//
-	// admin to issue, because it freezes a number the company will pay and there
-	// is no undo — the same line every other money write sits on. admin to mark
-	// paid or disputed, because that is a claim about whether money moved.
+	// Issuing freezes a number the company will pay and there is no undo;
+	// marking one paid is a claim about whether money actually moved. Both now
+	// sit behind statements.write rather than the admin role, because "the
+	// bookkeeper may invoice, and may not enrol routers" was not a sentence
+	// this system could say while the two lived on the same role.
+	//
+	// statements.write is in no backfill. It is held by nobody until it is
+	// ticked, so this change takes nothing away and grants nothing.
 	//
 	// staff to preview and to read: checking a month before it is invoiced is
 	// ordinary work, and looking up an issued one is how somebody answers an
 	// operator asking about their bill.
 	{"GET", "/v1/admin/operators/" + uuid.Nil.String() + "/statements/preview", "staff"},
-	{"POST", "/v1/admin/operators/" + uuid.Nil.String() + "/statements", "admin"},
+	{"POST", "/v1/admin/operators/" + uuid.Nil.String() + "/statements", "staff"},
 	{"GET", "/v1/admin/statements", "staff"},
 	{"GET", "/v1/admin/statements/" + uuid.Nil.String(), "staff"},
-	{"PATCH", "/v1/admin/statements/" + uuid.Nil.String(), "admin"},
-	{"PUT", "/v1/admin/statements/" + uuid.Nil.String() + "/claim", "admin"},
+	{"PATCH", "/v1/admin/statements/" + uuid.Nil.String(), "staff"},
+	{"PUT", "/v1/admin/statements/" + uuid.Nil.String() + "/claim", "staff"},
 
 	// The support queue.
 	//
@@ -177,31 +200,42 @@ var adminRoutes = []struct {
 
 	// The operator's own login.
 	//
-	// admin to create, replace or reset, because this is the ONLY path to the
-	// 'operator' role — registration clamps to customer and SetUserRole cannot
-	// reach it — and what it grants is the right to read what we owe somebody.
+	// This is the ONLY path to the 'operator' role — registration clamps to
+	// customer and SetUserRole cannot reach it — and what it grants is the
+	// right to read what we owe somebody. That danger did not go away; it
+	// moved from the role onto operators.write.
+	//
+	// The password reset is the exception, and the reason the danger tier
+	// exists at all. It is operators.credentials, not operators.write, so
+	// that "may correct a misspelled shop name" and "may lock a shop owner
+	// out of his own portal" are two separate ticks. A reset takes effect
+	// immediately, and that person finds out by failing to sign in.
 	//
 	// staff to read, because "can he log in?" is a support question twice a
 	// week and the answer is a name and a phone number we already hold.
 	{"GET", "/v1/admin/operators/" + uuid.Nil.String() + "/contact", "staff"},
-	{"POST", "/v1/admin/operators/" + uuid.Nil.String() + "/contact", "admin"},
-	{"PUT", "/v1/admin/operators/" + uuid.Nil.String() + "/contact", "admin"},
-	{"POST", "/v1/admin/operators/" + uuid.Nil.String() + "/contact/password", "admin"},
+	{"POST", "/v1/admin/operators/" + uuid.Nil.String() + "/contact", "staff"},
+	{"PUT", "/v1/admin/operators/" + uuid.Nil.String() + "/contact", "staff"},
+	{"POST", "/v1/admin/operators/" + uuid.Nil.String() + "/contact/password", "staff"},
 
 	// Requests to join, from the public form on netlinks.dev.
 	//
 	// staff to read and to mark that somebody rang them: that is the daily
 	// work, and it stops two people calling the same shop on the same day.
 	//
-	// admin to decide. Approving creates an operator, agrees a price and
-	// creates a login in one transaction, which makes it the largest single
-	// thing one button does anywhere in the system. Rejecting is admin for the
-	// same reason it needs a written reason: the applicant is a shop owner who
-	// will ring and ask why.
+	// Deciding is the danger tier: applications.decide, not applications.write.
+	// Approving creates an operator, agrees a price and creates a portal login
+	// in one transaction, which makes it the largest single thing one button
+	// does anywhere in the system. Rejecting is final, and the applicant is a
+	// shop owner who will ring and ask why.
+	//
+	// Splitting it from .write is the whole point: the person who rings the
+	// shops all day holds applications.write and records who they spoke to,
+	// without also being able to sign a deal.
 	{"GET", "/v1/admin/applications", "staff"},
 	{"POST", "/v1/admin/applications/" + uuid.Nil.String() + "/contacted", "staff"},
-	{"POST", "/v1/admin/applications/" + uuid.Nil.String() + "/approve", "admin"},
-	{"POST", "/v1/admin/applications/" + uuid.Nil.String() + "/reject", "admin"},
+	{"POST", "/v1/admin/applications/" + uuid.Nil.String() + "/approve", "staff"},
+	{"POST", "/v1/admin/applications/" + uuid.Nil.String() + "/reject", "staff"},
 
 	{"POST", "/v1/admin/sites", "staff"},
 	{"GET", "/v1/admin/sites", "staff"},
@@ -218,9 +252,13 @@ var adminRoutes = []struct {
 	{"POST", "/v1/admin/routers/" + uuid.Nil.String() + "/confirm", "staff"},
 	{"POST", "/v1/admin/routers/" + uuid.Nil.String() + "/golive", "staff"},
 
-	{"POST", "/v1/admin/packages", "admin"},
+	// packages.write to create one and set prices; packages.retire to stop
+	// one, because retiring removes a package from the app for every customer
+	// at once. Cards already bought from it keep working — which is why it is
+	// retire and not delete, and why nothing in this API deletes a package.
+	{"POST", "/v1/admin/packages", "staff"},
 	{"GET", "/v1/admin/packages", "staff"},
-	{"POST", "/v1/admin/packages/" + uuid.Nil.String() + "/retire", "admin"},
+	{"POST", "/v1/admin/packages/" + uuid.Nil.String() + "/retire", "staff"},
 
 	{"POST", "/v1/admin/staff", "admin"},
 
