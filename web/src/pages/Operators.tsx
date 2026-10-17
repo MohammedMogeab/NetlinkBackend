@@ -26,7 +26,7 @@ import { OperatorLogin } from '../components/OperatorLogin';
 
 export function Operators() {
   const { t, num, money } = useI18n();
-  const { isAdmin } = useAuth();
+  const { can } = useAuth();
   const queries = useQueryClient();
 
   const [creating, setCreating] = useState(false);
@@ -88,7 +88,7 @@ export function Operators() {
         title={t('operators.title')}
         subtitle={t('operators.subtitle')}
         action={
-          isAdmin && (
+          can('operators.write') && (
             <Button variant="primary" compact onClick={() => setCreating(true)}>
               <Plus className="size-4" />
               {t('operators.new')}
@@ -140,7 +140,7 @@ export function Operators() {
                 <Cell className="tabular">{num(o.sites)}</Cell>
                 <Cell className="tabular">{num(o.routers)}</Cell>
                 <Cell>
-                  {isAdmin && (
+                  {can('operators.write') && (
                     <div className="flex gap-1">
                       <Button
                         variant="ghost"

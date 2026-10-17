@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, KeyRound, Zap } from 'lucide-react';
 
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { useAuth } from '../lib/auth';
 import {
   Button,
   Card,
@@ -22,6 +23,7 @@ import { FormDialog } from '../components/FormDialog';
 export function RouterDetail() {
   const { id = '' } = useParams();
   const { t, date, dir } = useI18n();
+  const { can } = useAuth();
   const navigate = useNavigate();
   const queries = useQueryClient();
 
@@ -122,7 +124,7 @@ export function RouterDetail() {
               Showing "take it live" beside "confirm the key" invites doing them
               in the wrong order — which the server refuses, but only after
               somebody has tried and been confused by it. */}
-          {!r.hasPublicKey && (
+          {!r.hasPublicKey && can('routers.write') && (
             <Card>
               <h2 className="mb-2 text-h3 font-semibold">{t('routers.confirm')}</h2>
               <p className="mb-4 text-caption text-ink-muted">{t('routers.scriptNext')}</p>
@@ -133,7 +135,7 @@ export function RouterDetail() {
             </Card>
           )}
 
-          {r.hasPublicKey && r.status !== 'live' && (
+          {r.hasPublicKey && r.status !== 'live' && can('routers.write') && (
             <Card>
               <h2 className="mb-2 text-h3 font-semibold">{t('routers.goLive')}</h2>
               <p className="mb-3 text-caption text-ink-muted">{t('routers.waitMinute')}</p>

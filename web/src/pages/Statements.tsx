@@ -44,7 +44,12 @@ function paymentTone(status?: string): 'success' | 'warning' | 'danger' | 'neutr
 
 export function Statements() {
   const { t, money } = useI18n();
-  const { isAdmin } = useAuth();
+  const { can } = useAuth();
+
+  // statements.write, not the admin role. Issuing a statement moved off
+  // admin in this change, so gating the button on isAdmin would hide it
+  // from exactly the person an admin granted the key to.
+  const mayWrite = can('statements.write');
   const queries = useQueryClient();
 
   const [checking, setChecking] = useState(false);
@@ -175,7 +180,7 @@ export function Statements() {
           if (!o) setPreview(null);
         }}
         title={t('statements.preview')}
-        submitLabel={preview && isAdmin ? t('statements.issue') : t('common.view')}
+        submitLabel={preview && mayWrite ? t('statements.issue') : t('common.view')}
         onSubmit={async (reason) => {
           if (!check.operatorId) throw new Error(t('statements.operator'));
 
@@ -229,7 +234,7 @@ export function Statements() {
         </Field>
 
         {preview && (
-          <div className="mt-2 space-y-1 rounded-sm bg-[var(--tint-muted)] p-3 text-micro">
+          <div className="mt-2 space-y-1 rounded-sm bg-elevated p-3 text-micro">
             <div className="flex justify-between">
               <span>{t('statements.billed')}</span>
               <span className="tabular">{gb(preview.totalBytes)} GB</span>
@@ -252,7 +257,7 @@ export function Statements() {
                 <div className="mt-1 text-ink-faint">{t('statements.unattributedNote')}</div>
               </div>
             )}
-            {isAdmin && (
+            {mayWrite && (
               <div className="mt-2 text-warning">{t('statements.issueWarning')}</div>
             )}
           </div>
@@ -301,7 +306,7 @@ export function Statements() {
               </div>
             )}
 
-            {isAdmin && open.id && open.status !== 'paid' && (
+            {mayWrite && open.id && open.status !== 'paid' && (
               <div className="flex gap-2">
                 <Button
                   variant="primary"
@@ -334,7 +339,7 @@ export function Statements() {
                 )}
               </div>
             )}
-            {isAdmin && <p className="text-micro text-ink-faint">{t('statements.disputeNote')}</p>}
+            {mayWrite && <p className="text-micro text-ink-faint">{t('statements.disputeNote')}</p>}
 
             {open.lines && open.lines.length > 0 && (
               <div>

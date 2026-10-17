@@ -5,6 +5,7 @@ import { Plus } from 'lucide-react';
 
 import { api, type Enrolment } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { useAuth } from '../lib/auth';
 import {
   Button,
   Cell,
@@ -26,6 +27,7 @@ import { RouterScript } from '../components/RouterScript';
 
 export function Routers() {
   const { t } = useI18n();
+  const { can } = useAuth();
   const navigate = useNavigate();
   const queries = useQueryClient();
 
@@ -69,10 +71,12 @@ export function Routers() {
         title={t('routers.title')}
         subtitle={t('routers.subtitle')}
         action={
-          <Button variant="primary" compact onClick={() => setEnrolling(true)}>
-            <Plus className="size-4" />
-            {t('routers.new')}
-          </Button>
+          can('routers.write') && (
+            <Button variant="primary" compact onClick={() => setEnrolling(true)}>
+              <Plus className="size-4" />
+              {t('routers.new')}
+            </Button>
+          )
         }
       />
 

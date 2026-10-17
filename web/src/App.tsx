@@ -4,6 +4,8 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from './lib/auth';
 import { Login } from './pages/Login';
 import { Shell } from './components/Shell';
+import { Require } from './components/Require';
+import { SCREENS } from './lib/access';
 import { Overview } from './pages/Overview';
 import { Operators } from './pages/Operators';
 import { Applications } from './pages/Applications';
@@ -31,11 +33,21 @@ const DocsPage = lazy(() =>
 /**
  * Routes.
  *
- * The admin-only ones are not listed separately here. The server decides that —
- * RequireAnyRole on every route — and this only hides links that would be
- * refused. A person who types /audit as staff gets the page and a clear 403 from
- * the API, which is the honest outcome: the dashboard did not decide, the server
- * did.
+ * ─── Every screen declares what it needs ─────────────────────────────────
+ *
+ * This file used to say that a staff member who typed /audit "gets the page
+ * and a clear 403 from the API, which is the honest outcome". It was honest
+ * and it was horrible: the page mounted, fired its queries, and painted a
+ * screen of red error panels that read as a broken dashboard rather than as a
+ * screen belonging to somebody else.
+ *
+ * So each route is wrapped in Require, which says which permission opens it
+ * and otherwise shows one sentence naming the key to ask for. The permission
+ * on each route below is the same one Shell hides the sidebar entry by — both
+ * read it from NAV so the two can never disagree.
+ *
+ * The server still decides. Require refuses politely; RequirePermission on the
+ * route refuses for real, and is the only one of the two that matters.
  */
 export function App() {
   const { signedIn, restoring } = useAuth();
@@ -61,19 +73,110 @@ export function App() {
     <Shell>
       <Routes>
         <Route path="/" element={<Overview />} />
-        <Route path="/operators" element={<Operators />} />
-        <Route path="/applications" element={<Applications />} />
-        <Route path="/statements" element={<Statements />} />
-        <Route path="/support" element={<Support />} />
-        <Route path="/customers" element={<Customers />} />
-        <Route path="/customers/:id" element={<CustomerDetail />} />
-        <Route path="/notifications" element={<Notifications />} />
-        <Route path="/sites" element={<Sites />} />
-        <Route path="/routers" element={<Routers />} />
-        <Route path="/routers/:id" element={<RouterDetail />} />
-        <Route path="/packages" element={<Packages />} />
-        <Route path="/staff" element={<Staff />} />
-        <Route path="/audit" element={<Audit />} />
+        <Route
+          path="/operators"
+          element={
+            <Require permission={SCREENS['/operators']}>
+              <Operators />
+            </Require>
+          }
+        />
+        <Route
+          path="/applications"
+          element={
+            <Require permission={SCREENS['/applications']}>
+              <Applications />
+            </Require>
+          }
+        />
+        <Route
+          path="/statements"
+          element={
+            <Require permission={SCREENS['/statements']}>
+              <Statements />
+            </Require>
+          }
+        />
+        <Route
+          path="/support"
+          element={
+            <Require permission={SCREENS['/support']}>
+              <Support />
+            </Require>
+          }
+        />
+        <Route
+          path="/customers"
+          element={
+            <Require permission={SCREENS['/customers']}>
+              <Customers />
+            </Require>
+          }
+        />
+        <Route
+          path="/customers/:id"
+          element={
+            <Require permission={SCREENS['/customers/:id']}>
+              <CustomerDetail />
+            </Require>
+          }
+        />
+        <Route
+          path="/notifications"
+          element={
+            <Require permission={SCREENS['/notifications']}>
+              <Notifications />
+            </Require>
+          }
+        />
+        <Route
+          path="/sites"
+          element={
+            <Require permission={SCREENS['/sites']}>
+              <Sites />
+            </Require>
+          }
+        />
+        <Route
+          path="/routers"
+          element={
+            <Require permission={SCREENS['/routers']}>
+              <Routers />
+            </Require>
+          }
+        />
+        <Route
+          path="/routers/:id"
+          element={
+            <Require permission={SCREENS['/routers/:id']}>
+              <RouterDetail />
+            </Require>
+          }
+        />
+        <Route
+          path="/packages"
+          element={
+            <Require permission={SCREENS['/packages']}>
+              <Packages />
+            </Require>
+          }
+        />
+        <Route
+          path="/staff"
+          element={
+            <Require adminOnly>
+              <Staff />
+            </Require>
+          }
+        />
+        <Route
+          path="/audit"
+          element={
+            <Require adminOnly>
+              <Audit />
+            </Require>
+          }
+        />
 
         {/* Signed in only, like everything else. Staff and admin both: staff
             need the guide more than admins do, so it is not role-gated. */}

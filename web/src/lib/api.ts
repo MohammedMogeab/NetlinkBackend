@@ -568,6 +568,15 @@ export interface CustomerRow {
   dataRemainingBytes: number | null;
 
   spent: { amount: number; currency: string };
+
+  /**
+   * Permissions this person has been granted.
+   *
+   * Always 0 for an admin, who holds no rows and passes every check by role.
+   * The team screen prints "everything" for them rather than this number,
+   * which would otherwise read as "may do nothing".
+   */
+  permissions: number;
 }
 
 export interface CustomerCard {
@@ -594,11 +603,31 @@ export interface CustomerDetail extends CustomerRow {
 
 /* ── Permissions ──────────────────────────────────────────────────────── */
 
+/** Which column of the grid a permission sits in. */
+export type PermissionTier = 'read' | 'write' | 'danger';
+
 export interface PermissionInfo {
   key: string;
-  group: string;
+  /**
+   * The screen it governs — also what the sidebar is hidden by.
+   *
+   * It comes from the server rather than being split out of the key here. A
+   * dashboard splitting on the dot would file `notifications.send` under an
+   * area called "notifications" and `operators.credentials` under
+   * "credentials", and the grid would grow a row every time a key was named
+   * slightly differently.
+   */
+  area: string;
+  tier: PermissionTier;
   /** What this actually exposes. Shown beside the checkbox, not hidden. */
   description: string;
+}
+
+/** What the signed-in person may do. */
+export interface Me {
+  id: string;
+  role: string;
+  permissions: string[];
 }
 
 /* ── Broadcasts ───────────────────────────────────────────────────────── */
@@ -942,6 +971,16 @@ export const api = {
   permissions: {
     catalogue: () => request<PermissionInfo[]>('/v1/admin/permissions'),
   },
+
+  /**
+   * What the signed-in person may do.
+   *
+   * Asked once at sign-in so the sidebar can hide what would be refused. An
+   * admin gets the whole catalogue back — they hold no rows and pass every
+   * check by role, so returning their grants would hide every screen from the
+   * one person allowed all of them.
+   */
+  me: () => request<Me>('/v1/admin/me'),
 
   notifications: {
     /**

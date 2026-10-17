@@ -22,6 +22,17 @@ import { api, tokens, ApiError, restoreSession } from './api';
  *
  * That distinction matters: it means a bug in this file can make the dashboard
  * confusing, but it cannot make it insecure.
+ *
+ * ─── The permissions come from the server ────────────────────────────────
+ *
+ * The role is not enough any more. Since migration 30 a staff member holds a
+ * set of grants, and two people with the same role may see different screens.
+ * Those grants are NOT in the token — deliberately. A token lives for its
+ * whole lifetime, so a permission revoked at nine would still be in the
+ * pocket of a token issued at eight.
+ *
+ * So they are fetched, once, from GET /v1/admin/me. Same rule as the role:
+ * this is what the UI hides by, never what the server trusts.
  */
 
 export type Role = 'customer' | 'supplier' | 'staff' | 'admin';
@@ -43,8 +54,44 @@ interface Auth {
    * in, or worse, type their password into it.
    */
   restoring: boolean;
-  /** True for admin. The line is money: operators, packages, logins, audit. */
+  /**
+   * True for admin. Admin is now a narrow line — who may grant permissions,
+   * create logins, change a role, and read the audit log. Everything else a
+   * staff member may be granted.
+   */
   isAdmin: boolean;
+
+  /**
+   * May the signed-in person do this?
+   *
+   * Always true for an admin: the server returns them the whole catalogue,
+   * because they pass every check by role and hold no rows.
+   *
+   * False while the permissions are still loading, which is why `ready`
+   * exists — rendering a sidebar from a not-yet-loaded set would show an
+   * empty one for a moment and then fill it in, and somebody would read the
+   * flash as "my access was taken away".
+   */
+  can: (permission: string) => boolean;
+
+  /** Every permission held, for screens that show the whole set. */
+  permissions: ReadonlySet<string>;
+
+  /** False until GET /v1/admin/me has answered. */
+  ready: boolean;
+
+  /**
+   * Set when the permissions could not be fetched.
+   *
+   * It is shown rather than swallowed. Failing quietly would hide every
+   * screen from somebody whose access is perfectly fine, and the only clue
+   * would be a sidebar with one item in it.
+   */
+  permissionsError: Error | null;
+
+  /** Ask again, for the retry button that error puts on screen. */
+  reloadPermissions: () => void;
+
   signIn: (phone: string, password: string) => Promise<void>;
   signOut: () => void;
 }
@@ -106,6 +153,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [account, setAccount] = useState<Account | null>(null);
   const [restoring, setRestoring] = useState(true);
 
+  // null means "not asked yet", which is different from "asked, and holds
+  // nothing". A new staff member genuinely holds nothing, and their sidebar
+  // should say so rather than spin forever.
+  const [permissions, setPermissions] = useState<ReadonlySet<string> | null>(null);
+  const [permissionsError, setPermissionsError] = useState<Error | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
+
   // The access token lives in a variable in api.ts, so a page reload loses it.
   // The refresh token is in sessionStorage and survives — this is what turns
   // that into a session again. Before it existed, F5 signed you out.
@@ -131,6 +185,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       live = false;
     };
+  }, []);
+
+  // Fetched whenever the account changes, and again when the retry button
+  // asks. Not folded into `restoring`: signing in resolves as soon as the
+  // token is good, and the person should see the shell while this lands
+  // rather than staring at the login form a second longer.
+  useEffect(() => {
+    if (!account) {
+      setPermissions(null);
+      setPermissionsError(null);
+      return;
+    }
+
+    let live = true;
+    setPermissionsError(null);
+
+    api
+      .me()
+      .then((me) => {
+        if (live) setPermissions(new Set(me.permissions));
+      })
+      .catch((err: unknown) => {
+        if (!live) return;
+        // An empty set, so the UI is at least consistent, plus the error so
+        // the shell can say what happened and offer to try again.
+        setPermissions(new Set());
+        setPermissionsError(err instanceof Error ? err : new Error(String(err)));
+      });
+
+    return () => {
+      live = false;
+    };
+  }, [account, reloadToken]);
+
+  const reloadPermissions = useCallback(() => {
+    setPermissions(null);
+    setReloadToken((n) => n + 1);
   }, []);
 
   const signIn = useCallback(async (phone: string, password: string) => {
@@ -172,17 +263,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAccount(null);
   }, []);
 
-  const value = useMemo<Auth>(
-    () => ({
+  const value = useMemo<Auth>(() => {
+    const held = permissions ?? new Set<string>();
+    return {
       account,
       signedIn: account !== null,
       restoring,
       isAdmin: account?.role === 'admin',
+      // The admin bypass, mirroring RequirePermission on the server: an
+      // admin passes by role, without consulting the set. /v1/admin/me does
+      // return them the whole catalogue, so held.has() would also say yes —
+      // but only once it has answered, and until then every button on every
+      // screen would be hidden from them for a moment.
+      can: (permission: string) =>
+        account?.role === 'admin' || held.has(permission),
+      permissions: held,
+      ready: permissions !== null,
+      permissionsError,
+      reloadPermissions,
       signIn,
       signOut,
-    }),
-    [account, restoring, signIn, signOut],
-  );
+    };
+  }, [account, restoring, permissions, permissionsError, reloadPermissions, signIn, signOut]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

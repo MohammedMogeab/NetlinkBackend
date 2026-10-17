@@ -146,7 +146,7 @@ export function Notifications() {
         </div>
 
         {recipients !== null ? (
-          <div className="rounded-lg bg-[var(--surface)] p-3 text-sm">
+          <div className="rounded-lg bg-surface p-3 text-caption">
             {recipients === 0 ? (
               <>
                 <div className="font-medium">{t('notify.nobody')}</div>
@@ -154,7 +154,7 @@ export function Notifications() {
                     bug. alert_promotions defaults to false, so an offer
                     genuinely reaches nobody until customers opt in. */}
                 {form.type === 'promo' ? (
-                  <p className="mt-1 text-xs text-[var(--muted)]">{t('notify.nobodyPromo')}</p>
+                  <p className="mt-1 text-micro text-ink-muted">{t('notify.nobodyPromo')}</p>
                 ) : null}
               </>
             ) : (
@@ -164,14 +164,14 @@ export function Notifications() {
         ) : null}
 
         {sentTo !== null ? (
-          <div className="rounded-lg bg-[var(--surface)] p-3 text-sm">
-            <div className="font-medium text-[var(--ok)]">
+          <div className="rounded-lg bg-surface p-3 text-caption">
+            <div className="font-medium text-success">
               {t('notify.sent').replace('{n}', num(sentTo))}
             </div>
             {/* Said every time. "Recipients" is how many will see it in the
                 bell, not how many phones buzz — conflating the two is the
                 mistake this codebase has made three times. */}
-            <p className="mt-1 text-xs text-[var(--muted)]">{t('notify.sentNote')}</p>
+            <p className="mt-1 text-micro text-ink-muted">{t('notify.sentNote')}</p>
           </div>
         ) : null}
       </div>
@@ -183,21 +183,21 @@ export function Notifications() {
         submitLabel={t('notify.send').replace('{n}', num(recipients ?? 0))}
         onSubmit={send}
       >
-        <p className="flex gap-2 text-sm">
-          <AlertTriangle className="mt-px size-4 shrink-0 text-[var(--warn)]" />
+        <p className="flex gap-2 text-caption">
+          <AlertTriangle className="mt-px size-4 shrink-0 text-warning" />
           {t('notify.confirmBody')}
         </p>
-        <div className="mt-3 rounded-lg bg-[var(--surface)] p-3 text-sm">
+        <div className="mt-3 rounded-lg bg-surface p-3 text-caption">
           <div dir="rtl" className="font-medium">
             {form.titleAr}
           </div>
-          <div dir="rtl" className="text-xs text-[var(--muted)]">
+          <div dir="rtl" className="text-micro text-ink-muted">
             {form.bodyAr}
           </div>
           <div dir="ltr" className="mt-2 font-medium">
             {form.titleEn}
           </div>
-          <div dir="ltr" className="text-xs text-[var(--muted)]">
+          <div dir="ltr" className="text-micro text-ink-muted">
             {form.bodyEn}
           </div>
         </div>
