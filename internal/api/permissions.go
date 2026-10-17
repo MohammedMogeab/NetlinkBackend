@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"sync"
 
 	"github.com/google/uuid"
 )
@@ -32,25 +33,64 @@ import (
 type Permission string
 
 const (
-	PermOperatorsRead     Permission = "operators.read"
-	PermSitesRead         Permission = "sites.read"
+	// ─── Reading ─────────────────────────────────────────────────────────
+	PermOperatorsRead    Permission = "operators.read"
+	PermSitesRead        Permission = "sites.read"
+	PermRoutersRead      Permission = "routers.read"
+	PermPackagesRead     Permission = "packages.read"
+	PermUsersRead        Permission = "users.read"
+	PermSupportRead      Permission = "support.read"
+	PermStatementsRead   Permission = "statements.read"
+	PermApplicationsRead Permission = "applications.read"
+
+	// ─── Changing ────────────────────────────────────────────────────────
+	PermOperatorsWrite    Permission = "operators.write"
 	PermSitesWrite        Permission = "sites.write"
-	PermRoutersRead       Permission = "routers.read"
 	PermRoutersWrite      Permission = "routers.write"
-	PermPackagesRead      Permission = "packages.read"
-	PermUsersRead         Permission = "users.read"
-	PermSupportRead       Permission = "support.read"
+	PermPackagesWrite     Permission = "packages.write"
 	PermSupportWrite      Permission = "support.write"
-	PermStatementsRead    Permission = "statements.read"
-	PermApplicationsRead  Permission = "applications.read"
+	PermStatementsWrite   Permission = "statements.write"
 	PermApplicationsWrite Permission = "applications.write"
 
-	// Sending a message to customers. Not in the migration's backfill, and
+	// Sending a message to customers. Not in migration 30's backfill, and
 	// deliberately so: nobody has it until an admin decides who, because
 	// unlike every other permission here this one reaches people outside the
 	// company and cannot be taken back once it has.
 	PermNotificationsSend Permission = "notifications.send"
+
+	// ─── The three that cannot be undone ─────────────────────────────────
+	//
+	// Separated from `write` so that "can edit operators" and "can reset an
+	// operator's password" are two different decisions. Somebody correcting a
+	// misspelled shop name all day does not also need the ability to lock a
+	// shop owner out of his own portal.
+	//
+	// None of the three is in any backfill. They start held by nobody.
+	PermPackagesRetire      Permission = "packages.retire"
+	PermApplicationsDecide  Permission = "applications.decide"
+	PermOperatorsCredential Permission = "operators.credentials"
 )
+
+// Tier is which column of the permissions grid a key sits in.
+//
+// The grid an admin ticks is areas down the side and these three across the
+// top, so the tier is part of the catalogue rather than something the
+// dashboard infers from the key's suffix. A dashboard splitting on the dot
+// would put `notifications.send` in a column of its own and `operators.
+// credentials` under "credentials", and the grid would grow a column every
+// time a key was named slightly differently.
+const (
+	TierRead   = "read"
+	TierWrite  = "write"
+	TierDanger = "danger"
+)
+
+type PermissionEntry struct {
+	Key         Permission
+	Area        string // the screen it governs — also what the sidebar is hidden by
+	Tier        string
+	Description string
+}
 
 // permissionCatalogue is every key the admin UI may offer, with the sentence
 // it shows beside the checkbox.
@@ -59,39 +99,72 @@ const (
 // `routers.write` is handing somebody the RADIUS shared secret for every
 // site that person enrols, and a box labelled only "routers.write" does not
 // say that.
-var permissionCatalogue = []struct {
-	Key         Permission
-	Group       string
-	Description string
-}{
-	{PermOperatorsRead, "Operators", "See operators, their sites and their rates."},
-
-	{PermSitesRead, "Sites", "See sites."},
-	{PermSitesWrite, "Sites", "Create and change sites."},
-
-	{PermRoutersRead, "Routers", "See routers and their status."},
-	{PermRoutersWrite, "Routers",
+//
+// ─── Why there is no `delete` tier ───────────────────────────────────────
+//
+// Because nothing in /v1/admin deletes a row, and a column of checkboxes
+// that grant nothing is worse than a missing column — it reads as a decision
+// that has been made. A package is retired, not deleted, because a card was
+// bought from it and that card's history has to keep pointing somewhere.
+// Operators, sites and routers have no delete route at all.
+//
+// So the third tier is the destructive thing that does exist: retire a
+// package, decide an application, reset an operator's login.
+var permissionCatalogue = []PermissionEntry{
+	{PermRoutersRead, "routers", TierRead, "See routers and their status."},
+	{PermRoutersWrite, "routers", TierWrite,
 		"Enrol routers, confirm them and take them live. The enrolment " +
 			"response contains the RADIUS shared secret and the tunnel " +
 			"preshared key in the clear."},
 
-	{PermPackagesRead, "Packages", "See the package catalogue and its prices."},
+	{PermSitesRead, "sites", TierRead, "See sites."},
+	{PermSitesWrite, "sites", TierWrite, "Create and change sites."},
 
-	{PermUsersRead, "Customers",
+	{PermOperatorsRead, "operators", TierRead,
+		"See operators, their sites, their rates and their contact person."},
+	{PermOperatorsWrite, "operators", TierWrite,
+		"Create and change operators, set their revenue share, and manage " +
+			"the contact who signs in to the operator portal."},
+	{PermOperatorsCredential, "operators", TierDanger,
+		"Reset an operator contact's password. This takes effect immediately " +
+			"and signs that person out of the operator portal."},
+
+	{PermApplicationsRead, "applications", TierRead,
+		"See operators applying to join."},
+	{PermApplicationsWrite, "applications", TierWrite,
+		"Mark an application as contacted."},
+	{PermApplicationsDecide, "applications", TierDanger,
+		"Approve or reject an application. Approving creates the operator " +
+			"and its portal login; rejecting is final."},
+
+	{PermUsersRead, "customers", TierRead,
 		"See customers, their cards and what they have spent. Never their codes."},
 
-	{PermSupportRead, "Support", "Read the support queue and tickets."},
-	{PermSupportWrite, "Support", "Reply to tickets and change their status."},
+	{PermSupportRead, "support", TierRead, "Read the support queue and tickets."},
+	{PermSupportWrite, "support", TierWrite,
+		"Reply to tickets and change their status."},
 
-	{PermStatementsRead, "Statements", "See operator statements and what we owe."},
-
-	{PermApplicationsRead, "Applications", "See operators applying to join."},
-	{PermApplicationsWrite, "Applications", "Approve or reject applications."},
-
-	{PermNotificationsSend, "Notifications",
+	{PermNotificationsSend, "notifications", TierWrite,
 		"Send a notification to customers. This reaches real phones and " +
 			"cannot be recalled."},
+
+	{PermStatementsRead, "statements", TierRead,
+		"See operator statements and what we owe."},
+	{PermStatementsWrite, "statements", TierWrite,
+		"Issue a statement to an operator, correct one, and record that it " +
+			"was paid."},
+
+	{PermPackagesRead, "packages", TierRead,
+		"See the package catalogue and its prices."},
+	{PermPackagesWrite, "packages", TierWrite,
+		"Create packages and set their prices."},
+	{PermPackagesRetire, "packages", TierDanger,
+		"Retire a package. It disappears from the app for every customer at " +
+			"once, and cards already bought from it keep working."},
 }
+
+// AllPermissionEntries returns the catalogue in grid order, for the admin UI.
+func AllPermissionEntries() []PermissionEntry { return permissionCatalogue }
 
 // KnownPermission reports whether s is a key this codebase actually enforces.
 //
@@ -195,4 +268,43 @@ func RequirePermission(store interface {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// ─── Proving the catalogue is not decoration ─────────────────────────────
+
+// permissionsInUse records every key a route was actually registered with.
+//
+// It exists for one test. The header of this file warns that "a key that
+// cannot be enforced is worse than a missing one: it reads as a decision
+// that has been made" — a permission in the catalogue that no route checks
+// appears in the admin's grid, gets ticked for a colleague, and silently
+// grants nothing.
+//
+// That was a comment asking to be believed. This makes it checkable: the
+// registration writes here, and TestEveryPermissionGuardsARoute reads it.
+//
+// Written during Register, which runs once per server at startup — and
+// several times in a test binary, which is why it is a union behind a mutex
+// rather than a plain map.
+var permissionsInUse = struct {
+	sync.Mutex
+	keys map[Permission]bool
+}{keys: map[Permission]bool{}}
+
+func notePermissionInUse(p Permission) {
+	permissionsInUse.Lock()
+	defer permissionsInUse.Unlock()
+	permissionsInUse.keys[p] = true
+}
+
+// PermissionsInUse returns the keys that guard a registered route.
+func PermissionsInUse() map[Permission]bool {
+	permissionsInUse.Lock()
+	defer permissionsInUse.Unlock()
+
+	out := make(map[Permission]bool, len(permissionsInUse.keys))
+	for k, v := range permissionsInUse.keys {
+		out[k] = v
+	}
+	return out
 }

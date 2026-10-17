@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -167,5 +168,148 @@ func TestTheCatalogueAndTheValidatorAgree(t *testing.T) {
 	}
 	if KnownPermission("routers.delete") {
 		t.Error("an invented key was accepted")
+	}
+}
+
+// ─── The grid ────────────────────────────────────────────────────────────
+
+// Every key in the catalogue must guard at least one registered route.
+//
+// This is the one the file header asks for and nothing checked. A permission
+// nobody enforces is not a harmless spare: it renders as a checkbox in the
+// admin's grid, somebody ticks it believing they have given a colleague
+// access to something, and the colleague still gets 403 — with no error
+// anywhere that says why, because nothing went wrong.
+//
+// It is the exact failure the catalogue comment warns about, and it is one
+// forgotten `perm()` away at any time.
+func TestEveryPermissionGuardsARoute(t *testing.T) {
+	// Registering the mux is what populates the set. Enrolment included, or
+	// the three router routes never register and routers.write would look
+	// unused.
+	adminMux(t, stubVerifier{userID: uuid.New(), role: "admin"})
+
+	inUse := PermissionsInUse()
+	for _, p := range AllPermissionEntries() {
+		if !inUse[p.Key] {
+			t.Errorf("%s is in the catalogue and guards no route: an admin "+
+				"can tick it and it grants nothing", p.Key)
+		}
+	}
+}
+
+// And the other direction: a route may not be guarded by a key the admin UI
+// never offers, or the only way to grant it is a manual INSERT.
+func TestEveryGuardingPermissionIsInTheCatalogue(t *testing.T) {
+	adminMux(t, stubVerifier{userID: uuid.New(), role: "admin"})
+
+	for key := range PermissionsInUse() {
+		if !KnownPermission(string(key)) {
+			t.Errorf("a route is guarded by %s, which is not in the "+
+				"catalogue: nothing can grant it", key)
+		}
+	}
+}
+
+// The grid is rendered from Area and Tier, so a blank or mistyped one puts a
+// checkbox in a column that does not exist — which renders as a row the admin
+// cannot tick.
+func TestEveryPermissionHasAPlaceInTheGrid(t *testing.T) {
+	tiers := map[string]bool{TierRead: true, TierWrite: true, TierDanger: true}
+
+	seen := map[Permission]bool{}
+	for _, p := range AllPermissionEntries() {
+		if seen[p.Key] {
+			t.Errorf("%s appears in the catalogue twice", p.Key)
+		}
+		seen[p.Key] = true
+
+		if p.Area == "" {
+			t.Errorf("%s has no area, so the grid has no row for it", p.Key)
+		}
+		if !tiers[p.Tier] {
+			t.Errorf("%s has tier %q, which is not a column", p.Key, p.Tier)
+		}
+		if p.Description == "" {
+			t.Errorf("%s has no description — the sentence beside the "+
+				"checkbox is what the admin is deciding on", p.Key)
+		}
+	}
+}
+
+// The three destructive keys must never be handed out by a backfill.
+//
+// Migration 30's backfill preserved what staff already had, which was correct
+// at the time. These three did not exist then and describe things no staff
+// member could previously do, so a future migration that "tops everybody up"
+// would silently hand six people the ability to retire a package or reject a
+// shop owner's application. This test is where that intent is written down.
+func TestTheDangerKeysAreTheOnesWeThinkTheyAre(t *testing.T) {
+	want := map[Permission]bool{
+		PermPackagesRetire:      true,
+		PermApplicationsDecide:  true,
+		PermOperatorsCredential: true,
+	}
+
+	got := map[Permission]bool{}
+	for _, p := range AllPermissionEntries() {
+		if p.Tier == TierDanger {
+			got[p.Key] = true
+		}
+	}
+
+	if len(got) != len(want) {
+		t.Errorf("danger tier holds %d keys, want %d: %v", len(got), len(want), got)
+	}
+	for k := range want {
+		if !got[k] {
+			t.Errorf("%s should be in the danger tier", k)
+		}
+	}
+}
+
+// ─── GET /v1/admin/me ────────────────────────────────────────────────────
+
+// An admin must get the whole catalogue back, not an empty list.
+//
+// An admin holds no rows in staff_permissions — they pass every check by
+// role. So the obvious implementation, "read their grants and return them",
+// answers with nothing, and the dashboard then hides every screen from the
+// one person who is allowed all of them. The bypass in whoAmI is what stops
+// that, and this is the test that keeps it there.
+func TestAnAdminAsksWhatTheyMayDoAndGetsEverything(t *testing.T) {
+	h := adminMux(t, stubVerifier{userID: uuid.New(), role: "admin"})
+
+	w := call(t, h, "GET", "/v1/admin/me", "admin-token")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /v1/admin/me as admin: %d, want 200", w.Code)
+	}
+
+	var body struct {
+		Role        string   `json:"role"`
+		Permissions []string `json:"permissions"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	if body.Role != "admin" {
+		t.Errorf("role = %q, want admin", body.Role)
+	}
+	if len(body.Permissions) != len(AllPermissions()) {
+		t.Errorf("admin was told they hold %d permissions, want all %d — "+
+			"the dashboard would hide screens they are allowed to use",
+			len(body.Permissions), len(AllPermissions()))
+	}
+}
+
+// A customer must not be able to ask. The answer is only ever about the
+// caller, but the route is still /v1/admin and the audience check is what
+// keeps a phone token out of the console.
+func TestACustomerCannotAskWhatTheyMayDo(t *testing.T) {
+	h := adminMux(t, stubVerifier{userID: uuid.New(), role: "customer"})
+
+	if w := call(t, h, "GET", "/v1/admin/me", "customer-token"); w.Code != http.StatusForbidden {
+		t.Errorf("GET /v1/admin/me as a customer: %d, want 403", w.Code)
 	}
 }

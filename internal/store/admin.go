@@ -1121,6 +1121,11 @@ type CustomerRow struct {
 	// Counting pending ones would inflate every figure on the page by the
 	// twelve orders that have been stuck since October.
 	SpentMinor int64
+
+	// Permissions this person has been granted. Always 0 for an admin, who
+	// holds no rows and passes every check by role — the team screen says
+	// "everything" for them rather than printing this.
+	Permissions int
 }
 
 // ListCustomers searches users by name, phone or email.
@@ -1167,7 +1172,9 @@ func (a *Admin) ListCustomers(ctx context.Context, q, role string,
 		         WHERE c.owner_user_id = u.id
 		           AND c.status IN ('active','unused')),
 		       (SELECT COALESCE(sum(o.total_minor), 0) FROM orders o
-		         WHERE o.user_id = u.id AND o.status = 'fulfilled')
+		         WHERE o.user_id = u.id AND o.status = 'fulfilled'),
+		       (SELECT count(*) FROM staff_permissions sp
+		         WHERE sp.user_id = u.id)
 		FROM users u` + where + `
 		ORDER BY u.created_at DESC
 		LIMIT $3 OFFSET $4`
@@ -1183,7 +1190,7 @@ func (a *Admin) ListCustomers(ctx context.Context, q, role string,
 		var c CustomerRow
 		if err := rows.Scan(&c.ID, &c.FullName, &c.Phone, &c.Email, &c.Role,
 			&c.Status, &c.CreatedAt, &c.LiveCards, &c.DataRemaining,
-			&c.SpentMinor); err != nil {
+			&c.SpentMinor, &c.Permissions); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, c)

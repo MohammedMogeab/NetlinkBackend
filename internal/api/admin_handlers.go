@@ -122,24 +122,25 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	// case is a staff member keeping access they already had — whereas
 	// deleting the staff() would open the route to anybody signed in.
 	perm := func(p Permission) func(http.Handler) http.Handler {
+		notePermissionInUse(p)
 		return RequirePermission(h.store, h.log, p)
 	}
 
 	// ─── Operators ───────────────────────────────────────────────────────
 	mux.Handle("POST /v1/admin/operators",
-		admin(write(http.HandlerFunc(h.createOperator))))
+		staff(perm(PermOperatorsWrite)(write(http.HandlerFunc(h.createOperator)))))
 	mux.Handle("GET /v1/admin/operators",
 		staff(perm(PermOperatorsRead)(http.HandlerFunc(h.listOperators))))
 	mux.Handle("GET /v1/admin/operators/{id}",
 		staff(perm(PermOperatorsRead)(http.HandlerFunc(h.getOperator))))
 	mux.Handle("PATCH /v1/admin/operators/{id}",
-		admin(write(http.HandlerFunc(h.updateOperator))))
+		staff(perm(PermOperatorsWrite)(write(http.HandlerFunc(h.updateOperator)))))
 
 	// What we pay per GB. Admin to set, because it decides every invoice we
 	// ever pay — the same line revenue share was on. Staff may read it, since
 	// the list and detail screens they already use show it.
 	mux.Handle("POST /v1/admin/operators/{id}/rates",
-		admin(write(http.HandlerFunc(h.setOperatorRate))))
+		staff(perm(PermOperatorsWrite)(write(http.HandlerFunc(h.setOperatorRate)))))
 	mux.Handle("GET /v1/admin/operators/{id}/rates",
 		staff(perm(PermOperatorsRead)(http.HandlerFunc(h.listOperatorRates))))
 
@@ -153,11 +154,11 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	mux.Handle("GET /v1/admin/operators/{id}/contact",
 		staff(perm(PermOperatorsRead)(http.HandlerFunc(h.getContact))))
 	mux.Handle("POST /v1/admin/operators/{id}/contact",
-		admin(write(http.HandlerFunc(h.createContact))))
+		staff(perm(PermOperatorsWrite)(write(http.HandlerFunc(h.createContact)))))
 	mux.Handle("PUT /v1/admin/operators/{id}/contact",
-		admin(write(http.HandlerFunc(h.replaceContact))))
+		staff(perm(PermOperatorsWrite)(write(http.HandlerFunc(h.replaceContact)))))
 	mux.Handle("POST /v1/admin/operators/{id}/contact/password",
-		admin(write(http.HandlerFunc(h.resetContactPassword))))
+		staff(perm(PermOperatorsCredential)(write(http.HandlerFunc(h.resetContactPassword)))))
 
 	// ─── Requests to join, from the public form ──────────────────────────
 	//
@@ -169,9 +170,9 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	mux.Handle("POST /v1/admin/applications/{id}/contacted",
 		staff(perm(PermApplicationsWrite)(write(http.HandlerFunc(h.markContacted)))))
 	mux.Handle("POST /v1/admin/applications/{id}/approve",
-		admin(write(http.HandlerFunc(h.approveApplication))))
+		staff(perm(PermApplicationsDecide)(write(http.HandlerFunc(h.approveApplication)))))
 	mux.Handle("POST /v1/admin/applications/{id}/reject",
-		admin(write(http.HandlerFunc(h.rejectApplication))))
+		staff(perm(PermApplicationsDecide)(write(http.HandlerFunc(h.rejectApplication)))))
 
 	// ─── Statements — what we owe ────────────────────────────────────────
 	//
@@ -182,7 +183,7 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	mux.Handle("GET /v1/admin/operators/{id}/statements/preview",
 		staff(perm(PermStatementsRead)(http.HandlerFunc(h.previewStatement))))
 	mux.Handle("POST /v1/admin/operators/{id}/statements",
-		admin(write(http.HandlerFunc(h.issueStatement))))
+		staff(perm(PermStatementsWrite)(write(http.HandlerFunc(h.issueStatement)))))
 	// ─── The support queue ───────────────────────────────────────────────
 	//
 	// Staff, not admin. Answering support is the most ordinary work there is,
@@ -205,13 +206,13 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	mux.Handle("GET /v1/admin/statements/{id}",
 		staff(perm(PermStatementsRead)(http.HandlerFunc(h.getStatement))))
 	mux.Handle("PATCH /v1/admin/statements/{id}",
-		admin(write(http.HandlerFunc(h.patchStatement))))
+		staff(perm(PermStatementsWrite)(write(http.HandlerFunc(h.patchStatement)))))
 
 	// Recording what the operator invoiced. admin, because the number it is
 	// compared against decides what we pay, and because a claim entered wrong
 	// makes a real disagreement look like agreement.
 	mux.Handle("PUT /v1/admin/statements/{id}/claim",
-		admin(write(http.HandlerFunc(h.recordClaim))))
+		staff(perm(PermStatementsWrite)(write(http.HandlerFunc(h.recordClaim)))))
 
 	// ─── Sites ───────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/admin/sites",
@@ -239,11 +240,11 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 
 	// ─── Packages ────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/admin/packages",
-		admin(write(http.HandlerFunc(h.createPackage))))
+		staff(perm(PermPackagesWrite)(write(http.HandlerFunc(h.createPackage)))))
 	mux.Handle("GET /v1/admin/packages",
 		staff(perm(PermPackagesRead)(http.HandlerFunc(h.listPackages))))
 	mux.Handle("POST /v1/admin/packages/{id}/retire",
-		admin(write(http.HandlerFunc(h.retirePackage))))
+		staff(perm(PermPackagesRetire)(write(http.HandlerFunc(h.retirePackage)))))
 
 	// ─── Customers ───────────────────────────────────────────────────────
 	//
@@ -280,6 +281,12 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	// can grant themselves anything. Reading the catalogue is admin too — a
 	// staff member cannot usefully act on a list of things they are not
 	// allowed to ask for, and the descriptions name what each one exposes.
+	// Any console account may ask what it is allowed to do. Guarding this
+	// with a permission would be the loop that leaves a new staff member
+	// with a blank dashboard and no way to find out why.
+	mux.Handle("GET /v1/admin/me",
+		staff(http.HandlerFunc(h.whoAmI)))
+
 	mux.Handle("GET /v1/admin/permissions",
 		admin(http.HandlerFunc(h.listPermissions)))
 	mux.Handle("GET /v1/admin/users/{id}/permissions",
@@ -1677,6 +1684,11 @@ type customerRow struct {
 	DataRemainingBytes *int64 `json:"dataRemainingBytes"`
 
 	Spent money `json:"spent"`
+
+	// How many permissions this person has been granted. Always 0 for an
+	// admin, who holds no rows and passes every check by role — the team
+	// screen says "everything" for them rather than printing a count.
+	Permissions int `json:"permissions"`
 }
 
 type customerCard struct {
@@ -1716,6 +1728,7 @@ func toCustomerRow(c store.CustomerRow) customerRow {
 		LiveCards:          c.LiveCards,
 		DataRemainingBytes: c.DataRemaining,
 		Spent:              money{c.SpentMinor, "YER"},
+		Permissions:        c.Permissions,
 	}
 	if c.Email != nil {
 		out.Email = *c.Email
@@ -1806,8 +1819,14 @@ func (h *AdminHandler) getCustomer(w http.ResponseWriter, r *http.Request) {
 // ─── Permissions ─────────────────────────────────────────────────────────
 
 type permissionInfo struct {
-	Key         string `json:"key"`
-	Group       string `json:"group"`
+	Key string `json:"key"`
+
+	// Area is the screen the key governs, and Tier is its column in the
+	// grid. Both come from the server so that the dashboard renders whatever
+	// the server enforces, rather than a grid shaped by a build that may be
+	// older than the routes.
+	Area        string `json:"area"`
+	Tier        string `json:"tier"`
 	Description string `json:"description"`
 }
 
@@ -1821,7 +1840,8 @@ func (h *AdminHandler) listPermissions(w http.ResponseWriter, r *http.Request) {
 	for _, p := range permissionCatalogue {
 		out = append(out, permissionInfo{
 			Key:         string(p.Key),
-			Group:       p.Group,
+			Area:        p.Area,
+			Tier:        p.Tier,
 			Description: p.Description,
 		})
 	}
@@ -1896,6 +1916,58 @@ func (h *AdminHandler) setPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	OK(w, map[string]any{"permissions": list})
+}
+
+// whoAmI answers "what am I allowed to do" for the caller.
+//
+// ─── Why this exists at all ──────────────────────────────────────────────
+//
+// Without it the permissions were enforced and invisible. A staff member
+// without statements.read still saw the statements entry in the sidebar,
+// clicked it, and got an error — and had no way to find out what they *could*
+// do, because GET /v1/admin/users/{id}/permissions is admin-only and reading
+// your own was no exception.
+//
+// So the dashboard asks this once at sign-in and hides what it must. That
+// hiding is a courtesy, not a gate: every route still checks for itself, and
+// a person who types the address by hand is refused by the server exactly as
+// before.
+//
+// ─── Why no permission guards it ─────────────────────────────────────────
+//
+// Because it is about the caller and returns nothing about anybody else.
+// Requiring a permission to read your own permissions is the loop that leaves
+// a new staff member with a blank dashboard and no way to discover why.
+//
+// ─── Why an admin gets the whole catalogue ───────────────────────────────
+//
+// An admin holds no rows — they pass every check by role (see the comment on
+// RequirePermission). Returning their empty row set would hide every screen
+// from the one person allowed all of them, so the bypass is spelled out here
+// in the same shape the middleware uses.
+func (h *AdminHandler) whoAmI(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	role := RoleOf(ctx)
+
+	if role == "admin" {
+		OK(w, map[string]any{
+			"id":          UserIDOf(ctx),
+			"role":        role,
+			"permissions": AllPermissions(),
+		})
+		return
+	}
+
+	list, err := h.store.PermissionsFor(ctx, UserIDOf(ctx))
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+	OK(w, map[string]any{
+		"id":          UserIDOf(ctx),
+		"role":        role,
+		"permissions": list,
+	})
 }
 
 // ─── Broadcasts ──────────────────────────────────────────────────────────
