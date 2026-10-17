@@ -28,11 +28,38 @@ function Stat({ label, value, tone }: { label: string; value: string; tone?: 'br
 
 export function Overview() {
   const { t, num, date } = useI18n();
-  const { isAdmin } = useAuth();
+  const { isAdmin, can } = useAuth();
 
-  const routers = useQuery({ queryKey: ['routers', ''], queryFn: () => api.routers.list() });
-  const operators = useQuery({ queryKey: ['operators'], queryFn: () => api.operators.list() });
-  const packages = useQuery({ queryKey: ['packages', false], queryFn: () => api.packages.list() });
+  /*
+    Every tile is asked for only by somebody allowed to see it.
+
+    This page fired all three unconditionally, which made it the worst screen
+    in the dashboard for a staff member with a narrow grant: it is where
+    everybody lands, and somebody who only answers support arrived to a red
+    error panel and an empty grid. The audit query below already had the right
+    idea and the comment to go with it — "firing a request that is known to be
+    refused just fills the server log with noise" — it was simply never
+    applied to the other three.
+  */
+  const mayRouters = can('routers.read');
+  const mayOperators = can('operators.read');
+  const mayPackages = can('packages.read');
+
+  const routers = useQuery({
+    queryKey: ['routers', ''],
+    queryFn: () => api.routers.list(),
+    enabled: mayRouters,
+  });
+  const operators = useQuery({
+    queryKey: ['operators'],
+    queryFn: () => api.operators.list(),
+    enabled: mayOperators,
+  });
+  const packages = useQuery({
+    queryKey: ['packages', false],
+    queryFn: () => api.packages.list(),
+    enabled: mayPackages,
+  });
 
   // Only for admins. Staff get a 403 on the audit route, and firing a request
   // that is known to be refused just fills the server log with noise.
@@ -55,20 +82,42 @@ export function Overview() {
     <>
       <PageHeader title={t('overview.title')} />
 
-      {routers.error && <ErrorNote error={routers.error} onRetry={() => void routers.refetch()} />}
-      {routers.isLoading && <Loading />}
+      {/* Nothing to apologise for and nothing broken: this is simply what a
+          narrow grant looks like from the landing page. Said once, rather
+          than leaving a blank screen that reads as a failure. */}
+      {!mayRouters && !mayOperators && !mayPackages && !isAdmin && (
+        <Card>
+          <p className="text-caption text-ink-muted">{t('overview.nothingHere')}</p>
+        </Card>
+      )}
 
-      {routers.data && (
+      {mayRouters && routers.error && (
+        <ErrorNote error={routers.error} onRetry={() => void routers.refetch()} />
+      )}
+      {mayRouters && routers.isLoading && <Loading />}
+
+      {(routers.data || operators.data || packages.data) && (
         <>
           <div className="mb-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-            <Stat label={t('overview.liveRouters')} value={num(live.length)} tone="brand" />
-            <Stat
-              label={t('overview.enrolling')}
-              value={num(enrolling.length)}
-              {...(enrolling.length > 0 ? { tone: 'warning' as const } : {})}
-            />
-            <Stat label={t('overview.operators')} value={num(operators.data?.operators.length ?? 0)} />
-            <Stat label={t('overview.packages')} value={num(packages.data?.packages.length ?? 0)} />
+            {routers.data && (
+              <>
+                <Stat label={t('overview.liveRouters')} value={num(live.length)} tone="brand" />
+                <Stat
+                  label={t('overview.enrolling')}
+                  value={num(enrolling.length)}
+                  {...(enrolling.length > 0 ? { tone: 'warning' as const } : {})}
+                />
+              </>
+            )}
+            {operators.data && (
+              <Stat
+                label={t('overview.operators')}
+                value={num(operators.data.operators.length)}
+              />
+            )}
+            {packages.data && (
+              <Stat label={t('overview.packages')} value={num(packages.data.packages.length)} />
+            )}
           </div>
 
           {waiting.length > 0 && (

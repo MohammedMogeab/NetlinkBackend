@@ -4,6 +4,7 @@ import { RotateCcw, Search } from 'lucide-react';
 
 import { api, type Ticket, type TicketDetail } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { useAuth } from '../lib/auth';
 import {
   Button,
   Cell,
@@ -45,6 +46,7 @@ type Filter = Ticket['status'] | 'all';
 
 export function Support() {
   const { t } = useI18n();
+  const { can } = useAuth();
   const queries = useQueryClient();
 
   const [filter, setFilter] = useState<Filter>('open');
@@ -199,7 +201,7 @@ export function Support() {
                   <Button compact variant="secondary" onClick={() => setOpen(tk)}>
                     {t('sup.read')}
                   </Button>
-                  {tk.status === 'resolved' && (
+                  {tk.status === 'resolved' && can('support.write') && (
                     <Button
                       compact
                       variant="ghost"
@@ -243,6 +245,7 @@ function TicketDialog({
   onDone: () => void;
 }) {
   const { t } = useI18n();
+  const { can } = useAuth();
   const [note, setNote] = useState('');
 
   // Fetched again rather than passed down, because the list does not carry
@@ -255,6 +258,11 @@ function TicketDialog({
   const d: TicketDetail | undefined = detail.data;
   const resolved = ticket.status === 'resolved';
 
+  // Reading a ticket is support.read, which is what opened this panel.
+  // Resolving it is support.write — a separate grant, so somebody can be
+  // given the queue to read without being given the power to close cases.
+  const mayResolve = can('support.write');
+
   return (
     <FormDialog
       open
@@ -263,9 +271,17 @@ function TicketDialog({
       }}
       title={ticket.reference}
       description={ticket.subject}
-      submitLabel={resolved ? t('sup.alreadyResolved') : t('sup.resolve')}
+      submitLabel={
+        resolved
+          ? t('sup.alreadyResolved')
+          : mayResolve
+            ? t('sup.resolve')
+            : t('common.close')
+      }
       onSubmit={async (reason) => {
-        if (resolved) return;
+        // Read-only: the dialog closes, which is the only thing its one
+        // button can honestly do for somebody who may not change the status.
+        if (resolved || !mayResolve) return;
 
         // Required here AND on the server. The server is what makes it true;
         // this is what makes the agent see which field is missing instead of
@@ -334,7 +350,7 @@ function TicketDialog({
             </div>
           )}
 
-          {!resolved && (
+          {!resolved && mayResolve && (
             <Field label={t('sup.note')} hint={t('sup.noteHint')} required>
               <Input
                 value={note}

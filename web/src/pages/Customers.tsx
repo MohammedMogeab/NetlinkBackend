@@ -108,7 +108,7 @@ export function Customers() {
             ))}
           </Table>
 
-          <p className="mt-3 text-xs text-[var(--muted)]">
+          <p className="mt-3 text-micro text-ink-muted">
             {t('customers.showing')
               .replace('{shown}', num(customers.data.items.length))
               .replace('{total}', num(customers.data.total))}

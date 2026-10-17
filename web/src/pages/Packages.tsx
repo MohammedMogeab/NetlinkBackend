@@ -4,6 +4,7 @@ import { Plus, Archive } from 'lucide-react';
 
 import { api, type Package } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { useAuth } from '../lib/auth';
 import {
   Button,
   Cell,
@@ -33,6 +34,7 @@ const GB = 1_000_000_000;
 
 export function Packages() {
   const { t, num, money } = useI18n();
+  const { can } = useAuth();
   const queries = useQueryClient();
 
   const [showRetired, setShowRetired] = useState(false);
@@ -77,10 +79,12 @@ export function Packages() {
         title={t('packages.title')}
         subtitle={t('packages.subtitle')}
         action={
-          <Button variant="primary" compact onClick={() => setCreating(true)}>
-            <Plus className="size-4" />
-            {t('packages.new')}
-          </Button>
+          can('packages.write') && (
+            <Button variant="primary" compact onClick={() => setCreating(true)}>
+              <Plus className="size-4" />
+              {t('packages.new')}
+            </Button>
+          )
         }
       />
 
@@ -132,7 +136,7 @@ export function Packages() {
                   </Pill>
                 </Cell>
                 <Cell>
-                  {p.isActive && (
+                  {p.isActive && can('packages.retire') && (
                     <Button variant="ghost" compact onClick={() => setRetiring(p)}>
                       <Archive className="size-3.5" />
                       {t('packages.retire')}

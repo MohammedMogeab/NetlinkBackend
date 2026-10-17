@@ -19,6 +19,7 @@ import {
 import type { ComponentType, ReactNode } from 'react';
 
 import { useAuth } from '../lib/auth';
+import { SCREENS } from '../lib/access';
 import { useI18n, type TKey } from '../lib/i18n';
 import { cn, Pill } from './ui';
 
@@ -31,33 +32,77 @@ import { cn, Pill } from './ui';
  * is RTL and the sidebar is on the right; written with left/right it would stay
  * on the left with its border on the wrong edge, which is the single most
  * obvious sign of a UI that was translated instead of built for both.
+ *
+ * ─── Why entries are hidden by permission and not only by role ───────────
+ *
+ * Because the permissions were enforced and invisible. A staff member without
+ * statements.read saw the statements entry, clicked it, and got an error — and
+ * the only way to find out what they could do was to click everything.
+ *
+ * Hiding is a courtesy, not a gate. Every route still checks on the server,
+ * and a person who types the address by hand is refused there, which is why a
+ * bug in this file can make the dashboard confusing and cannot make it
+ * insecure.
  */
 
 interface Item {
   to: string;
   label: TKey;
   icon: ComponentType<{ className?: string }>;
+
+  /**
+   * The permission that opens this screen — always the area's read key.
+   *
+   * Exported below as NAV, because the route guard needs the same answer and
+   * two lists would drift: the sidebar would hide an entry the guard still
+   * allowed, or the reverse, and both read as a bug in access rather than in
+   * a list.
+   */
+  needs?: string;
+
+  /** Role, not permission. The four things only an admin may ever do. */
   adminOnly?: boolean;
 }
 
-const items: Item[] = [
+export const NAV: Item[] = [
+  // No permission: everybody with a console account lands somewhere.
   { to: '/', label: 'nav.overview', icon: LayoutDashboard },
-  { to: '/routers', label: 'nav.routers', icon: RouterIcon },
-  { to: '/sites', label: 'nav.sites', icon: Store },
-  { to: '/operators', label: 'nav.operators', icon: Building2 },
-  { to: '/applications', label: 'nav.applications', icon: Inbox },
-  { to: '/customers', label: 'nav.customers', icon: UserRound },
-  { to: '/support', label: 'nav.support', icon: LifeBuoy },
-  { to: '/notifications', label: 'nav.notifications', icon: Megaphone },
-  { to: '/statements', label: 'nav.statements', icon: ReceiptText },
-  { to: '/packages', label: 'nav.packages', icon: PackageIcon, adminOnly: true },
+
+  { to: '/routers', label: 'nav.routers', icon: RouterIcon, needs: SCREENS['/routers'] },
+  { to: '/sites', label: 'nav.sites', icon: Store, needs: SCREENS['/sites'] },
+  { to: '/operators', label: 'nav.operators', icon: Building2, needs: SCREENS['/operators'] },
+  {
+    to: '/applications',
+    label: 'nav.applications',
+    icon: Inbox,
+    needs: SCREENS['/applications'],
+  },
+  { to: '/customers', label: 'nav.customers', icon: UserRound, needs: SCREENS['/customers'] },
+  { to: '/support', label: 'nav.support', icon: LifeBuoy, needs: SCREENS['/support'] },
+
+  // The only entry whose key is not a read: there is nothing to read here,
+  // only something to send.
+  {
+    to: '/notifications',
+    label: 'nav.notifications',
+    icon: Megaphone,
+    needs: SCREENS['/notifications'],
+  },
+
+  { to: '/statements', label: 'nav.statements', icon: ReceiptText, needs: SCREENS['/statements'] },
+
+  // Packages moved from adminOnly to a permission. Reading the catalogue is
+  // ordinary work — support answers "what does this cost" all day — and it was
+  // admin-only for no reason beyond packages.write being admin-only too.
+  { to: '/packages', label: 'nav.packages', icon: PackageIcon, needs: SCREENS['/packages'] },
+
   { to: '/staff', label: 'nav.staff', icon: Users, adminOnly: true },
   { to: '/audit', label: 'nav.audit', icon: ScrollText, adminOnly: true },
 ];
 
 export function Shell({ children }: { children: ReactNode }) {
   const { t, lang, setLang } = useI18n();
-  const { account, isAdmin, signOut } = useAuth();
+  const { account, isAdmin, signOut, can, permissionsError, reloadPermissions } = useAuth();
   const navigate = useNavigate();
 
   return (
@@ -75,11 +120,19 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
 
         <nav className="flex-1 space-y-1 px-3">
-          {items.map((item) => {
+          {NAV.map((item) => {
             // Hidden, not disabled. A greyed-out link that a person cannot use
             // and cannot find out why is worse than one that is simply not
             // there — and the server refuses it regardless.
             if (item.adminOnly && !isAdmin) return null;
+
+            // Hidden until granted, which during the first moment means
+            // hidden until /v1/admin/me answers. Deliberately this way round:
+            // an entry that appears is ordinary loading, whereas one that is
+            // drawn and then taken away reads as access being revoked while
+            // somebody watches. An admin sees no flicker either way — can()
+            // passes them by role, before the fetch returns.
+            if (item.needs && !can(item.needs)) return null;
 
             const Icon = item.icon;
             return (
@@ -103,6 +156,28 @@ export function Shell({ children }: { children: ReactNode }) {
             );
           })}
         </nav>
+
+        {/*
+          Said out loud rather than swallowed.
+
+          If this fetch fails the sidebar shows only Overview, which looks
+          exactly like somebody whose permissions were revoked. Without this
+          note the person's first move is to ring an admin about access that
+          was never taken away.
+        */}
+        {permissionsError && (
+          <div className="mx-3 mb-3 rounded-md border border-warning/30 bg-[var(--tint-warning)] p-3">
+            <p className="text-micro font-medium text-warning">{t('access.loadFailed')}</p>
+            <p className="mt-1 text-micro text-ink-muted">{t('access.loadFailedBody')}</p>
+            <button
+              type="button"
+              onClick={reloadPermissions}
+              className="mt-2 text-micro text-flame hover:underline"
+            >
+              {t('access.retry')}
+            </button>
+          </div>
+        )}
 
         <div className="space-y-3 border-t border-[var(--border-subtle)] p-4">
           <div className="flex items-center justify-between gap-2">

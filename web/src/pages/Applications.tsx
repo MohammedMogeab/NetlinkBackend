@@ -4,6 +4,7 @@ import { CheckCircle2, PhoneCall, Store, UserPlus, XCircle } from 'lucide-react'
 
 import { api, type Application } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { useAuth } from '../lib/auth';
 import {
   Button,
   Cell,
@@ -42,6 +43,7 @@ type Filter = 'open' | Application['status'];
 
 export function Applications() {
   const { t } = useI18n();
+  const { can } = useAuth();
   const queries = useQueryClient();
 
   const [filter, setFilter] = useState<Filter>('open');
@@ -164,7 +166,7 @@ export function Applications() {
               <Cell>
                 {isOpen(a) && (
                   <div className="flex flex-nowrap items-center justify-end gap-1.5">
-                    {a.status === 'new' && (
+                    {a.status === 'new' && can('applications.write') && (
                       <Button
                         compact
                         variant="ghost"
@@ -175,14 +177,18 @@ export function Applications() {
                         {t('app.markCalled')}
                       </Button>
                     )}
-                    <Button compact variant="primary" data-action="approve" onClick={() => setApproving(a)}>
-                      <CheckCircle2 className="size-3.5" />
-                      {t('app.approve')}
-                    </Button>
-                    <Button compact variant="ghost" data-action="reject" onClick={() => setRejecting(a)}>
-                      <XCircle className="size-3.5" />
-                      {t('app.reject')}
-                    </Button>
+                    {can('applications.decide') && (
+                      <>
+                        <Button compact variant="primary" data-action="approve" onClick={() => setApproving(a)}>
+                          <CheckCircle2 className="size-3.5" />
+                          {t('app.approve')}
+                        </Button>
+                        <Button compact variant="ghost" data-action="reject" onClick={() => setRejecting(a)}>
+                          <XCircle className="size-3.5" />
+                          {t('app.reject')}
+                        </Button>
+                      </>
+                    )}
                   </div>
                 )}
               </Cell>

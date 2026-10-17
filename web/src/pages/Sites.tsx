@@ -4,6 +4,7 @@ import { Plus } from 'lucide-react';
 
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { useAuth } from '../lib/auth';
 import {
   Button,
   Cell,
@@ -24,6 +25,7 @@ import { FormDialog } from '../components/FormDialog';
 
 export function Sites() {
   const { t, num } = useI18n();
+  const { can } = useAuth();
   const queries = useQueryClient();
 
   const [operatorId, setOperatorId] = useState('');
@@ -52,10 +54,12 @@ export function Sites() {
         title={t('sites.title')}
         subtitle={t('sites.subtitle')}
         action={
-          <Button variant="primary" compact onClick={() => setCreating(true)}>
-            <Plus className="size-4" />
-            {t('sites.new')}
-          </Button>
+          can('sites.write') && (
+            <Button variant="primary" compact onClick={() => setCreating(true)}>
+              <Plus className="size-4" />
+              {t('sites.new')}
+            </Button>
+          )
         }
       />
 
