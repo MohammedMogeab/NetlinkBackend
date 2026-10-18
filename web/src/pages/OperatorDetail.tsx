@@ -84,6 +84,12 @@ export function OperatorDetail() {
           label={t('finance.cost')}
           value={usage.data ? money(usage.data.cost) : '—'}
         />
+        {/*
+          "per GB", not finance.perGb — which reads "across every operator"
+          and belongs to the BLENDED cost on the finance screen. Under one
+          operator's own price that sentence is simply false: 20,000 is what
+          الشائف charges, not an average of anything.
+        */}
         <Figure
           label={t('finance.rate')}
           value={
@@ -91,7 +97,7 @@ export function OperatorDetail() {
               ? t('operators.rateNone')
               : `${op.rateMinorPerGb.toLocaleString()} YER`
           }
-          note={t('finance.perGb')}
+          note={t('opdetail.perGb')}
         />
         <Figure label={t('opdetail.routers')} value={num(op.routers)} />
       </div>
@@ -208,22 +214,42 @@ export function OperatorDetail() {
 function HourProfile({ hours }: { hours: { hour: number; bytes: number }[] }) {
   const max = Math.max(1, ...hours.map((h) => h.bytes));
 
+  /*
+    The bars and the labels are SEPARATE rows, and that is the whole trick.
+
+    The first version nested each bar inside a flex column that also held its
+    label. A percentage height needs a parent with a DEFINITE height to
+    resolve against, and that column's height was auto — so every bar computed
+    to nothing and the chart rendered completely empty, with only the hour
+    numbers underneath. It looked exactly like an operator with no traffic.
+
+    Here the bar is a direct child of a row with a fixed height, so the
+    percentage has something real to be a percentage of.
+  */
   return (
     // dir=ltr: hours run 0→23 like a number line, and Arabic does not mirror
     // numbers. The same reasoning as the date axis in Chart.tsx.
-    <div dir="ltr" className="flex items-end gap-0.5" style={{ height: '6rem' }}>
-      {hours.map((h) => (
-        <div key={h.hour} className="flex flex-1 flex-col items-center gap-1">
+    <div dir="ltr">
+      <div className="flex h-24 items-end gap-0.5">
+        {hours.map((h) => (
           <div
-            className="w-full rounded-t-xs bg-flame"
-            style={{ height: `${Math.max(2, (h.bytes / max) * 100)}%` }}
+            key={h.hour}
+            className="flex-1 rounded-t-xs bg-flame"
+            // A floor of 2%, so an hour with a little traffic is visibly
+            // different from an hour with none at all.
+            style={{ height: h.bytes > 0 ? `${Math.max(2, (h.bytes / max) * 100)}%` : '1px' }}
             title={`${String(h.hour).padStart(2, '0')}:00 — ${gb(h.bytes)}`}
           />
-          {h.hour % 6 === 0 && (
-            <span className="text-micro text-ink-faint">{h.hour}</span>
-          )}
-        </div>
-      ))}
+        ))}
+      </div>
+
+      <div className="mt-1 flex gap-0.5">
+        {hours.map((h) => (
+          <div key={h.hour} className="flex-1 text-center text-micro text-ink-faint">
+            {h.hour % 6 === 0 ? h.hour : ''}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

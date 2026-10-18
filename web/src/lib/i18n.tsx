@@ -552,6 +552,7 @@ const en: Dict = {
   'cususage.result': 'Result',
   'cususage.loss': 'This customer cost more to serve than they paid. That happens when their data was used at an operator whose rate is above what the package sells for.',
   'cususage.none': 'This customer used no data this month.',
+  'opdetail.perGb': 'per gigabyte',
 };
 
 const ar: Dict = {
@@ -1068,6 +1069,7 @@ const ar: Dict = {
   'cususage.result': 'النتيجة',
   'cususage.loss': 'كلّف هذا العميل أكثر مما دفع. يحدث ذلك عندما تُستهلك بياناته عند مشغّل سعره أعلى مما تُباع به الباقة.',
   'cususage.none': 'لم يستخدم هذا العميل أي بيانات هذا الشهر.',
+  'opdetail.perGb': 'لكل جيجابايت',
 };
 
 const dicts: Record<Lang, Dict> = { ar, en };
