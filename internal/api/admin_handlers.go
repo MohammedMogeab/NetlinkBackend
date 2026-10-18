@@ -281,6 +281,20 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	// can grant themselves anything. Reading the catalogue is admin too — a
 	// staff member cannot usefully act on a list of things they are not
 	// allowed to ask for, and the descriptions name what each one exposes.
+	// One operator in depth: usage by day, by hour, by router, and who drove
+	// the bill. operators.read opens the screen; finance.read is what adds the
+	// cost column to it, and is checked on the finance endpoint that supplies
+	// it rather than here.
+	mux.Handle("GET /v1/admin/operators/{id}/usage",
+		staff(perm(PermOperatorsRead)(http.HandlerFunc(h.operatorUsage))))
+	mux.Handle("GET /v1/admin/operators/{id}/customers",
+		staff(perm(PermUsersRead)(http.HandlerFunc(h.operatorCustomers))))
+
+	// Where one customer's data went, and what it cost us against what they
+	// paid. finance.read, not users.read: this is the margin on a person.
+	mux.Handle("GET /v1/admin/users/{id}/usage",
+		staff(perm(PermFinanceRead)(http.HandlerFunc(h.customerUsage))))
+
 	// ─── The money ───────────────────────────────────────────────────────
 	//
 	// Its own permission, separate from statements.read, because this is the

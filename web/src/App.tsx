@@ -8,6 +8,7 @@ import { Require } from './components/Require';
 import { SCREENS } from './lib/access';
 import { Overview } from './pages/Overview';
 import { Operators } from './pages/Operators';
+import { OperatorDetail } from './pages/OperatorDetail';
 import { Applications } from './pages/Applications';
 import { Statements } from './pages/Statements';
 import { Finance } from './pages/Finance';
@@ -79,6 +80,14 @@ export function App() {
           element={
             <Require permission={SCREENS['/operators']}>
               <Operators />
+            </Require>
+          }
+        />
+        <Route
+          path="/operators/:id"
+          element={
+            <Require permission={SCREENS['/operators/:id']}>
+              <OperatorDetail />
             </Require>
           }
         />

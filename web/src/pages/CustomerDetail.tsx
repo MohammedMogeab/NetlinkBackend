@@ -4,6 +4,7 @@ import { Info } from 'lucide-react';
 
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { useAuth } from '../lib/auth';
 import {
   Cell,
   Empty,
@@ -120,6 +121,8 @@ export function CustomerDetail() {
         </Table>
       )}
 
+      <WhereTheDataWent userId={id} />
+
       <PermissionsGrid userId={id} role={c.role} />
     </>
   );
@@ -132,4 +135,89 @@ function Stat({ label, value }: { label: string; value: string }) {
       <div className="mt-1 text-h3 font-semibold">{value}</div>
     </div>
   );
+}
+
+/**
+ * Which operator served this customer, and what each charged us.
+ *
+ * ─── Why this is the most useful block on the page ───────────────────────
+ *
+ * Because it is the only place a single customer's margin is visible. One
+ * code works everywhere, so the same person can be served by operators whose
+ * prices differ by more than double in the same month — and a customer who
+ * paid 200 YER can cost 340 without anything anywhere saying so.
+ *
+ * finance.read, not users.read: this is the margin on a person, which is a
+ * narrower thing than their name and their cards.
+ */
+function WhereTheDataWent({ userId }: { userId: string }) {
+  const { t } = useI18n();
+  const { can } = useAuth();
+
+  const month = thisMonth();
+
+  const usage = useQuery({
+    queryKey: ['customer-usage', userId, month],
+    queryFn: () => api.customers.usage(userId, month),
+    enabled: can('finance.read'),
+  });
+
+  if (!can('finance.read')) return null;
+  if (usage.isPending) return <Loading />;
+  if (usage.error) return <ErrorNote error={usage.error} />;
+
+  const data = usage.data;
+  const losing = data.margin.amount < 0;
+
+  return (
+    <>
+      <h2 className="mt-8 mb-1 text-h3 font-semibold">{t('cususage.title')}</h2>
+      <p className="mb-3 text-micro text-ink-muted">{t('cususage.note')}</p>
+
+      {data.operators.length === 0 ? (
+        <Empty>{t('cususage.none')}</Empty>
+      ) : (
+        <>
+          <Table head={[t('finance.operator'), t('finance.data'), t('finance.cost')]}>
+            {data.operators.map((o) => (
+              <Row key={o.id}>
+                <Cell>
+                  <div className="font-medium">{o.name}</div>
+                  {o.rateless && <Pill tone="warning">{t('finance.noRate')}</Pill>}
+                </Cell>
+                <Cell>{formatBytes(o.bytes, '')}</Cell>
+                <Cell>{formatMoney(o.cost)}</Cell>
+              </Row>
+            ))}
+          </Table>
+
+          <div className="mt-3 rounded-lg bg-surface p-3 text-caption">
+            <div className="flex justify-between">
+              <span className="text-ink-muted">{t('cususage.paid')}</span>
+              <span>{formatMoney(data.paid)}</span>
+            </div>
+            <div className="mt-1 flex justify-between">
+              <span className="text-ink-muted">{t('cususage.cost')}</span>
+              <span>{formatMoney(data.cost)}</span>
+            </div>
+            <div className="mt-2 flex justify-between border-t border-[var(--border-subtle)] pt-2 font-medium">
+              <span>{t('cususage.result')}</span>
+              <span className={losing ? 'text-danger' : 'text-success'}>
+                {formatMoney(data.margin)}
+              </span>
+            </div>
+            {losing && (
+              <p className="mt-2 text-micro text-ink-muted">{t('cususage.loss')}</p>
+            )}
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+/** The current billing month in Asia/Aden, like every date in this system. */
+function thisMonth(): string {
+  const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Aden' }));
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 }

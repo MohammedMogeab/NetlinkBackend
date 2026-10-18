@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Pencil, Coins, UserCog } from 'lucide-react';
 
@@ -27,6 +28,7 @@ import { OperatorLogin } from '../components/OperatorLogin';
 export function Operators() {
   const { t, num, money } = useI18n();
   const { can } = useAuth();
+  const navigate = useNavigate();
   const queries = useQueryClient();
 
   const [creating, setCreating] = useState(false);
@@ -139,7 +141,13 @@ export function Operators() {
             ]}
           >
             {operators.data.operators.map((o) => (
-              <Row key={o.id}>
+              /*
+                The row opens the operator. The action buttons inside it call
+                stopPropagation, because a click meant for "set rate" must not
+                also navigate — otherwise the dialog opens on a page that is
+                already leaving.
+              */
+              <Row key={o.id} onClick={() => navigate(`/operators/${o.id}`)}>
                 <Cell>
                   <div className="font-medium">{o.legalName}</div>
                   <ShortId id={o.id} />
@@ -163,7 +171,10 @@ export function Operators() {
                 <Cell className="tabular">{num(o.routers)}</Cell>
                 <Cell>
                   {can('operators.write') && (
-                    <div className="flex gap-1">
+                    <div
+                      className="flex gap-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <Button
                         variant="ghost"
                         compact

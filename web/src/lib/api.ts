@@ -720,6 +720,68 @@ export interface Finance {
   packages: FinancePackage[];
 }
 
+/* ── One operator, in depth ───────────────────────────────────────────── */
+
+export interface OperatorDayUsage {
+  day: string;
+  bytes: number;
+  cards: number;
+}
+
+export interface OperatorHourUsage {
+  hour: number;
+  bytes: number;
+}
+
+export interface OperatorRouterUsage {
+  id: string;
+  name: string;
+  site: string;
+  city: string;
+  bytes: number;
+  cards: number;
+}
+
+export interface OperatorUsage {
+  operatorId: string;
+  month: string;
+  bytes: number;
+  cost: Money;
+  days: OperatorDayUsage[];
+  /** All twenty-four, including the quiet ones. */
+  hours: OperatorHourUsage[];
+  routers: OperatorRouterUsage[];
+}
+
+export interface CustomerAtOperator {
+  userId: string;
+  fullName: string;
+  phone: string;
+  cards: number;
+  bytes: number;
+  cost: Money;
+}
+
+/* ── One customer, in depth ───────────────────────────────────────────── */
+
+export interface OperatorUsedByCustomer {
+  id: string;
+  name: string;
+  bytes: number;
+  cost: Money;
+  rateless: boolean;
+}
+
+export interface CustomerUsage {
+  month: string;
+  paid: Money;
+  cost: Money;
+  bytes: number;
+  /** Negative means this customer cost more to serve than they paid. */
+  margin: Money;
+  operators: OperatorUsedByCustomer[];
+}
+
 /* ── Broadcasts ───────────────────────────────────────────────────────── */
 
 export interface BroadcastInput {
@@ -911,6 +973,18 @@ export const api = {
       reason?: string,
     ) => request<Operator>(`/v1/admin/operators/${id}`, { method: 'PATCH', body: patch, reason }),
 
+    /** Usage by day, by hour and by router, for one civil month. */
+    usage: (id: string, month?: string) =>
+      request<OperatorUsage>(
+        `/v1/admin/operators/${id}/usage${month ? `?month=${month}` : ''}`,
+      ),
+
+    /** Who drove this operator's bill. Exact, not apportioned. */
+    customers: (id: string, month?: string) =>
+      request<CustomerAtOperator[]>(
+        `/v1/admin/operators/${id}/customers${month ? `?month=${month}` : ''}`,
+      ),
+
     rates: (id: string) =>
       request<{ rates: OperatorRate[] }>(`/v1/admin/operators/${id}/rates`),
 
@@ -1039,6 +1113,15 @@ export const api = {
       ),
 
     get: (id: string) => request<CustomerDetail>(`/v1/admin/users/${id}`),
+
+    /**
+     * Where this customer's data went, and what it cost against what they
+     * paid. The one view that makes a single customer's margin visible.
+     */
+    usage: (id: string, month?: string) =>
+      request<CustomerUsage>(
+        `/v1/admin/users/${id}/usage${month ? `?month=${month}` : ''}`,
+      ),
 
     permissions: (id: string) =>
       request<{ permissions: string[] }>(`/v1/admin/users/${id}/permissions`),

@@ -771,3 +771,275 @@ func (f *Finance) fillOperatorDetail(ctx context.Context, p Period,
 	}
 	return crows.Err()
 }
+
+// ─── The two drill-downs ─────────────────────────────────────────────────
+//
+// Both answer the same question from opposite ends, and both are exact —
+// usage_events carries card_id AND operator_id on every row, so "who used this
+// operator" and "where did this customer's data go" are the same join read in
+// two directions. Neither apportions anything.
+
+// CustomerAtOperator is one customer's traffic at one operator.
+type CustomerAtOperator struct {
+	UserID   uuid.UUID
+	FullName string
+	Phone    string
+
+	// Cards is how many distinct codes of theirs were seen here. More than one
+	// is ordinary: a customer may hold a code for each handset.
+	Cards int
+
+	Bytes     int64
+	CostMinor int64
+}
+
+// CustomersAt is who used one operator's routers in the period.
+//
+// Ordered by cost, because the question an operator's page is asked is "who is
+// driving this bill" and the answer is the top of that list.
+func (f *Finance) CustomersAt(ctx context.Context, operatorID uuid.UUID,
+	p Period) ([]CustomerAtOperator, error) {
+
+	// Day and router again, so each line is priced exactly as the invoice
+	// prices it. Grouping only by customer would round once per customer and
+	// the column would not add up to the operator's total.
+	const q = `
+		SELECT (u.time AT TIME ZONE $4)::date AS day,
+		       c.owner_user_id,
+		       sum(u.delta_in_bytes + u.delta_out_bytes)::bigint,
+		       count(DISTINCT u.card_id)::int
+		  FROM usage_events u
+		  JOIN cards c ON c.id = u.card_id
+		 WHERE u.operator_id = $1 AND u.time >= $2 AND u.time < $3
+		   AND c.owner_user_id IS NOT NULL
+		 GROUP BY 1, 2`
+
+	rows, err := f.p.db.Query(ctx, q, operatorID, p.Start, p.End, billing.Zone)
+	if err != nil {
+		return nil, fmt.Errorf("read customers at operator: %w", err)
+	}
+
+	type line struct {
+		day   time.Time
+		user  uuid.UUID
+		bytes int64
+		cards int
+	}
+	var lines []line
+	for rows.Next() {
+		var l line
+		if err := rows.Scan(&l.day, &l.user, &l.bytes, &l.cards); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		l.day = dateFromDB(l.day)
+		lines = append(lines, l)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(lines) == 0 {
+		return []CustomerAtOperator{}, nil
+	}
+
+	rates, err := f.a.ratesFor(ctx, f.p.db, operatorID,
+		StatementPeriod{Start: p.Start, End: p.End})
+	if err != nil {
+		return nil, err
+	}
+
+	agg := map[uuid.UUID]*CustomerAtOperator{}
+	cardsSeen := map[uuid.UUID]int{}
+	for _, l := range lines {
+		c, ok := agg[l.user]
+		if !ok {
+			c = &CustomerAtOperator{UserID: l.user}
+			agg[l.user] = c
+		}
+		c.Bytes += l.bytes
+		if rate, ok := rates[dateArg(l.day)]; ok {
+			c.CostMinor += billing.Amount(l.bytes, rate)
+		}
+		// The most codes seen on any single day, not the sum: a customer using
+		// one code every day for a week is one code, not seven.
+		if l.cards > cardsSeen[l.user] {
+			cardsSeen[l.user] = l.cards
+		}
+	}
+
+	ids := make([]uuid.UUID, 0, len(agg))
+	for id := range agg {
+		ids = append(ids, id)
+		agg[id].Cards = cardsSeen[id]
+	}
+
+	const who = `
+		SELECT id, full_name, phone_e164 FROM users WHERE id = ANY($1)`
+
+	urows, err := f.p.db.Query(ctx, who, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read customer names: %w", err)
+	}
+	defer urows.Close()
+
+	for urows.Next() {
+		var id uuid.UUID
+		var name, phone string
+		if err := urows.Scan(&id, &name, &phone); err != nil {
+			return nil, err
+		}
+		if c, ok := agg[id]; ok {
+			c.FullName = name
+			c.Phone = phone
+		}
+	}
+	if err := urows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make([]CustomerAtOperator, 0, len(agg))
+	for _, c := range agg {
+		out = append(out, *c)
+	}
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j].CostMinor > out[j-1].CostMinor; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out, nil
+}
+
+// OperatorUsedByCustomer is where one customer's data went.
+type OperatorUsedByCustomer struct {
+	OperatorID uuid.UUID
+	Name       string
+	Bytes      int64
+	CostMinor  int64
+
+	// Rateless means some of it could not be priced, so CostMinor is short.
+	Rateless bool
+}
+
+// CustomerUsage is one customer's traffic, split by the operator that served
+// it, with what they paid in the same period.
+//
+// This is the row that makes a customer's margin visible: a customer who paid
+// 200 YER and whose gigabyte was served at an operator charging 340 cost more
+// than they paid, and until this existed there was no way to see one.
+func (f *Finance) CustomerUsage(ctx context.Context, userID uuid.UUID,
+	p Period) ([]OperatorUsedByCustomer, int64, error) {
+
+	const q = `
+		SELECT (u.time AT TIME ZONE $4)::date AS day,
+		       u.operator_id,
+		       sum(u.delta_in_bytes + u.delta_out_bytes)::bigint
+		  FROM usage_events u
+		  JOIN cards c ON c.id = u.card_id
+		 WHERE c.owner_user_id = $1 AND u.time >= $2 AND u.time < $3
+		 GROUP BY 1, 2`
+
+	rows, err := f.p.db.Query(ctx, q, userID, p.Start, p.End, billing.Zone)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read customer usage: %w", err)
+	}
+
+	type line struct {
+		day      time.Time
+		operator uuid.UUID
+		bytes    int64
+	}
+	var lines []line
+	operators := map[uuid.UUID]bool{}
+	for rows.Next() {
+		var l line
+		if err := rows.Scan(&l.day, &l.operator, &l.bytes); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		l.day = dateFromDB(l.day)
+		operators[l.operator] = true
+		lines = append(lines, l)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+
+	// What they paid in the same period, from fulfilled orders. Exact, and
+	// the only honest thing to compare the cost above against.
+	var paid int64
+	const spend = `
+		SELECT COALESCE(sum(total_minor), 0)::bigint FROM orders
+		 WHERE user_id = $1 AND status = 'fulfilled'
+		   AND created_at >= $2 AND created_at < $3`
+	if err := f.p.db.QueryRow(ctx, spend, userID, p.Start, p.End).Scan(&paid); err != nil {
+		return nil, 0, fmt.Errorf("read customer spend: %w", err)
+	}
+
+	if len(lines) == 0 {
+		return []OperatorUsedByCustomer{}, paid, nil
+	}
+
+	rates := map[uuid.UUID]map[string]int64{}
+	for id := range operators {
+		byDay, err := f.a.ratesFor(ctx, f.p.db, id,
+			StatementPeriod{Start: p.Start, End: p.End})
+		if err != nil {
+			return nil, 0, err
+		}
+		rates[id] = byDay
+	}
+
+	agg := map[uuid.UUID]*OperatorUsedByCustomer{}
+	for _, l := range lines {
+		o, ok := agg[l.operator]
+		if !ok {
+			o = &OperatorUsedByCustomer{OperatorID: l.operator}
+			agg[l.operator] = o
+		}
+		o.Bytes += l.bytes
+		if rate, ok := rates[l.operator][dateArg(l.day)]; ok {
+			o.CostMinor += billing.Amount(l.bytes, rate)
+		} else {
+			o.Rateless = true
+		}
+	}
+
+	ids := make([]uuid.UUID, 0, len(agg))
+	for id := range agg {
+		ids = append(ids, id)
+	}
+
+	const names = `SELECT id, legal_name FROM operators WHERE id = ANY($1)`
+	nrows, err := f.p.db.Query(ctx, names, ids)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read operator names: %w", err)
+	}
+	defer nrows.Close()
+
+	for nrows.Next() {
+		var id uuid.UUID
+		var name string
+		if err := nrows.Scan(&id, &name); err != nil {
+			return nil, 0, err
+		}
+		if o, ok := agg[id]; ok {
+			o.Name = name
+		}
+	}
+	if err := nrows.Err(); err != nil {
+		return nil, 0, err
+	}
+
+	out := make([]OperatorUsedByCustomer, 0, len(agg))
+	for _, o := range agg {
+		out = append(out, *o)
+	}
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j].CostMinor > out[j-1].CostMinor; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out, paid, nil
+}

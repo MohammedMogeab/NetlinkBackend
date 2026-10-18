@@ -80,6 +80,49 @@ func (s Scope) Name() string          { return s.name }
 //
 // The unique index operators_contact_user_unique guarantees at most one row, so
 // this cannot quietly pick one of two.
+// Portal reached from the admin store, for the admin screens about one
+// operator. Same reasoning as Admin.Finance: these are admin screens guarded
+// by admin permissions, and threading a second store through the handler
+// would make every test that builds one know about the operator portal.
+func (a *Admin) Portal() *Portal { return &Portal{p: a.p, a: a} }
+
+// ScopeOf is ScopeFor by operator rather than by the person signed in.
+//
+// ─── Why this exists, and why it is not a hole ───────────────────────────
+//
+// The four usage queries below — daily, hourly, per router, the summary — are
+// exactly what an admin wants to see about ONE operator, and writing a second
+// set of them for the admin screens would be four queries that have to stay in
+// step with four others and will not.
+//
+// A Scope is not a permission. It names which operator's rows to read; whether
+// the caller may read them is decided before this is called, by the route. The
+// operator portal reaches it through ScopeFor, which is scoped to the person
+// signed in and is the only path an operator has. An admin route reaches it
+// here, having already passed operators.read.
+//
+// Unlike ScopeFor this does not require the operator to be active: an admin
+// looking into last month for an operator who has since been suspended is a
+// reasonable thing to do, and refusing would hide a month that was really
+// served and really has to be paid for.
+func (pt *Portal) ScopeOf(ctx context.Context, operatorID uuid.UUID) (Scope, error) {
+	if operatorID == uuid.Nil {
+		return Scope{}, ErrNoOperator
+	}
+
+	const q = `SELECT o.id, o.legal_name FROM operators o WHERE o.id = $1`
+
+	var s Scope
+	err := pt.p.db.QueryRow(ctx, q, operatorID).Scan(&s.operatorID, &s.name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Scope{}, fmt.Errorf("%w: %s", ErrNoOperator, operatorID)
+	}
+	if err != nil {
+		return Scope{}, err
+	}
+	return s, nil
+}
+
 func (pt *Portal) ScopeFor(ctx context.Context, userID uuid.UUID) (Scope, error) {
 	if userID == uuid.Nil {
 		return Scope{}, ErrNotAnOperator

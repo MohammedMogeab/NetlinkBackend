@@ -29,6 +29,7 @@ export const SCREENS = {
   '/routers/:id': 'routers.read',
   '/sites': 'sites.read',
   '/operators': 'operators.read',
+  '/operators/:id': 'operators.read',
   '/applications': 'applications.read',
   '/customers': 'users.read',
   '/customers/:id': 'users.read',

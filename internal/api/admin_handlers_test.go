@@ -104,6 +104,10 @@ var adminRoutes = []struct {
 	{"POST", "/v1/admin/notifications/preview", "staff"},
 	{"POST", "/v1/admin/notifications", "staff"},
 
+	{"GET", "/v1/admin/operators/" + uuid.Nil.String() + "/usage", "staff"},
+	{"GET", "/v1/admin/operators/" + uuid.Nil.String() + "/customers", "staff"},
+	{"GET", "/v1/admin/users/" + uuid.Nil.String() + "/usage", "staff"},
+
 	// staff, narrowed by finance.read. Not admin: the person who needs to see
 	// whether a package is losing money is whoever prices the packages, and
 	// making that admin-only is how everyone ends up an admin.
