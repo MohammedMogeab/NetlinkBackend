@@ -323,10 +323,10 @@ export function Operators() {
             </p>
             <p className="mt-1 text-micro text-ink-muted">
               {t('operators.aboveRetailBody')
-                .replace('{rate}', aboveRetail.rate.toLocaleString())
-                .replace('{ceiling}', aboveRetail.ceiling.toLocaleString())
+                .replace('{rate}', money(aboveRetail.rate))
+                .replace('{ceiling}', money(aboveRetail.ceiling))
                 .replace('{package}', aboveRetail.packageName)
-                .replace('{price}', aboveRetail.packagePrice.toLocaleString())}
+                .replace('{price}', money(aboveRetail.packagePrice))}
             </p>
             <p className="mt-2 text-micro text-ink-muted">
               {t('operators.aboveRetailAgain')}

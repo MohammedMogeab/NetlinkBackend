@@ -36,7 +36,7 @@ import {
  * Tuesday.
  */
 export function Customers() {
-  const { t, num } = useI18n();
+  const { t, num, money } = useI18n();
   const navigate = useNavigate();
 
   const [search, setSearch] = useState('');
@@ -102,7 +102,7 @@ export function Customers() {
                 </Cell>
                 <Cell>{num(c.liveCards)}</Cell>
                 <Cell>{formatBytes(c.dataRemainingBytes, t('customers.unlimited'))}</Cell>
-                <Cell>{formatMoney(c.spent)}</Cell>
+                <Cell>{money(c.spent.amount, c.spent.currency)}</Cell>
                 <Cell>{new Date(c.createdAt).toLocaleDateString()}</Cell>
               </Row>
             ))}
@@ -136,6 +136,15 @@ export function formatBytes(bytes: number | null, unlimited: string): string {
   return `${Math.round(bytes / 1024 ** 2)} MB`;
 }
 
-export function formatMoney(m: { amount: number; currency: string }): string {
-  return `${m.amount.toLocaleString()} ${m.currency}`;
-}
+/**
+ * Deliberately NOT a money formatter.
+ *
+ * It was one, and it printed minor units as if they were rials — so a
+ * customer who had spent 200 YER was shown as having spent 20,000. The
+ * dashboard already has the right formatter: `money` from useI18n, which
+ * divides by 100 and formats for the current locale.
+ *
+ * A second implementation of "how to render money" is how the Finance screen
+ * ended up disagreeing with the Operators screen about the same rate. There
+ * is one, it lives in i18n, and every caller reaches it through the hook.
+ */

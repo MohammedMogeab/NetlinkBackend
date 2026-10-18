@@ -40,7 +40,7 @@ import { DayBars, Meter } from '../components/Chart';
  * look comparable to an invoice and are not.
  */
 export function Finance() {
-  const { t, num } = useI18n();
+  const { t, num, money } = useI18n();
   const [month, setMonth] = useState(currentMonth());
 
   const finance = useQuery({
@@ -74,11 +74,11 @@ export function Finance() {
 
       {/* ─── The four numbers ─────────────────────────────────────────── */}
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Figure label={t('finance.revenue')} value={money(summary.revenue)} />
-        <Figure label={t('finance.cost')} value={money(summary.cost)} />
+        <Figure label={t('finance.revenue')} value={show(money, summary.revenue)} />
+        <Figure label={t('finance.cost')} value={show(money, summary.cost)} />
         <Figure
           label={t('finance.margin')}
-          value={money(summary.margin)}
+          value={show(money, summary.margin)}
           tone={losing ? 'danger' : 'ok'}
           note={
             summary.marginBps === null
@@ -93,7 +93,7 @@ export function Finance() {
         */}
         <Figure
           label={t('finance.blended')}
-          value={money(summary.blendedCostPerGb)}
+          value={show(money, summary.blendedCostPerGb)}
           note={t('finance.perGb')}
         />
       </div>
@@ -111,7 +111,7 @@ export function Finance() {
             cost: d.cost.amount,
           }))}
           labels={{ revenue: t('finance.revenue'), cost: t('finance.cost') }}
-          format={(v) => money({ amount: v, currency: summary.revenue.currency })}
+          format={(v) => money(v, summary.revenue.currency)}
         />
       </Card>
 
@@ -139,14 +139,14 @@ export function Finance() {
                 <Row key={p.id}>
                   <Cell>
                     <div className="font-medium">{p.name}</div>
-                    <div className="text-micro text-ink-muted">{money(p.price)}</div>
+                    <div className="text-micro text-ink-muted">{show(money, p.price)}</div>
                   </Cell>
                   <Cell>{num(p.sold)}</Cell>
-                  <Cell>{money(p.revenue)}</Cell>
-                  <Cell>{money(p.cost)}</Cell>
+                  <Cell>{show(money, p.revenue)}</Cell>
+                  <Cell>{show(money, p.cost)}</Cell>
                   <Cell>
                     <span className={loss ? 'font-medium text-danger' : undefined}>
-                      {money(p.margin)}
+                      {show(money, p.margin)}
                     </span>
                     {p.marginBps !== null && (
                       <div className="text-micro text-ink-muted">
@@ -162,13 +162,13 @@ export function Finance() {
                   */}
                   <Cell>
                     <span className={p.belowCost ? 'font-medium text-danger' : undefined}>
-                      {money(p.costPerGb)}
+                      {show(money, p.costPerGb)}
                     </span>
                     {amountOf(p.pricePerGb) > 0 && (
                       <div className="text-micro text-ink-muted">
                         {t('finance.sellsFor').replace(
                           '{price}',
-                          amountOf(p.pricePerGb).toLocaleString(),
+                          money(amountOf(p.pricePerGb), p.pricePerGb?.currency),
                         )}
                       </div>
                     )}
@@ -207,8 +207,8 @@ export function Finance() {
               </Cell>
               <Cell>{num(o.customers)}</Cell>
               <Cell>{gb(o.bytes)}</Cell>
-              <Cell>{o.ratePerGb ? money(o.ratePerGb) : '—'}</Cell>
-              <Cell>{money(o.cost)}</Cell>
+              <Cell>{show(money, o.ratePerGb)}</Cell>
+              <Cell>{show(money, o.cost)}</Cell>
               <Cell>
                 <div className="flex items-center gap-2">
                   <Meter bps={o.shareBps} />
@@ -246,7 +246,7 @@ function Attention({
   summary: import('../lib/api').FinanceSummary;
   packages: import('../lib/api').FinancePackage[];
 }) {
-  const { t, num } = useI18n();
+  const { t, num, money } = useI18n();
 
   const losers = packages.filter((p) => p.margin.amount < 0 && p.sold > 0);
 
@@ -276,7 +276,7 @@ function Attention({
         structural
           .map(
             (p) =>
-              `${p.name} (${amountOf(p.costPerGb).toLocaleString()} > ${amountOf(p.pricePerGb).toLocaleString()})`,
+              `${p.name} (${money(amountOf(p.costPerGb))} > ${money(amountOf(p.pricePerGb))})`,
           )
           .join('، '),
       ),
@@ -338,26 +338,35 @@ function Figure({
 }
 
 /**
- * Minor units and a currency, the way every amount arrives from the server.
+ * An amount, through the dashboard's one money formatter.
+ *
+ * ─── Why this is a wrapper and not a formatter ───────────────────────────
+ *
+ * Because there is already a formatter, in useI18n, and it divides by 100.
+ * This screen shipped with its own that did not — so a rate the Operators
+ * page printed as "340.00 YER / GB" appeared here as "34,000 YER", a hundred
+ * times the truth, on the screen whose entire job is to be believed about
+ * money. Every figure on the page was wrong by the same factor, which is the
+ * worst kind of wrong: internally consistent.
  *
  * ─── Why it tolerates nothing arriving ───────────────────────────────────
  *
- * Because this dashboard is deployed independently of the API. It is a folder
- * of static files copied from a laptop; the API is a container image built by
- * CI. There is no step anywhere that checks the two agree, and the Ansible
- * play has a `dashboard` tag precisely so the UI can ship on its own.
+ * This dashboard is deployed independently of the API — static files copied
+ * from a laptop against a container image built by CI, with nothing checking
+ * they agree and an Ansible tag that exists so the UI can ship alone. A
+ * dashboard newer than the API is a Tuesday, not an edge case: this screen
+ * read pricePerGb.amount against an API without the field, threw on
+ * undefined, and React unmounted the whole tree.
  *
- * So a dashboard newer than the API is not an edge case, it is a Tuesday. It
- * happened the first day this screen shipped: the page read pricePerGb.amount
- * against an API that did not have the field yet, threw on undefined, and
- * React unmounted the whole tree. A missing figure became a black screen.
- *
- * One dash is the correct rendering of "the server did not say". A crash is
- * not.
+ * One dash is the correct rendering of "the server did not say". A black
+ * page is not.
  */
-function money(m: Money | null | undefined): string {
+function show(
+  fmt: (minor: number, currency?: string) => string,
+  m: Money | null | undefined,
+): string {
   if (!m) return '—';
-  return `${m.amount.toLocaleString()} ${m.currency}`;
+  return fmt(m.amount, m.currency);
 }
 
 /** An amount's number, or zero when the server did not send the field. */
