@@ -30,7 +30,7 @@ import { Meter } from '../components/Chart';
  * a customers table the portal will never have.
  */
 export function OperatorDetail() {
-  const { t, num } = useI18n();
+  const { t, num, money } = useI18n();
   const { can } = useAuth();
   const { id = '' } = useParams();
   const [month, setMonth] = useState(thisMonth());
@@ -82,7 +82,7 @@ export function OperatorDetail() {
         <Figure label={t('finance.data')} value={gb(usage.data?.bytes ?? 0)} />
         <Figure
           label={t('finance.cost')}
-          value={usage.data ? money(usage.data.cost) : '—'}
+          value={show(money, usage.data?.cost)}
         />
         {/*
           "per GB", not finance.perGb — which reads "across every operator"
@@ -95,7 +95,7 @@ export function OperatorDetail() {
           value={
             op.rateMinorPerGb === undefined || op.rateMinorPerGb === null
               ? t('operators.rateNone')
-              : `${op.rateMinorPerGb.toLocaleString()} YER`
+              : money(op.rateMinorPerGb)
           }
           note={t('opdetail.perGb')}
         />
@@ -193,7 +193,7 @@ export function OperatorDetail() {
                   </Cell>
                   <Cell>{num(c.cards)}</Cell>
                   <Cell>{gb(c.bytes)}</Cell>
-                  <Cell>{money(c.cost)}</Cell>
+                  <Cell>{show(money, c.cost)}</Cell>
                 </Row>
               ))}
             </Table>
@@ -289,8 +289,13 @@ function Figure({ label, value, note }: { label: string; value: string; note?: s
   );
 }
 
-function money(m: Money): string {
-  return `${m.amount.toLocaleString()} ${m.currency}`;
+/** See Finance.tsx: there is one money formatter and it lives in useI18n. */
+function show(
+  fmt: (minor: number, currency?: string) => string,
+  m: Money | null | undefined,
+): string {
+  if (!m) return '—';
+  return fmt(m.amount, m.currency);
 }
 
 /** 10^9, matching what every amount here is priced against. */

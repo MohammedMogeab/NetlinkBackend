@@ -17,7 +17,7 @@ import {
   statusTone,
   Table,
 } from '../components/ui';
-import { formatBytes, formatMoney } from './Customers';
+import { formatBytes } from './Customers';
 import { PermissionsGrid } from '../components/PermissionsGrid';
 
 /**
@@ -31,7 +31,7 @@ import { PermissionsGrid } from '../components/PermissionsGrid';
  * its own search, and would be the second place to look somebody up.
  */
 export function CustomerDetail() {
-  const { t, num } = useI18n();
+  const { t, num, money } = useI18n();
   const { id = '' } = useParams();
 
   const customer = useQuery({
@@ -57,7 +57,7 @@ export function CustomerDetail() {
           label={t('customers.dataLeft')}
           value={formatBytes(c.dataRemainingBytes, t('customers.unlimited'))}
         />
-        <Stat label={t('customers.spent')} value={formatMoney(c.spent)} />
+        <Stat label={t('customers.spent')} value={money(c.spent.amount, c.spent.currency)} />
         <Stat label={t('customer.orders')} value={num(c.ordersFulfilled)} />
         <Stat label={t('customer.pending')} value={num(c.ordersPending)} />
         <Stat label={t('customer.devices')} value={num(c.devices)} />
@@ -151,7 +151,7 @@ function Stat({ label, value }: { label: string; value: string }) {
  * narrower thing than their name and their cards.
  */
 function WhereTheDataWent({ userId }: { userId: string }) {
-  const { t } = useI18n();
+  const { t, money } = useI18n();
   const { can } = useAuth();
 
   const month = thisMonth();
@@ -186,7 +186,7 @@ function WhereTheDataWent({ userId }: { userId: string }) {
                   {o.rateless && <Pill tone="warning">{t('finance.noRate')}</Pill>}
                 </Cell>
                 <Cell>{formatBytes(o.bytes, '')}</Cell>
-                <Cell>{formatMoney(o.cost)}</Cell>
+                <Cell>{money(o.cost.amount, o.cost.currency)}</Cell>
               </Row>
             ))}
           </Table>
@@ -194,16 +194,16 @@ function WhereTheDataWent({ userId }: { userId: string }) {
           <div className="mt-3 rounded-lg bg-surface p-3 text-caption">
             <div className="flex justify-between">
               <span className="text-ink-muted">{t('cususage.paid')}</span>
-              <span>{formatMoney(data.paid)}</span>
+              <span>{money(data.paid.amount, data.paid.currency)}</span>
             </div>
             <div className="mt-1 flex justify-between">
               <span className="text-ink-muted">{t('cususage.cost')}</span>
-              <span>{formatMoney(data.cost)}</span>
+              <span>{money(data.cost.amount, data.cost.currency)}</span>
             </div>
             <div className="mt-2 flex justify-between border-t border-[var(--border-subtle)] pt-2 font-medium">
               <span>{t('cususage.result')}</span>
               <span className={losing ? 'text-danger' : 'text-success'}>
-                {formatMoney(data.margin)}
+                {money(data.margin.amount, data.margin.currency)}
               </span>
             </div>
             {losing && (
