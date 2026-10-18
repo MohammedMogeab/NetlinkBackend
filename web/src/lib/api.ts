@@ -709,8 +709,20 @@ export interface FinancePackage {
   margin: Money;
   marginBps: number | null;
   bytes: number;
-  /** What a gigabyte of this package's traffic cost. Compare with its price. */
+
+  /** What a gigabyte of this package's traffic cost, and what it sells for. */
   costPerGb: Money;
+  pricePerGb: Money;
+
+  /**
+   * A served gigabyte costs more than this package charges for one.
+   *
+   * NOT the same as a negative margin, and that is why it exists. A package
+   * can show a healthy margin purely because the cards sold have not been
+   * used yet, while every gigabyte that eventually IS used loses money. The
+   * margin says the month went well; this says the next one will not.
+   */
+  belowCost: boolean;
 }
 
 export interface Finance {
