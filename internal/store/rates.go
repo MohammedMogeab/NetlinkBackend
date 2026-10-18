@@ -118,9 +118,34 @@ func dateFromDB(t time.Time) time.Time {
 //
 // Replacing today's or a future rate is allowed, because nothing has been billed
 // with it yet — that is how a typo gets corrected without waiting a day.
+//
+// ─── Refusing a rate above what we sell for ──────────────────────────────
+//
+// A rate of 340 YER per GB was agreed while a package was on sale at 200. The
+// API accepted it without a word, and every gigabyte served under it lost 140
+// YER for weeks before anybody added it up by hand.
+//
+// Nothing anywhere expressed the rule that makes that a mistake:
+//
+//	NetLink must never pay more for a gigabyte than it sold that gigabyte for.
+//
+// So it is expressed here, at the write that breaks it. The rate is compared
+// against the cheapest per-GB price on sale, and a rate above it is refused
+// with both numbers named.
+//
+// ─── Why it can be overridden, and why that is not a loophole ────────────
+//
+// Because there are real reasons to pay above retail for a while: launching in
+// an area with expensive backhaul, honouring an agreement signed before a price
+// change, keeping coverage that earns its place in other ways. A system that
+// cannot express those forces somebody to delete the check.
+//
+// So `acknowledged` lets it through, and the audit row records that somebody
+// knowingly agreed a loss-making rate, with the figures. The point was never to
+// make it impossible — it was to make it impossible to do by accident.
 func (a *Admin) SetOperatorRate(ctx context.Context, actor audit.Actor,
 	operatorID uuid.UUID, minorPerGB int64, effectiveFrom time.Time,
-	note string) (Rate, error) {
+	note string, acknowledged bool) (Rate, error) {
 
 	if !actor.Valid() {
 		return Rate{}, ErrBadActor
@@ -170,6 +195,46 @@ func (a *Admin) SetOperatorRate(ctx context.Context, actor audit.Actor,
 			return err
 		}
 
+		// The ceiling: the lowest price per GB anything is on sale at.
+		//
+		// Unlimited packages are excluded — a package with no data limit has
+		// no price per gigabyte, and dividing by a NULL limit would either
+		// error or invent a ceiling out of nothing.
+		//
+		// 10^9, matching billing.BytesPerGB, because that is what the rate is
+		// denominated in. Comparing a rate per 10^9 against a price per 2^30
+		// would be wrong by 7.4% in our own favour, which is the wrong
+		// direction for a safety check to be wrong in.
+		const ceiling = `
+			SELECT p.name ->> 'en', p.price_minor,
+			       (p.price_minor * 1000000000) / p.data_limit_bytes
+			  FROM packages p
+			 WHERE p.is_active AND p.data_limit_bytes > 0
+			 ORDER BY 3 ASC
+			 LIMIT 1`
+
+		var pkgName *string
+		var pkgPrice, pkgPerGB int64
+		switch err := tx.QueryRow(ctx, ceiling).
+			Scan(&pkgName, &pkgPrice, &pkgPerGB); {
+		case errors.Is(err, pgx.ErrNoRows):
+			// Nothing on sale, so nothing to be above. A rate agreed before
+			// the first package exists is not a mistake.
+		case err != nil:
+			return err
+		case minorPerGB > pkgPerGB && !acknowledged:
+			name := "a package"
+			if pkgName != nil {
+				name = *pkgName
+			}
+			return aboveRetail{
+				RateMinorPerGB:    minorPerGB,
+				CeilingMinorPerGB: pkgPerGB,
+				PackageName:       name,
+				PackagePriceMinor: pkgPrice,
+			}
+		}
+
 		const q = `
 			INSERT INTO operator_rates
 			    (id, operator_id, minor_per_gb, effective_from, note, created_by)
@@ -199,11 +264,18 @@ func (a *Admin) SetOperatorRate(ctx context.Context, actor audit.Actor,
 				"effectiveFrom": from.Format("2006-01-02"),
 			}
 		}
-		e.After = map[string]any{
+		after := map[string]any{
 			"minorPerGb":    out.MinorPerGB,
 			"currency":      out.Currency,
 			"effectiveFrom": out.EffectiveFrom.Format("2006-01-02"),
 		}
+		if acknowledged {
+			// On the record, in the hash chain, beside the number. "Who agreed
+			// to pay above what we sell for" is a question somebody will ask
+			// after a bad month, and it needs an answer with a name on it.
+			after["acknowledgedAboveRetail"] = true
+		}
+		e.After = after
 		return audit.Log(ctx, tx, e)
 	})
 	return out, err
@@ -269,4 +341,47 @@ func (a *Admin) RateOn(ctx context.Context, operatorID uuid.UUID,
 	}
 	r.EffectiveFrom = dateFromDB(r.EffectiveFrom)
 	return r, true, nil
+}
+
+// ErrRateAboveRetail is returned when a rate would cost more per gigabyte than
+// the cheapest package sells one for.
+//
+// A distinct type rather than invalid(), because the HTTP layer has to hand the
+// dashboard both numbers: "too high" is not actionable, and "340 against a
+// ceiling of 150 set by '1 giga' at 200 YER" is.
+type aboveRetail struct {
+	RateMinorPerGB    int64
+	CeilingMinorPerGB int64
+	PackageName       string
+	PackagePriceMinor int64
+}
+
+func (e aboveRetail) Error() string {
+	return fmt.Sprintf(
+		"a rate of %d per GB is above %d, which is what %q sells a gigabyte "+
+			"for at %d; every gigabyte served at this rate loses money",
+		e.RateMinorPerGB, e.CeilingMinorPerGB, e.PackageName, e.PackagePriceMinor)
+}
+
+// AboveRetail reports whether err is a refusal to agree a loss-making rate,
+// and returns the figures so the caller can show them.
+func AboveRetail(err error) (RateCeiling, bool) {
+	var e aboveRetail
+	if errors.As(err, &e) {
+		return RateCeiling{
+			RateMinorPerGB:    e.RateMinorPerGB,
+			CeilingMinorPerGB: e.CeilingMinorPerGB,
+			PackageName:       e.PackageName,
+			PackagePriceMinor: e.PackagePriceMinor,
+		}, true
+	}
+	return RateCeiling{}, false
+}
+
+// RateCeiling is what a refused rate was measured against.
+type RateCeiling struct {
+	RateMinorPerGB    int64
+	CeilingMinorPerGB int64
+	PackageName       string
+	PackagePriceMinor int64
 }

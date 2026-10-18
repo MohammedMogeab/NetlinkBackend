@@ -472,6 +472,16 @@ type rateRequest struct {
 	// MinorPerGb is minor units per 10^9 bytes. 15000 is 150.00 YER per GB.
 	MinorPerGb int64 `json:"minorPerGb"`
 
+	// AcknowledgeAboveRetail agrees to a rate that costs more per gigabyte
+	// than the cheapest package sells one for.
+	//
+	// Without it such a rate is refused, naming both numbers. With it the rate
+	// is agreed and the audit row records that somebody knowingly signed a
+	// loss-making price — which is a real thing to want (expensive backhaul in
+	// a new area, an agreement signed before a price change) and should cost a
+	// deliberate click rather than being possible by accident.
+	AcknowledgeAboveRetail bool `json:"acknowledgeAboveRetail"`
+
 	// EffectiveFrom is a date, YYYY-MM-DD, in Asia/Aden. Empty means today.
 	//
 	// A date and not a timestamp because a price changes on a day boundary, not
@@ -544,8 +554,20 @@ func (h *AdminHandler) setOperatorRate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rate, err := h.store.SetOperatorRate(r.Context(), actorOf(r), id,
-		req.MinorPerGb, from, req.Note)
+		req.MinorPerGb, from, req.Note, req.AcknowledgeAboveRetail)
 	if err != nil {
+		// Both numbers, not just a refusal. "Too high" sends somebody to read
+		// the code; "340 against a ceiling of 150 set by '1 giga' at 200 YER"
+		// tells them which of the two to change.
+		if ceiling, ok := store.AboveRetail(err); ok {
+			FailWith(w, r, ValidationFailed, err.Error(), map[string]string{
+				"rateMinorPerGb":    strconv.FormatInt(ceiling.RateMinorPerGB, 10),
+				"ceilingMinorPerGb": strconv.FormatInt(ceiling.CeilingMinorPerGB, 10),
+				"packageName":       ceiling.PackageName,
+				"packagePriceMinor": strconv.FormatInt(ceiling.PackagePriceMinor, 10),
+			})
+			return
+		}
 		h.failAdmin(w, r, err)
 		return
 	}

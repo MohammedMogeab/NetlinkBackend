@@ -35,10 +35,19 @@ func usage(t *testing.T, f *fixture, router uuid.UUID, at time.Time, in, out int
 }
 
 // rate agrees a price per GB from a date, using the fixture's operator.
+//
+// Acknowledged, deliberately. These tests are about effective dates and how a
+// month is priced, and the fixture's "5 GB" package works out at 27,939 per GB
+// — so a 30,000 rate is above retail and SetOperatorRate is right to refuse it
+// unless somebody says they meant it.
+//
+// Passing false here instead would make every statement test depend on the
+// fixture's package price, which is a relationship none of them is about and
+// all of them would break on the day somebody changed it.
 func rate(t *testing.T, f *fixture, a *store.Admin, minorPerGB int64, from time.Time) {
 	t.Helper()
 	if _, err := a.SetOperatorRate(context.Background(), staffActor(t),
-		f.operator, minorPerGB, from, ""); err != nil {
+		f.operator, minorPerGB, from, "", true); err != nil {
 		t.Fatal(err)
 	}
 }
