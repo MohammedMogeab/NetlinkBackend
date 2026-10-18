@@ -5,6 +5,7 @@ import { useAuth } from './lib/auth';
 import { Login } from './pages/Login';
 import { Shell } from './components/Shell';
 import { Require } from './components/Require';
+import { Boundary } from './components/Boundary';
 import { SCREENS } from './lib/access';
 import { Overview } from './pages/Overview';
 import { Operators } from './pages/Operators';
@@ -73,6 +74,12 @@ export function App() {
 
   return (
     <Shell>
+      {/*
+        Inside Shell, not around it. A crash in one screen must leave the
+        sidebar, the language switch and sign-out working — the whole point is
+        that the person can go somewhere else instead of staring at black.
+      */}
+      <Boundary>
       <Routes>
         <Route path="/" element={<Overview />} />
         <Route
@@ -217,6 +224,7 @@ export function App() {
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      </Boundary>
     </Shell>
   );
 }

@@ -164,11 +164,11 @@ export function Finance() {
                     <span className={p.belowCost ? 'font-medium text-danger' : undefined}>
                       {money(p.costPerGb)}
                     </span>
-                    {p.pricePerGb.amount > 0 && (
+                    {amountOf(p.pricePerGb) > 0 && (
                       <div className="text-micro text-ink-muted">
                         {t('finance.sellsFor').replace(
                           '{price}',
-                          p.pricePerGb.amount.toLocaleString(),
+                          amountOf(p.pricePerGb).toLocaleString(),
                         )}
                       </div>
                     )}
@@ -274,7 +274,10 @@ function Attention({
       t('finance.alertBelowCost').replace(
         '{names}',
         structural
-          .map((p) => `${p.name} (${p.costPerGb.amount.toLocaleString()} > ${p.pricePerGb.amount.toLocaleString()})`)
+          .map(
+            (p) =>
+              `${p.name} (${amountOf(p.costPerGb).toLocaleString()} > ${amountOf(p.pricePerGb).toLocaleString()})`,
+          )
           .join('، '),
       ),
     );
@@ -334,9 +337,32 @@ function Figure({
   );
 }
 
-/** Minor units and a currency, the way every amount arrives from the server. */
-function money(m: Money): string {
+/**
+ * Minor units and a currency, the way every amount arrives from the server.
+ *
+ * ─── Why it tolerates nothing arriving ───────────────────────────────────
+ *
+ * Because this dashboard is deployed independently of the API. It is a folder
+ * of static files copied from a laptop; the API is a container image built by
+ * CI. There is no step anywhere that checks the two agree, and the Ansible
+ * play has a `dashboard` tag precisely so the UI can ship on its own.
+ *
+ * So a dashboard newer than the API is not an edge case, it is a Tuesday. It
+ * happened the first day this screen shipped: the page read pricePerGb.amount
+ * against an API that did not have the field yet, threw on undefined, and
+ * React unmounted the whole tree. A missing figure became a black screen.
+ *
+ * One dash is the correct rendering of "the server did not say". A crash is
+ * not.
+ */
+function money(m: Money | null | undefined): string {
+  if (!m) return '—';
   return `${m.amount.toLocaleString()} ${m.currency}`;
+}
+
+/** An amount's number, or zero when the server did not send the field. */
+function amountOf(m: Money | null | undefined): number {
+  return m ? m.amount : 0;
 }
 
 /**
