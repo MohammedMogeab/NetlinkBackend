@@ -161,9 +161,17 @@ export function Finance() {
                     time it is used.
                   */}
                   <Cell>
-                    <span className={loss ? 'text-danger' : undefined}>
+                    <span className={p.belowCost ? 'font-medium text-danger' : undefined}>
                       {money(p.costPerGb)}
                     </span>
+                    {p.pricePerGb.amount > 0 && (
+                      <div className="text-micro text-ink-muted">
+                        {t('finance.sellsFor').replace(
+                          '{price}',
+                          p.pricePerGb.amount.toLocaleString(),
+                        )}
+                      </div>
+                    )}
                   </Cell>
                 </Row>
               );
@@ -242,6 +250,16 @@ function Attention({
 
   const losers = packages.filter((p) => p.margin.amount < 0 && p.sold > 0);
 
+  /*
+    Separate from the losers above, and the more important of the two.
+
+    A negative margin is a month that already went wrong. belowCost is a month
+    that has not gone wrong YET: cards are sold, the money is in, and the data
+    on them costs more to serve than it was sold for. By the time it shows up
+    as a negative margin the gigabytes are gone and the bill is due.
+  */
+  const structural = packages.filter((p) => p.belowCost);
+
   const notes: string[] = [];
 
   if (losers.length > 0) {
@@ -249,6 +267,16 @@ function Attention({
       t('finance.alertLosing')
         .replace('{n}', num(losers.length))
         .replace('{names}', losers.map((p) => p.name).join('، ')),
+    );
+  }
+  if (structural.length > 0) {
+    notes.push(
+      t('finance.alertBelowCost').replace(
+        '{names}',
+        structural
+          .map((p) => `${p.name} (${p.costPerGb.amount.toLocaleString()} > ${p.pricePerGb.amount.toLocaleString()})`)
+          .join('، '),
+      ),
     );
   }
   if (summary.ratelessOperators > 0) {

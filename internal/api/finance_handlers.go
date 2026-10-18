@@ -112,9 +112,21 @@ type financePackageResponse struct {
 	MarginBps *int64 `json:"marginBps"`
 	Bytes     int64  `json:"bytes"`
 
-	// CostPerGb is what a gigabyte of THIS package's traffic cost. Compared
-	// with the package's own price per GB, it is the whole story in one row.
-	CostPerGb financeMoney `json:"costPerGb"`
+	// CostPerGb is what a gigabyte of THIS package's traffic cost, and
+	// PricePerGb is what it sells one for. Compared, they are the whole story
+	// in one row.
+	CostPerGb  financeMoney `json:"costPerGb"`
+	PricePerGb financeMoney `json:"pricePerGb"`
+
+	// BelowCost is true when a served gigabyte costs more than the package
+	// charges for one.
+	//
+	// It is NOT the same as a negative margin, and that difference is the
+	// reason it exists. A package can show a healthy margin purely because
+	// the cards sold have not been used yet — seventeen sold, barely any data
+	// spent — while every gigabyte that eventually IS spent loses money. The
+	// margin says the month went well; this says the next one will not.
+	BelowCost bool `json:"belowCost"`
 }
 
 type financeResponse struct {
@@ -188,17 +200,25 @@ func (h *AdminHandler) finance(w http.ResponseWriter, r *http.Request) {
 
 	for _, p := range data.Packages {
 		margin := p.RevenueMinor - p.CostMinor
+		costPerGb := perGB(p.CostMinor, p.Bytes)
 		out.Packages = append(out.Packages, financePackageResponse{
-			ID:        p.PackageID.String(),
-			Name:      p.Name,
-			Price:     money(p.PriceMinor),
-			Sold:      p.Sold,
-			Revenue:   money(p.RevenueMinor),
-			Cost:      money(p.CostMinor),
-			Margin:    money(margin),
-			MarginBps: bpsOf(margin, p.RevenueMinor),
-			Bytes:     p.Bytes,
-			CostPerGb: money(perGB(p.CostMinor, p.Bytes)),
+			ID:         p.PackageID.String(),
+			Name:       p.Name,
+			Price:      money(p.PriceMinor),
+			Sold:       p.Sold,
+			Revenue:    money(p.RevenueMinor),
+			Cost:       money(p.CostMinor),
+			Margin:     money(margin),
+			MarginBps:  bpsOf(margin, p.RevenueMinor),
+			Bytes:      p.Bytes,
+			CostPerGb:  money(costPerGb),
+			PricePerGb: money(p.PricePerGBMinor),
+
+			// Only when there is traffic to judge it by. A package sold and
+			// never used has a cost per gigabyte of zero, which would read as
+			// wonderfully cheap rather than as unknown.
+			BelowCost: p.Bytes > 0 && p.PricePerGBMinor > 0 &&
+				costPerGb > p.PricePerGBMinor,
 		})
 	}
 

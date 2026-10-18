@@ -471,3 +471,118 @@ func TestTheCustomersAtAnOperatorAddUpToItsBill(t *testing.T) {
 			total, invoice.AmountMinor)
 	}
 }
+
+// Unpriced traffic must not make a gigabyte look cheaper than it is.
+//
+// The screen's headline cost per GB is what a package price has to beat. An
+// operator with no agreed rate contributes no cost, so including its bytes in
+// the denominator spreads a real bill over traffic nobody billed — and reports
+// a cheaper gigabyte than anybody is paying for.
+//
+// On the first month this ran live, 0.47 GB of unpriced traffic turned a
+// 27,711 blended cost into 20,406. Understated by a quarter, in the direction
+// that makes a package look affordable.
+func TestUnpricedTrafficDoesNotDiluteTheCostOfAGigabyte(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	period, at := octoberIn(t)
+
+	// One gigabyte at 20,000, priced.
+	financeSeed(t, f, at, billing.BytesPerGB, 20000)
+
+	// And one gigabyte at an operator with no rate at all.
+	free := id()
+	freeSite := id()
+	freeRouter := id()
+	exec(t, f.pool, `INSERT INTO operators (id, legal_name, status)
+	                 VALUES ($1, 'No Rate', 'active')`, free)
+	exec(t, f.pool, `INSERT INTO sites (id, operator_id, name, city)
+	                 VALUES ($1, $2, 'Free Site', 'Taiz')`, freeSite, free)
+	exec(t, f.pool, `INSERT INTO routers
+	                 (id, site_id, operator_id, name, nas_identifier, status)
+	                 VALUES ($1, $2, $3, 'R-free', 'R-free', 'live')`,
+		freeRouter, freeSite, free)
+	exec(t, f.pool, `INSERT INTO usage_events
+	                 (time, card_id, router_id, operator_id, session_id,
+	                  delta_in_bytes, delta_out_bytes, delta_seconds)
+	                 VALUES ($1, $2, $3, $4, $5, $6, 0, 60)`,
+		at, f.card, freeRouter, free, id(), int64(billing.BytesPerGB))
+
+	data, err := f.pg.Finance().Overview(ctx, period, "en")
+	if err != nil {
+		t.Fatalf("overview: %v", err)
+	}
+
+	// Two gigabytes served, one of them priced.
+	if data.Summary.Bytes != 2*billing.BytesPerGB {
+		t.Errorf("bytes %d, want %d", data.Summary.Bytes, int64(2*billing.BytesPerGB))
+	}
+	if data.Summary.RatedBytes != billing.BytesPerGB {
+		t.Errorf("rated bytes %d, want %d", data.Summary.RatedBytes,
+			int64(billing.BytesPerGB))
+	}
+
+	// The gigabyte that was paid for cost 20,000. Dividing by both would say
+	// 10,000 — half the truth, and cheap enough to price a package under.
+	if got := data.Summary.BlendedMinorPerGB(); got != 20000 {
+		t.Errorf("blended cost %d per GB, want 20000; dividing by every byte "+
+			"instead of the priced ones would report 10000", got)
+	}
+}
+
+// A package can look profitable and still lose money on every gigabyte.
+//
+// This is the case the margin column cannot see: cards sold and not yet used.
+// Seventeen sold at 200 YER is 3,400 of revenue against almost no cost, so the
+// margin reads 91% — while the gigabytes that eventually get used cost more
+// than the package charges for them.
+func TestAPackageCanShowAHealthyMarginAndStillBeSoldBelowCost(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	period, at := octoberIn(t)
+
+	// A gigabyte sells for 200 YER.
+	exec(t, f.pool, `UPDATE packages
+	                 SET price_minor = 20000, data_limit_bytes = 1000000000
+	                 WHERE id = $1`, f.pkg)
+
+	// Served at 340 YER/GB — above what it sells for.
+	user := financeSeed(t, f, at, 100000000, 34000) // only 0.1 GB used
+
+	// Ten sales, barely any consumption: the shape that hides the problem.
+	for i := 0; i < 10; i++ {
+		order(t, f, user, at, 20000, "fulfilled")
+	}
+
+	data, err := f.pg.Finance().Overview(ctx, period, "en")
+	if err != nil {
+		t.Fatalf("overview: %v", err)
+	}
+
+	var found bool
+	for _, p := range data.Packages {
+		if p.PackageID != f.pkg {
+			continue
+		}
+		found = true
+
+		// The margin looks fine...
+		if p.RevenueMinor-p.CostMinor <= 0 {
+			t.Errorf("margin %d, expected it to LOOK healthy — that is the "+
+				"whole point of this test", p.RevenueMinor-p.CostMinor)
+		}
+
+		// ...and the package still charges less for a gigabyte than one costs.
+		if p.PricePerGBMinor != 20000 {
+			t.Errorf("price per GB %d, want 20000", p.PricePerGBMinor)
+		}
+		costPerGB := p.CostMinor * billing.BytesPerGB / p.Bytes
+		if costPerGB <= p.PricePerGBMinor {
+			t.Errorf("cost per GB %d is not above the price %d; this test "+
+				"cannot prove what it is for", costPerGB, p.PricePerGBMinor)
+		}
+	}
+	if !found {
+		t.Fatal("the package is missing from the table")
+	}
+}

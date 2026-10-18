@@ -97,7 +97,18 @@ type FinanceSummary struct {
 	// CostMinor is what the operators are owed for the traffic they served,
 	// priced day by day at the rate in force.
 	CostMinor int64
-	Bytes     int64
+
+	// Bytes is everything served. RatedBytes is the part a rate covered.
+	//
+	// They differ when an operator has no agreed rate, and the difference is
+	// not cosmetic: unpriced bytes contribute nothing to CostMinor, so
+	// dividing cost by Bytes spreads a real bill over traffic that was never
+	// billed and reports a cheaper gigabyte than anybody is actually paying
+	// for. On the first month this screen ran, 0.47 GB of unpriced traffic
+	// made a 27,711 blended cost read as 20,406 — understated by a quarter,
+	// in the direction that makes a package look affordable.
+	Bytes      int64
+	RatedBytes int64
 
 	// ActiveCards is how many distinct cards moved any traffic. Not the same
 	// as Orders: a card bought in October is still being used in November.
@@ -123,10 +134,11 @@ func (s FinanceSummary) MarginMinor() int64 { return s.RevenueMinor - s.CostMino
 // The single most useful number on the screen: it is what a package has to
 // beat to make money, and no individual operator's rate tells you it.
 func (s FinanceSummary) BlendedMinorPerGB() int64 {
-	if s.Bytes <= 0 {
+	// Priced bytes, never the total. See RatedBytes.
+	if s.RatedBytes <= 0 {
 		return 0
 	}
-	return mulDiv(s.CostMinor, billing.BytesPerGB, s.Bytes)
+	return mulDiv(s.CostMinor, billing.BytesPerGB, s.RatedBytes)
 }
 
 // mulDiv is a*b/c with the multiplication done first, in int64.
@@ -158,6 +170,19 @@ type PackageMargin struct {
 	PackageID  uuid.UUID
 	Name       string
 	PriceMinor int64
+
+	// PricePerGBMinor is what this package charges for a gigabyte, which is
+	// the only number its cost per gigabyte can honestly be compared against.
+	//
+	// Zero for an unlimited package: there is no price per gigabyte when
+	// there is no limit, and inventing one by dividing by a NULL would be
+	// worse than having none.
+	//
+	// It exists because margin alone hides the thing that matters. A package
+	// can show a healthy margin purely because the cards sold have not been
+	// used yet, while every gigabyte that eventually IS used loses money.
+	// Comparing these two is what sees that coming.
+	PricePerGBMinor int64
 
 	Sold         int
 	RevenueMinor int64
@@ -317,7 +342,9 @@ func (f *Finance) Summary(ctx context.Context, p Period) (FinanceSummary, error)
 	for _, l := range lines {
 		out.Bytes += l.Bytes
 		out.CostMinor += l.AmountMinor
-		if !l.Rated {
+		if l.Rated {
+			out.RatedBytes += l.Bytes
+		} else {
 			rateless[l.OperatorID] = true
 		}
 	}
@@ -439,14 +466,17 @@ func (f *Finance) ByPackage(ctx context.Context, p Period, locale string) ([]Pac
 	// Sales first, so a package that sold and was never used still appears.
 	const sales = `
 		SELECT p.id, p.name ->> $3, p.price_minor,
+		       CASE WHEN p.data_limit_bytes > 0
+		            THEN (p.price_minor * 1000000000) / p.data_limit_bytes
+		            ELSE 0 END,
 		       count(o.id)::int,
 		       COALESCE(sum(o.total_minor), 0)::bigint
 		  FROM packages p
 		  LEFT JOIN orders o
 		    ON o.package_id = p.id AND o.status = 'fulfilled'
 		   AND o.created_at >= $1 AND o.created_at < $2
-		 GROUP BY p.id, p.name, p.price_minor
-		 ORDER BY 5 DESC`
+		 GROUP BY p.id, p.name, p.price_minor, p.data_limit_bytes
+		 ORDER BY 6 DESC`
 
 	rows, err := f.p.db.Query(ctx, sales, p.Start, p.End, locale)
 	if err != nil {
@@ -459,8 +489,8 @@ func (f *Finance) ByPackage(ctx context.Context, p Period, locale string) ([]Pac
 	for rows.Next() {
 		var m PackageMargin
 		var name *string
-		if err := rows.Scan(&m.PackageID, &name, &m.PriceMinor, &m.Sold,
-			&m.RevenueMinor); err != nil {
+		if err := rows.Scan(&m.PackageID, &name, &m.PriceMinor,
+			&m.PricePerGBMinor, &m.Sold, &m.RevenueMinor); err != nil {
 			return nil, err
 		}
 		if name != nil {
@@ -599,7 +629,9 @@ func (f *Finance) Overview(ctx context.Context, p Period, locale string) (Financ
 	for _, l := range lines {
 		out.Summary.Bytes += l.Bytes
 		out.Summary.CostMinor += l.AmountMinor
-		if !l.Rated {
+		if l.Rated {
+			out.Summary.RatedBytes += l.Bytes
+		} else {
 			rateless[l.OperatorID] = true
 		}
 

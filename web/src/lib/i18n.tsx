@@ -553,6 +553,8 @@ const en: Dict = {
   'cususage.loss': 'This customer cost more to serve than they paid. That happens when their data was used at an operator whose rate is above what the package sells for.',
   'cususage.none': 'This customer used no data this month.',
   'opdetail.perGb': 'per gigabyte',
+  'finance.alertBelowCost': 'These packages cost more to serve a gigabyte than they sell one for: {names}. The margin above may still look healthy because the cards sold have not been used yet — but every gigabyte that is used loses money.',
+  'finance.sellsFor': 'sells for {price}',
 };
 
 const ar: Dict = {
@@ -1070,6 +1072,8 @@ const ar: Dict = {
   'cususage.loss': 'كلّف هذا العميل أكثر مما دفع. يحدث ذلك عندما تُستهلك بياناته عند مشغّل سعره أعلى مما تُباع به الباقة.',
   'cususage.none': 'لم يستخدم هذا العميل أي بيانات هذا الشهر.',
   'opdetail.perGb': 'لكل جيجابايت',
+  'finance.alertBelowCost': 'تكلفة الجيجا في هذه الباقات أعلى من سعرها: {names}. قد يبدو الهامش أعلاه جيداً لأن البطاقات المباعة لم تُستهلك بعد — لكن كل جيجابايت يُستهلك يخسر.',
+  'finance.sellsFor': 'تُباع بـ {price}',
 };
 
 const dicts: Record<Lang, Dict> = { ar, en };
