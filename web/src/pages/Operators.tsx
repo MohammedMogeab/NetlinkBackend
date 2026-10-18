@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Pencil, Coins, UserCog } from 'lucide-react';
 
-import { api, type Operator } from '../lib/api';
+import { api, type Operator, ApiError } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { useAuth } from '../lib/auth';
 import {
@@ -37,6 +37,23 @@ export function Operators() {
   const [create, setCreate] = useState({ legalName: '', rateMinorPerGb: '', rateFrom: '' });
   const [patch, setPatch] = useState({ legalName: '', status: '' });
   const [rate, setRate] = useState({ minorPerGb: '', effectiveFrom: '', note: '' });
+
+  /*
+    Set when the server refuses a rate for costing more per gigabyte than the
+    cheapest package sells one for.
+
+    Held in state rather than shown as a plain error, because the answer is
+    not always "type a smaller number": there are real reasons to pay above
+    retail for a while — expensive backhaul in a new area, an agreement signed
+    before a price change. So the refusal is shown with both figures and a way
+    through it, and taking that way is recorded in the audit log.
+  */
+  const [aboveRetail, setAboveRetail] = useState<{
+    rate: number;
+    ceiling: number;
+    packageName: string;
+    packagePrice: number;
+  } | null>(null);
 
   const operators = useQuery({ queryKey: ['operators'], queryFn: () => api.operators.list() });
   const done = () => void queries.invalidateQueries({ queryKey: ['operators'] });
@@ -73,7 +90,12 @@ export function Operators() {
       reason,
     }: {
       id: string;
-      input: { minorPerGb: number; effectiveFrom?: string; note?: string };
+      input: {
+        minorPerGb: number;
+        effectiveFrom?: string;
+        note?: string;
+        acknowledgeAboveRetail?: boolean;
+      };
       reason: string;
     }) => api.operators.setRate(id, input, reason),
     onSuccess: () => {
@@ -239,7 +261,13 @@ export function Operators() {
       */}
       <FormDialog
         open={pricing !== null}
-        onOpenChange={(open) => !open && setPricing(null)}
+        onOpenChange={(open) => {
+          if (open) return;
+          setPricing(null);
+          // Cleared on close, so reopening does not start already agreeing to
+          // a loss nobody has looked at this time.
+          setAboveRetail(null);
+        }}
         title={`${t('operators.setRate')} — ${pricing?.legalName ?? ''}`}
         submitLabel={t('common.save')}
         onSubmit={async (reason) => {
@@ -250,18 +278,51 @@ export function Operators() {
             throw new Error(t('operators.rateHint'));
           }
 
-          await setCost.mutateAsync({
-            id: pricing.id,
-            input: {
-              minorPerGb,
-              effectiveFrom: rate.effectiveFrom || undefined,
-              note: rate.note || undefined,
-            },
-            reason,
-          });
+          try {
+            await setCost.mutateAsync({
+              id: pricing.id,
+              input: {
+                minorPerGb,
+                effectiveFrom: rate.effectiveFrom || undefined,
+                note: rate.note || undefined,
+                // Only on a second press, after the figures have been shown.
+                // The first press must never silently agree a losing rate.
+                acknowledgeAboveRetail: aboveRetail !== null,
+              },
+              reason,
+            });
+          } catch (err) {
+            const detail = aboveRetailDetail(err);
+            if (detail) {
+              // Kept open with the numbers on it. Rethrown so FormDialog stays
+              // open and the admin sees what they are about to agree to.
+              setAboveRetail(detail);
+              throw new Error(t('operators.aboveRetail'));
+            }
+            throw err;
+          }
+          setAboveRetail(null);
           setPricing(null);
         }}
       >
+        {aboveRetail && (
+          <div className="mb-4 rounded-md border border-danger/30 bg-[var(--tint-danger)] p-3">
+            <p className="text-caption font-medium text-danger">
+              {t('operators.aboveRetailTitle')}
+            </p>
+            <p className="mt-1 text-micro text-ink-muted">
+              {t('operators.aboveRetailBody')
+                .replace('{rate}', aboveRetail.rate.toLocaleString())
+                .replace('{ceiling}', aboveRetail.ceiling.toLocaleString())
+                .replace('{package}', aboveRetail.packageName)
+                .replace('{price}', aboveRetail.packagePrice.toLocaleString())}
+            </p>
+            <p className="mt-2 text-micro text-ink-muted">
+              {t('operators.aboveRetailAgain')}
+            </p>
+          </div>
+        )}
+
         <Field
           label={t('operators.rate')}
           hint={
@@ -356,4 +417,31 @@ export function Operators() {
       </FormDialog>
     </>
   );
+}
+
+/**
+ * Pulls the figures out of a refusal to agree a loss-making rate.
+ *
+ * The server sends them in the error's details precisely so this screen does
+ * not have to parse a sentence: "too high" sends somebody to read the code,
+ * and "340 against a ceiling of 150 set by '1 giga' at 200 YER" tells them
+ * which of the two numbers to change.
+ */
+function aboveRetailDetail(err: unknown): {
+  rate: number;
+  ceiling: number;
+  packageName: string;
+  packagePrice: number;
+} | null {
+  if (!(err instanceof ApiError)) return null;
+
+  const d = err.details;
+  if (!d.ceilingMinorPerGb) return null;
+
+  return {
+    rate: Number(d.rateMinorPerGb ?? 0),
+    ceiling: Number(d.ceilingMinorPerGb),
+    packageName: d.packageName ?? '',
+    packagePrice: Number(d.packagePriceMinor ?? 0),
+  };
 }

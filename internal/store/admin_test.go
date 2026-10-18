@@ -123,7 +123,7 @@ func TestEveryAdminWriteRecordsExactlyOneAuditRow(t *testing.T) {
 	// operator was created with one, so this is a second, later rate — which is
 	// how a renegotiation is recorded.
 	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 20000,
-		store.Today().AddDate(0, 0, 1), "renegotiated"); err != nil {
+		store.Today().AddDate(0, 0, 1), "renegotiated", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -342,17 +342,17 @@ func TestWhatIsRefused(t *testing.T) {
 		}, store.ErrInvalid},
 
 		{"a rate of zero, set explicitly", func() error {
-			_, err := a.SetOperatorRate(ctx, actor, op.ID, 0, store.Today(), "")
+			_, err := a.SetOperatorRate(ctx, actor, op.ID, 0, store.Today(), "", false)
 			return err
 		}, store.ErrInvalid},
 
 		{"a rate for an operator that does not exist", func() error {
-			_, err := a.SetOperatorRate(ctx, actor, uuid.New(), 15000, store.Today(), "")
+			_, err := a.SetOperatorRate(ctx, actor, uuid.New(), 15000, store.Today(), "", false)
 			return err
 		}, store.ErrNoOperator},
 
 		{"a rate with no actor", func() error {
-			_, err := a.SetOperatorRate(ctx, audit.Actor{}, op.ID, 15000, store.Today(), "")
+			_, err := a.SetOperatorRate(ctx, audit.Actor{}, op.ID, 15000, store.Today(), "", false)
 			return err
 		}, store.ErrBadActor},
 

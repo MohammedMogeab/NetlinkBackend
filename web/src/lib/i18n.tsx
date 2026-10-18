@@ -532,6 +532,10 @@ const en: Dict = {
   'finance.alertLosing': '{n} package(s) lost money this month: {names}. Either the price is too low or an operator serving it costs too much.',
   'finance.alertNoRate': '{n} operator(s) served traffic with no agreed rate. Their cost is NOT in the totals above, and their month cannot be invoiced until a rate covers it.',
   'finance.alertUnbilled': '{gb} was served that matched no code. We are charged for it and nobody was charged for it.',
+  'operators.aboveRetail': 'This rate costs more than we sell for.',
+  'operators.aboveRetailTitle': 'This rate loses money on every gigabyte',
+  'operators.aboveRetailBody': '{rate} per GB is more than {ceiling}, which is what "{package}" sells a gigabyte for at {price}. Every gigabyte this operator serves at this rate costs us more than the customer paid.',
+  'operators.aboveRetailAgain': 'Press Save again to agree it anyway. It will be recorded in the audit log as a rate knowingly agreed above what we sell for.',
 };
 
 const ar: Dict = {
@@ -1028,6 +1032,10 @@ const ar: Dict = {
   'finance.alertLosing': 'خسرت {n} باقة هذا الشهر: {names}. إما أن السعر منخفض أو أن مشغّلاً يقدّمها تكلفته مرتفعة.',
   'finance.alertNoRate': '{n} مشغّل قدّم خدمة بلا سعر متفق عليه. تكلفته غير محتسبة في المجاميع أعلاه، ولا يمكن إصدار كشف شهره حتى يُحدَّد سعر يغطيه.',
   'finance.alertUnbilled': '{gb} قُدِّمت ولم تطابق أي رمز. نُحاسَب عليها ولم يُحاسَب عليها أحد.',
+  'operators.aboveRetail': 'هذا السعر أعلى مما نبيع به.',
+  'operators.aboveRetailTitle': 'هذا السعر يخسر في كل جيجابايت',
+  'operators.aboveRetailBody': '{rate} للجيجا أعلى من {ceiling}، وهو ما تبيع به «{package}» الجيجا عند {price}. كل جيجابايت يقدّمه هذا المشغّل بهذا السعر يكلّفنا أكثر مما دفعه العميل.',
+  'operators.aboveRetailAgain': 'اضغط حفظ مرة أخرى للموافقة رغم ذلك. سيُسجَّل في سجل التدقيق أنه سعر اتُّفق عليه عن علم فوق ما نبيع به.',
 };
 
 const dicts: Record<Lang, Dict> = { ar, en };

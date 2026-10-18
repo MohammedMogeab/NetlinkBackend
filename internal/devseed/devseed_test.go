@@ -148,11 +148,11 @@ func TestDevSeed(t *testing.T) {
 	// Two rates, so a month spans a price change and the ⚑ marker has
 	// something to mark.
 	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 15000,
-		time.Now().AddDate(0, 0, -120), "الاتفاق الأول"); err != nil {
+		time.Now().AddDate(0, 0, -120), "الاتفاق الأول", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 16000,
-		time.Now().AddDate(0, 0, -45), "مراجعة السعر"); err != nil {
+		time.Now().AddDate(0, 0, -45), "مراجعة السعر", false); err != nil {
 		t.Fatal(err)
 	}
 

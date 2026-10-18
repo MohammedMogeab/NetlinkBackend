@@ -1,10 +1,13 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
@@ -118,11 +121,11 @@ func TestChangingARateRecordsWhatItWas(t *testing.T) {
 
 	// Set it, then correct it on the same day, which is the case that has a
 	// previous value to record.
-	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 15000, store.Today(), ""); err != nil {
+	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 15000, store.Today(), "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 30000, store.Today(),
-		"renegotiated"); err != nil {
+		"renegotiated", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -166,7 +169,7 @@ func TestANewRateDoesNotChangeWhatAnOlderDayCost(t *testing.T) {
 
 	// Then 300 from today.
 	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 30000, store.Today(),
-		"price went up"); err != nil {
+		"price went up", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -204,7 +207,7 @@ func TestARateDoesNotApplyBeforeItStarts(t *testing.T) {
 	}
 
 	tomorrow := store.Today().AddDate(0, 0, 1)
-	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 15000, tomorrow, ""); err != nil {
+	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 15000, tomorrow, "", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -242,7 +245,7 @@ func TestTheRateInForceIsTheNewestOnOrBeforeTheDateNotTheLastWritten(t *testing.
 		{15000, -30}, // from a month ago, written second
 	} {
 		if _, err := a.SetOperatorRate(ctx, actor, op.ID, r.rate,
-			store.Today().AddDate(0, 0, r.days), ""); err != nil {
+			store.Today().AddDate(0, 0, r.days), "", false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -274,11 +277,11 @@ func TestARateAlreadyInThePastCannotBeChanged(t *testing.T) {
 	}
 
 	lastWeek := store.Today().AddDate(0, 0, -7)
-	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 15000, lastWeek, ""); err != nil {
+	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 15000, lastWeek, "", false); err != nil {
 		t.Fatal(err)
 	}
 
-	_, err = a.SetOperatorRate(ctx, actor, op.ID, 99000, lastWeek, "trying to rewrite")
+	_, err = a.SetOperatorRate(ctx, actor, op.ID, 99000, lastWeek, "trying to rewrite", false)
 	if !errors.Is(err, store.ErrInvalid) {
 		t.Fatalf("err = %v, want ErrInvalid — a past rate must not be editable", err)
 	}
@@ -306,11 +309,11 @@ func TestTodaysRateCanStillBeCorrected(t *testing.T) {
 	}
 
 	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 150000, store.Today(),
-		"one zero too many"); err != nil {
+		"one zero too many", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.SetOperatorRate(ctx, actor, op.ID, 15000, store.Today(),
-		"corrected"); err != nil {
+		"corrected", false); err != nil {
 		t.Fatalf("today's rate could not be corrected: %v", err)
 	}
 
@@ -348,7 +351,7 @@ func TestTheRateHistoryComesBackNewestFirst(t *testing.T) {
 
 	for _, days := range []int{-60, -30, 0} {
 		if _, err := a.SetOperatorRate(ctx, actor, op.ID, 15000,
-			store.Today().AddDate(0, 0, days), ""); err != nil {
+			store.Today().AddDate(0, 0, days), "", false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -420,7 +423,7 @@ func TestTheEffectiveDateIsNormalisedToADateInAden(t *testing.T) {
 
 	// 22:00 on 30 September UTC is 01:00 on 1 October in Aden.
 	utcLate := time.Date(2026, time.September, 30, 22, 0, 0, 0, time.UTC)
-	rate, err := a.SetOperatorRate(ctx, actor, op.ID, 15000, utcLate, "")
+	rate, err := a.SetOperatorRate(ctx, actor, op.ID, 15000, utcLate, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,5 +432,120 @@ func TestTheEffectiveDateIsNormalisedToADateInAden(t *testing.T) {
 		t.Errorf("effective_from = %s, want 2026-10-01 — the date is a civil "+
 			"date in Asia/Aden, and using the UTC date starts the rate a day "+
 			"early", got)
+	}
+}
+
+// ─── A rate above what we sell for ───────────────────────────────────────
+
+// The rule that did not exist in October.
+//
+// A rate of 340 YER/GB was agreed while a package was on sale at 200, the API
+// accepted it in silence, and every gigabyte served under it lost 140 YER for
+// weeks. Nothing anywhere expressed "we must never pay more for a gigabyte
+// than we sold it for" — so nothing could object.
+func TestARateAboveTheCheapestPackageIsRefused(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+
+	// A gigabyte on sale for 200 YER. The real package, at the real price.
+	exec(t, f.pool, `UPDATE packages
+	                 SET price_minor = 20000, data_limit_bytes = 1000000000
+	                 WHERE id = $1`, f.pkg)
+
+	_, err := f.pg.Admin().SetOperatorRate(ctx, audit.System("test"),
+		f.operator, 34000, store.Today(), "منصور", false)
+
+	if err == nil {
+		t.Fatal("a rate of 340 per GB was accepted against a package selling " +
+			"a gigabyte for 200 — this is the exact bug the check exists for")
+	}
+
+	ceiling, ok := store.AboveRetail(err)
+	if !ok {
+		t.Fatalf("refused with %v, want an AboveRetail refusal carrying the numbers", err)
+	}
+	if ceiling.RateMinorPerGB != 34000 {
+		t.Errorf("rate reported as %d, want 34000", ceiling.RateMinorPerGB)
+	}
+	if ceiling.CeilingMinorPerGB != 20000 {
+		t.Errorf("ceiling reported as %d, want 20000 — the package sells a "+
+			"gigabyte for exactly that", ceiling.CeilingMinorPerGB)
+	}
+
+	// And nothing was written.
+	var rows int
+	if err := f.pool.QueryRow(ctx,
+		`SELECT count(*) FROM operator_rates WHERE operator_id = $1`,
+		f.operator).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Errorf("%d rate rows written, want 0 — a refused rate must not be stored", rows)
+	}
+}
+
+// A rate at or below the ceiling is ordinary business and must not be blocked.
+func TestARateBelowTheCheapestPackageIsAccepted(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+
+	exec(t, f.pool, `UPDATE packages
+	                 SET price_minor = 20000, data_limit_bytes = 1000000000
+	                 WHERE id = $1`, f.pkg)
+
+	if _, err := f.pg.Admin().SetOperatorRate(ctx, audit.System("test"),
+		f.operator, 15000, store.Today(), "ordinary", false); err != nil {
+		t.Fatalf("150 per GB against a 200 package was refused: %v", err)
+	}
+}
+
+// Deliberately agreeing a loss-making rate is allowed, and recorded.
+//
+// There are real reasons to want one — expensive backhaul in a new area, an
+// agreement signed before a price change. A check that cannot express those
+// is a check somebody deletes. So it can be overridden, and the audit row
+// says somebody knowingly did it.
+func TestALossMakingRateCanBeAgreedDeliberatelyAndIsRecorded(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+
+	exec(t, f.pool, `UPDATE packages
+	                 SET price_minor = 20000, data_limit_bytes = 1000000000
+	                 WHERE id = $1`, f.pkg)
+
+	if _, err := f.pg.Admin().SetOperatorRate(ctx, audit.System("test"),
+		f.operator, 34000, store.Today(), "expensive backhaul", true); err != nil {
+		t.Fatalf("acknowledged rate was still refused: %v", err)
+	}
+
+	var after []byte
+	if err := f.pool.QueryRow(ctx,
+		`SELECT after FROM audit_log
+		  WHERE action = 'operator.rate_set' ORDER BY at DESC LIMIT 1`).
+		Scan(&after); err != nil {
+		t.Fatalf("read audit row: %v", err)
+	}
+	if !bytes.Contains(after, []byte("acknowledgedAboveRetail")) {
+		t.Errorf("the audit row does not record that this was knowingly "+
+			"agreed above retail: %s", after)
+	}
+}
+
+// Unlimited packages set no ceiling.
+//
+// A package with no data limit has no price per gigabyte. Dividing by its
+// NULL limit would either error or invent a ceiling out of nothing, and an
+// operator rate must not be refused by arithmetic nobody can explain.
+func TestAnUnlimitedPackageSetsNoCeiling(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+
+	exec(t, f.pool, `UPDATE packages
+	                 SET price_minor = 20000, data_limit_bytes = NULL
+	                 WHERE id = $1`, f.pkg)
+
+	if _, err := f.pg.Admin().SetOperatorRate(ctx, audit.System("test"),
+		f.operator, 99000, store.Today(), "no ceiling to breach", false); err != nil {
+		t.Fatalf("refused against an unlimited package: %v", err)
 	}
 }
