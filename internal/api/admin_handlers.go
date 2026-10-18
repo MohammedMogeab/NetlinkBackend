@@ -281,6 +281,15 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	// can grant themselves anything. Reading the catalogue is admin too — a
 	// staff member cannot usefully act on a list of things they are not
 	// allowed to ask for, and the descriptions name what each one exposes.
+	// ─── The money ───────────────────────────────────────────────────────
+	//
+	// Its own permission, separate from statements.read, because this is the
+	// one screen that shows what the company makes. A bookkeeper can be given
+	// the ability to issue and chase invoices without being shown the margin
+	// on every package and what every operator is paid.
+	mux.Handle("GET /v1/admin/finance",
+		staff(perm(PermFinanceRead)(http.HandlerFunc(h.finance))))
+
 	// Any console account may ask what it is allowed to do. Guarding this
 	// with a permission would be the loop that leaves a new staff member
 	// with a blank dashboard and no way to find out why.

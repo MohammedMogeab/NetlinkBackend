@@ -104,6 +104,11 @@ var adminRoutes = []struct {
 	{"POST", "/v1/admin/notifications/preview", "staff"},
 	{"POST", "/v1/admin/notifications", "staff"},
 
+	// staff, narrowed by finance.read. Not admin: the person who needs to see
+	// whether a package is losing money is whoever prices the packages, and
+	// making that admin-only is how everyone ends up an admin.
+	{"GET", "/v1/admin/finance", "staff"},
+
 	// Any console account may ask what it is allowed to do. No permission
 	// guards it: requiring one to read your own permissions is the loop that
 	// leaves a new staff member with a blank dashboard and no way to find out

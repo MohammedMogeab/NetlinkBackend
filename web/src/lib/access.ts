@@ -34,6 +34,7 @@ export const SCREENS = {
   '/customers/:id': 'users.read',
   '/support': 'support.read',
   '/notifications': 'notifications.send',
+  '/finance': 'finance.read',
   '/statements': 'statements.read',
   '/packages': 'packages.read',
 } as const;

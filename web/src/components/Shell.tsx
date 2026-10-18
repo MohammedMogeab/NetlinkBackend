@@ -5,6 +5,7 @@ import {
   Megaphone,
   LayoutDashboard,
   ReceiptText,
+  Wallet,
   Building2,
   Store,
   Router as RouterIcon,
@@ -88,6 +89,11 @@ export const NAV: Item[] = [
     icon: Megaphone,
     needs: SCREENS['/notifications'],
   },
+
+  // Above the invoices, because the question "did we make money" comes
+  // before "who do we owe". Its own permission: this is the one screen that
+  // shows what the company makes.
+  { to: '/finance', label: 'nav.finance', icon: Wallet, needs: SCREENS['/finance'] },
 
   { to: '/statements', label: 'nav.statements', icon: ReceiptText, needs: SCREENS['/statements'] },
 

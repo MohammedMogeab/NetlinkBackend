@@ -630,6 +630,96 @@ export interface Me {
   permissions: string[];
 }
 
+/* ── Money ────────────────────────────────────────────────────────────── */
+
+/**
+ * An amount, always a whole number of minor units plus its currency.
+ *
+ * Never a float, matching the server: migration 0005 opens with "Money is a
+ * whole number of minor units plus a currency code. Never a float." The shape
+ * was already being written inline all over this file; naming it stops the
+ * next screen inventing a fifth spelling of it.
+ */
+export interface Money {
+  amount: number;
+  currency: string;
+}
+
+/* ── Finance ──────────────────────────────────────────────────────────── */
+
+export interface FinanceSummary {
+  month: string;
+  revenue: Money;
+  cost: Money;
+  margin: Money;
+
+  /**
+   * Margin as a share of revenue, in basis points. 3070 is 30.7%.
+   *
+   * Basis points rather than a float so the number is the same in every
+   * browser, and null — not zero — when there was no revenue. "Zero margin"
+   * and "nothing was sold" are different facts.
+   */
+  marginBps: number | null;
+
+  /** What a gigabyte actually cost across every operator. */
+  blendedCostPerGb: Money;
+
+  bytes: number;
+  orders: number;
+  buyers: number;
+  activeCards: number;
+
+  /** Traffic that matched no card. Should be zero; a number here is a leak. */
+  unbilledBytes: number;
+
+  /**
+   * Operators whose traffic could not be priced because no rate covers it.
+   * Their cost is NOT in the total, so the screen must say the total is short.
+   */
+  ratelessOperators: number;
+}
+
+export interface FinanceDay {
+  day: string;
+  revenue: Money;
+  cost: Money;
+  bytes: number;
+}
+
+export interface FinanceOperator {
+  id: string;
+  name: string;
+  bytes: number;
+  cost: Money;
+  /** This operator's share of the month's cost, in basis points. */
+  shareBps: number;
+  customers: number;
+  ratePerGb: Money | null;
+  rateless: boolean;
+}
+
+export interface FinancePackage {
+  id: string;
+  name: string;
+  price: Money;
+  sold: number;
+  revenue: Money;
+  cost: Money;
+  margin: Money;
+  marginBps: number | null;
+  bytes: number;
+  /** What a gigabyte of this package's traffic cost. Compare with its price. */
+  costPerGb: Money;
+}
+
+export interface Finance {
+  summary: FinanceSummary;
+  days: FinanceDay[];
+  operators: FinanceOperator[];
+  packages: FinancePackage[];
+}
+
 /* ── Broadcasts ───────────────────────────────────────────────────────── */
 
 export interface BroadcastInput {
@@ -971,6 +1061,16 @@ export const api = {
   permissions: {
     catalogue: () => request<PermissionInfo[]>('/v1/admin/permissions'),
   },
+
+  /**
+   * Revenue, cost and margin for one civil month in Asia/Aden.
+   *
+   * One request, not four: the four tables on that screen are four ways of
+   * adding up the same rows, and fetching them separately would scan the
+   * usage table four times and let the totals disagree.
+   */
+  finance: (month?: string) =>
+    request<Finance>(`/v1/admin/finance${month ? `?month=${month}` : ''}`),
 
   /**
    * What the signed-in person may do.
