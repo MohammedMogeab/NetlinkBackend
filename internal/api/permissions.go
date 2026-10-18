@@ -42,6 +42,7 @@ const (
 	PermSupportRead      Permission = "support.read"
 	PermStatementsRead   Permission = "statements.read"
 	PermApplicationsRead Permission = "applications.read"
+	PermFinanceRead      Permission = "finance.read"
 
 	// ─── Changing ────────────────────────────────────────────────────────
 	PermOperatorsWrite    Permission = "operators.write"
@@ -147,6 +148,11 @@ var permissionCatalogue = []PermissionEntry{
 	{PermNotificationsSend, "notifications", TierWrite,
 		"Send a notification to customers. This reaches real phones and " +
 			"cannot be recalled."},
+
+	{PermFinanceRead, "finance", TierRead,
+		"See revenue, what each operator costs, and the margin on every " +
+			"package. This is the one screen that shows what the company " +
+			"makes, and what every operator is paid."},
 
 	{PermStatementsRead, "statements", TierRead,
 		"See operator statements and what we owe."},

@@ -10,6 +10,7 @@ import { Overview } from './pages/Overview';
 import { Operators } from './pages/Operators';
 import { Applications } from './pages/Applications';
 import { Statements } from './pages/Statements';
+import { Finance } from './pages/Finance';
 import { Sites } from './pages/Sites';
 import { Routers } from './pages/Routers';
 import { RouterDetail } from './pages/RouterDetail';
@@ -86,6 +87,14 @@ export function App() {
           element={
             <Require permission={SCREENS['/applications']}>
               <Applications />
+            </Require>
+          }
+        />
+        <Route
+          path="/finance"
+          element={
+            <Require permission={SCREENS['/finance']}>
+              <Finance />
             </Require>
           }
         />
