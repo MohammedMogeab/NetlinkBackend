@@ -266,3 +266,253 @@ func monthParam(w http.ResponseWriter, r *http.Request) (store.Period, string, b
 
 	return store.MonthPeriod(year, time.Month(month)), raw, true
 }
+
+// ─── One operator, in depth ──────────────────────────────────────────────
+
+type operatorUsageResponse struct {
+	OperatorID string `json:"operatorId"`
+	Month      string `json:"month"`
+
+	Bytes int64        `json:"bytes"`
+	Cost  financeMoney `json:"cost"`
+
+	Days    []dayUsageResponse    `json:"days"`
+	Hours   []hourUsageResponse   `json:"hours"`
+	Routers []routerUsageResponse `json:"routers"`
+}
+
+type dayUsageResponse struct {
+	Day   string `json:"day"`
+	Bytes int64  `json:"bytes"`
+	Cards int    `json:"cards"`
+}
+
+type hourUsageResponse struct {
+	Hour  int   `json:"hour"`
+	Bytes int64 `json:"bytes"`
+}
+
+type routerUsageResponse struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Site  string `json:"site"`
+	City  string `json:"city"`
+	Bytes int64  `json:"bytes"`
+	Cards int    `json:"cards"`
+}
+
+// operatorUsage answers GET /v1/admin/operators/{id}/usage?month=YYYY-MM.
+//
+// ─── Why it reuses the operator portal's queries ─────────────────────────
+//
+// Because they are the same four questions, and an admin looking at an
+// operator wants exactly what that operator sees about themselves. Writing a
+// second set would be four queries that must stay in step with four others
+// and will not — the first time somebody fixed a timezone bug in one of them,
+// the two screens would start disagreeing about the same month.
+//
+// A Scope is not a permission. It names whose rows to read; whether the caller
+// may read them was decided by the route, above.
+func (h *AdminHandler) operatorUsage(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r, "operator")
+	if !ok {
+		return
+	}
+	period, label, ok := monthParam(w, r)
+	if !ok {
+		return
+	}
+
+	ctx := r.Context()
+	portal := h.store.Portal()
+
+	scope, err := portal.ScopeOf(ctx, id)
+	if err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+
+	days, err := portal.DailyUsage(ctx, scope, period.Start, period.End)
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+	hours, err := portal.HourlyProfile(ctx, scope, period.Start, period.End)
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+	routers, err := portal.UsageByRouter(ctx, scope, period.Start, period.End)
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+
+	// The cost comes from Finance rather than being recomputed here, so this
+	// screen and the finance screen cannot disagree about the same operator in
+	// the same month.
+	costs, err := h.store.Finance().ByOperator(ctx, period)
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+
+	out := operatorUsageResponse{
+		OperatorID: id.String(),
+		Month:      label,
+		Cost:       financeMoney{0, "YER"},
+		Days:       make([]dayUsageResponse, 0, len(days)),
+		Hours:      make([]hourUsageResponse, 0, 24),
+		Routers:    make([]routerUsageResponse, 0, len(routers)),
+	}
+
+	for _, c := range costs {
+		if c.OperatorID == id {
+			out.Bytes = c.Bytes
+			out.Cost = financeMoney{c.CostMinor, "YER"}
+		}
+	}
+
+	for _, d := range days {
+		out.Days = append(out.Days, dayUsageResponse{
+			Day:   d.Day.Format("2006-01-02"),
+			Bytes: d.InBytes + d.OutBytes,
+			Cards: d.Cards,
+		})
+	}
+
+	// All twenty-four, including the quiet ones. A profile that omitted the
+	// hours a shop is shut would read as a shop that never closes.
+	byHour := map[int]int64{}
+	for _, b := range hours {
+		byHour[b.Hour] = b.Bytes
+	}
+	for hour := 0; hour < 24; hour++ {
+		out.Hours = append(out.Hours, hourUsageResponse{Hour: hour, Bytes: byHour[hour]})
+	}
+
+	for _, rt := range routers {
+		out.Routers = append(out.Routers, routerUsageResponse{
+			ID:    rt.RouterID.String(),
+			Name:  rt.RouterName,
+			Site:  rt.SiteName,
+			City:  rt.City,
+			Bytes: rt.InBytes + rt.OutBytes,
+			Cards: rt.Cards,
+		})
+	}
+
+	OK(w, out)
+}
+
+type customerAtOperatorResponse struct {
+	UserID   string       `json:"userId"`
+	FullName string       `json:"fullName"`
+	Phone    string       `json:"phone"`
+	Cards    int          `json:"cards"`
+	Bytes    int64        `json:"bytes"`
+	Cost     financeMoney `json:"cost"`
+}
+
+// operatorCustomers answers GET /v1/admin/operators/{id}/customers?month=.
+//
+// Who is driving this operator's bill. Exact, not apportioned: every usage row
+// carries both the card and the operator, so this is one join read in one
+// direction.
+func (h *AdminHandler) operatorCustomers(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r, "operator")
+	if !ok {
+		return
+	}
+	period, _, ok := monthParam(w, r)
+	if !ok {
+		return
+	}
+
+	list, err := h.store.Finance().CustomersAt(r.Context(), id, period)
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+
+	out := make([]customerAtOperatorResponse, 0, len(list))
+	for _, c := range list {
+		out = append(out, customerAtOperatorResponse{
+			UserID:   c.UserID.String(),
+			FullName: c.FullName,
+			Phone:    c.Phone,
+			Cards:    c.Cards,
+			Bytes:    c.Bytes,
+			Cost:     financeMoney{c.CostMinor, "YER"},
+		})
+	}
+	OK(w, out)
+}
+
+// ─── One customer, in depth ──────────────────────────────────────────────
+
+type customerUsageResponse struct {
+	Month string `json:"month"`
+
+	Paid  financeMoney `json:"paid"`
+	Cost  financeMoney `json:"cost"`
+	Bytes int64        `json:"bytes"`
+
+	// Margin is what this one customer was worth. Negative means they cost
+	// more to serve than they paid — which is the whole reason this endpoint
+	// exists, and was invisible before it.
+	Margin financeMoney `json:"margin"`
+
+	Operators []operatorUsedResponse `json:"operators"`
+}
+
+type operatorUsedResponse struct {
+	ID       string       `json:"id"`
+	Name     string       `json:"name"`
+	Bytes    int64        `json:"bytes"`
+	Cost     financeMoney `json:"cost"`
+	Rateless bool         `json:"rateless"`
+}
+
+// customerUsage answers GET /v1/admin/users/{id}/usage?month=YYYY-MM.
+func (h *AdminHandler) customerUsage(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r, "user")
+	if !ok {
+		return
+	}
+	period, label, ok := monthParam(w, r)
+	if !ok {
+		return
+	}
+
+	list, paid, err := h.store.Finance().CustomerUsage(r.Context(), id, period)
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+
+	out := customerUsageResponse{
+		Month:     label,
+		Paid:      financeMoney{paid, "YER"},
+		Operators: make([]operatorUsedResponse, 0, len(list)),
+	}
+
+	var cost, bytes int64
+	for _, o := range list {
+		cost += o.CostMinor
+		bytes += o.Bytes
+		out.Operators = append(out.Operators, operatorUsedResponse{
+			ID:       o.OperatorID.String(),
+			Name:     o.Name,
+			Bytes:    o.Bytes,
+			Cost:     financeMoney{o.CostMinor, "YER"},
+			Rateless: o.Rateless,
+		})
+	}
+
+	out.Cost = financeMoney{cost, "YER"}
+	out.Bytes = bytes
+	out.Margin = financeMoney{paid - cost, "YER"}
+
+	OK(w, out)
+}

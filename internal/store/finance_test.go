@@ -332,3 +332,142 @@ func TestUsageFromAnotherMonthIsNotCounted(t *testing.T) {
 			data.Summary.Bytes, int64(billing.BytesPerGB))
 	}
 }
+
+// ─── The drill-downs ─────────────────────────────────────────────────────
+
+// Where one customer's data went, and what each operator charged for it.
+//
+// This is the roaming case, which is the whole product and the whole problem:
+// one code, one balance, spent across operators whose prices differ by more
+// than twice. A customer can pay 200 YER and cost 340 without anybody seeing
+// it, and this is the query that sees it.
+func TestOneCustomersDataIsSplitByTheOperatorThatServedIt(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	period, at := octoberIn(t)
+
+	// Two operators at different prices: the real spread, 150 against 340.
+	cheap := f.operator
+	user := financeSeed(t, f, at, 0, 15000)
+
+	dear := id()
+	dearSite := id()
+	dearRouter := id()
+	exec(t, f.pool, `INSERT INTO operators (id, legal_name, status)
+	                 VALUES ($1, 'منصور', 'active')`, dear)
+	exec(t, f.pool, `INSERT INTO sites (id, operator_id, name, city)
+	                 VALUES ($1, $2, 'Dear Site', 'Taiz')`, dearSite, dear)
+	exec(t, f.pool, `INSERT INTO routers
+	                 (id, site_id, operator_id, name, nas_identifier, status)
+	                 VALUES ($1, $2, $3, 'R-dear', 'R-dear', 'live')`,
+		dearRouter, dearSite, dear)
+	exec(t, f.pool, `INSERT INTO operator_rates
+	                 (id, operator_id, minor_per_gb, currency, effective_from)
+	                 VALUES ($1, $2, 34000, 'YER', '2026-10-01')`, id(), dear)
+
+	// He pays 200 YER, then spends a quarter of a gigabyte at each.
+	order(t, f, user, at, 20000, "fulfilled")
+	for _, u := range []struct {
+		router, operator uuid.UUID
+	}{{f.routerA, cheap}, {dearRouter, dear}} {
+		exec(t, f.pool, `INSERT INTO usage_events
+		                 (time, card_id, router_id, operator_id, session_id,
+		                  delta_in_bytes, delta_out_bytes, delta_seconds)
+		                 VALUES ($1, $2, $3, $4, $5, 250000000, 0, 60)`,
+			at, f.card, u.router, u.operator, id())
+	}
+
+	split, paid, err := f.pg.Finance().CustomerUsage(ctx, user, period)
+	if err != nil {
+		t.Fatalf("customer usage: %v", err)
+	}
+
+	if paid != 20000 {
+		t.Errorf("paid %d, want 20000", paid)
+	}
+	if len(split) != 2 {
+		t.Fatalf("got %d operators, want 2", len(split))
+	}
+
+	// Sorted by cost, so the expensive one is first — which is the point of
+	// the ordering: the row that explains the bill is at the top.
+	if split[0].CostMinor != 8500 {
+		t.Errorf("the expensive operator cost %d, want 8500 (0.25 GB × 34000)",
+			split[0].CostMinor)
+	}
+	if split[1].CostMinor != 3750 {
+		t.Errorf("the cheap operator cost %d, want 3750 (0.25 GB × 15000)",
+			split[1].CostMinor)
+	}
+
+	// Half a gigabyte sold at 200 YER cost 122.50. The same half gigabyte
+	// entirely at the cheap operator would have cost 75.
+	var cost int64
+	for _, o := range split {
+		cost += o.CostMinor
+	}
+	if cost != 12250 {
+		t.Errorf("total cost %d, want 12250", cost)
+	}
+}
+
+// Who drove one operator's bill, priced the way their invoice prices it.
+func TestTheCustomersAtAnOperatorAddUpToItsBill(t *testing.T) {
+	f := seed(t)
+	ctx := context.Background()
+	period, at := octoberIn(t)
+
+	financeSeed(t, f, at, 400000000, 15000)
+
+	// A second customer with their own card at the same operator, so the
+	// list has somebody to sort.
+	other := id()
+	otherCard := id()
+	exec(t, f.pool, `INSERT INTO users
+	                 (id, phone_e164, phone_hash, full_name, role, status,
+	                  password_hash)
+	                 VALUES ($1, $2, $3, 'Second Buyer', 'customer', 'active', 'x')`,
+		other, fmt.Sprintf("+9677%08d", financePhone.Add(1)%100000000),
+		[]byte("hash-"+other.String()))
+	exec(t, f.pool, `INSERT INTO cards
+	                 (id, code_mac, code_lookup, realm, status, package_id,
+	                  owner_user_id)
+	                 VALUES ($1, $2, $3, 'nl', 'active', $4, $5)`,
+		otherCard, []byte("mac2"), []byte("lookup-value-17b"), f.pkg, other)
+	exec(t, f.pool, `INSERT INTO usage_events
+	                 (time, card_id, router_id, operator_id, session_id,
+	                  delta_in_bytes, delta_out_bytes, delta_seconds)
+	                 VALUES ($1, $2, $3, $4, $5, 600000000, 0, 60)`,
+		at, otherCard, f.routerA, f.operator, id())
+
+	list, err := f.pg.Finance().CustomersAt(ctx, f.operator, period)
+	if err != nil {
+		t.Fatalf("customers at operator: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("got %d customers, want 2", len(list))
+	}
+
+	// Biggest first: the row that explains the bill.
+	if list[0].FullName != "Second Buyer" {
+		t.Errorf("first row is %q, want the customer who used the most",
+			list[0].FullName)
+	}
+
+	// And the column adds up to the invoice, which is what makes it usable in
+	// a conversation with the operator.
+	invoice, err := f.pg.Admin().Preview(ctx, f.operator,
+		store.StatementPeriod{Start: period.Start, End: period.End})
+	if err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+
+	var total int64
+	for _, c := range list {
+		total += c.CostMinor
+	}
+	if total != invoice.AmountMinor {
+		t.Errorf("the customers add up to %d, the invoice says %d",
+			total, invoice.AmountMinor)
+	}
+}
