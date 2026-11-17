@@ -12,7 +12,7 @@ go 1.26.0
 // deploy/Dockerfile and .github/workflows/ci.yml repeat this number because
 // neither can read it from here. The `versions` job in ci.yml fails if they
 // disagree.
-toolchain go1.26.9
+toolchain go1.26.11
 
 require (
 	github.com/google/uuid v1.6.0

@@ -11,7 +11,7 @@ permissions:
 # Must match the `toolchain` line in go.mod and the ARG in deploy/Dockerfile.
 # The `versions` job below fails if they drift apart.
 #
-# 1.26.9, not 1.26: the patch level is the point. Everything before 1.26.9 has
+# 1.26.11, not 1.26: the patch level is the point. Everything before 1.26.11 has
 # known holes in crypto/tls, net/http and net/textproto, and govulncheck fails
 # the build on them.
 #
@@ -21,7 +21,7 @@ permissions:
 # HPACK encoder race and two connection-desynchronisation bugs after CONNECT,
 # which on a server that answers the public internet is not theoretical.
 env:
-  GO_VERSION: '1.26.9'
+  GO_VERSION: '1.26.11'
 
 jobs:
   # ─── The three places that name a Go version must agree ────────────────
