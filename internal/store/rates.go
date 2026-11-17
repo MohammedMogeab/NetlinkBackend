@@ -255,6 +255,14 @@ func (a *Admin) SetOperatorRate(ctx context.Context, actor audit.Actor,
 		}
 		out.EffectiveFrom = dateFromDB(out.EffectiveFrom)
 
+		// In the same transaction as the rate that determines it. A weight
+		// written separately is a weight that can disagree with its rate, and
+		// the window where it does is a window where every customer at this
+		// operator is charged against a price nobody agreed.
+		if err := recomputeWeight(ctx, tx, operatorID); err != nil {
+			return err
+		}
+
 		e := actor.Entry(audit.OperatorRateSet)
 		e.TargetType = "operator"
 		e.TargetID = &operatorID

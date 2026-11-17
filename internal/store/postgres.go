@@ -27,14 +27,19 @@ func New(db *pgxpool.Pool) *Postgres { return &Postgres{db: db} }
 // ─── Routers ─────────────────────────────────────────────────────────────
 
 func (p *Postgres) RouterByNAS(ctx context.Context, nasID string) (aaa.Router, error) {
+	// COALESCE, so a router whose operator row is missing still authenticates
+	// at weight 1.0. A customer refused because of a dangling foreign key
+	// would be the wrong way to discover one.
 	const q = `
-		SELECT id, operator_id, nas_identifier, status = 'live'
-		FROM routers
-		WHERE nas_identifier = $1 AND status <> 'removed'`
+		SELECT r.id, r.operator_id, r.nas_identifier, r.status = 'live',
+		       COALESCE(o.cost_weight_bps, 10000)
+		FROM routers r
+		LEFT JOIN operators o ON o.id = r.operator_id
+		WHERE r.nas_identifier = $1 AND r.status <> 'removed'`
 
 	var r aaa.Router
 	err := p.db.QueryRow(ctx, q, nasID).
-		Scan(&r.ID, &r.OperatorID, &r.NASIdentifier, &r.Live)
+		Scan(&r.ID, &r.OperatorID, &r.NASIdentifier, &r.Live, &r.CostWeightBps)
 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return aaa.Router{}, aaa.ErrRouterNotFound
@@ -711,6 +716,31 @@ func (p *Postgres) ApplyUsage(ctx context.Context, u aaa.Usage) (domain.Balance,
 	cardID := window.CardID
 
 	// 2. The balance. Only the delta, never the absolute value.
+	//
+	// ─── Weighted by what this operator's coverage costs ─────────────────
+	//
+	// The deduction is the delta multiplied by the operator's weight, so a
+	// gigabyte served somewhere twice as expensive spends twice as much of
+	// the card.
+	//
+	// The operator is already in hand — it came back from the session update
+	// three statements above — so this costs one indexed lookup of a column
+	// that changes a few times a year, not a join per packet.
+	//
+	// A weight of 10000 is 1.0 and is what every operator has until an admin
+	// sets a standard rate. Until then this multiplies by one, which is the
+	// behaviour that existed before weighting did.
+	//
+	// Rounded UP, deliberately. A packet of a few hundred bytes at a weight
+	// of 1.5 would round down to the same few hundred, and fifteen packets a
+	// minute of rounding in the customer's favour across a fleet is a real
+	// amount of bandwidth nobody is paying for. Up by at most one byte per
+	// packet is the error worth having.
+	weighted, err := weighDelta(ctx, tx, window.OperatorID, u.Delta.TotalBytes())
+	if err != nil {
+		return zero, err
+	}
+
 	const bal = `
 		UPDATE card_balances
 		SET data_used  = data_used + $2,
@@ -725,7 +755,7 @@ func (p *Postgres) ApplyUsage(ctx context.Context, u aaa.Usage) (domain.Balance,
 
 	var after domain.Balance
 	err = tx.QueryRow(ctx, bal,
-		cardID, u.Delta.TotalBytes(), u.Delta.Seconds, u.At).Scan(
+		cardID, weighted, u.Delta.Seconds, u.At).Scan(
 		&after.DataEntitled, &after.DataUsed, &after.TimeEntitled, &after.TimeUsed,
 		&after.UploadBps, &after.DownloadBps,
 		&after.SessionTimeoutSeconds, &after.IdleTimeoutSeconds)

@@ -536,3 +536,114 @@ func (h *AdminHandler) customerUsage(w http.ResponseWriter, r *http.Request) {
 
 	OK(w, out)
 }
+
+// ─── What a gigabyte of balance is worth ─────────────────────────────────
+
+type billingPolicyResponse struct {
+	// StandardPerGb is null when weighting is off, which is the state every
+	// deployment starts in.
+	StandardPerGb *financeMoney `json:"standardPerGb"`
+
+	Enabled   bool                     `json:"enabled"`
+	UpdatedAt string                   `json:"updatedAt"`
+	Operators []operatorWeightResponse `json:"operators"`
+}
+
+type operatorWeightResponse struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+
+	// WeightBps is how much balance one byte here spends. 10000 is 1.0.
+	WeightBps int `json:"weightBps"`
+
+	RatePerGb *financeMoney `json:"ratePerGb"`
+
+	// DataForOneGb is how much real data a customer holding one standard
+	// gigabyte can use here, in bytes.
+	//
+	// The number that makes the whole idea legible: at a weight of 2.27 it is
+	// 441 MB, and "441 MB" is a thing anybody can check against a phone.
+	DataForOneGb int64 `json:"dataForOneGb"`
+}
+
+func (h *AdminHandler) billingPolicy(w http.ResponseWriter, r *http.Request) {
+	policy, weights, err := h.readPolicy(r)
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+	OK(w, renderPolicy(policy, weights))
+}
+
+type setPolicyRequest struct {
+	// StandardPerGb is minor units per 10^9 bytes. Null or absent turns
+	// weighting off and returns every operator to 1.0 — the undo, which has
+	// to work, because this is the setting that decides what every customer
+	// in the country receives for their money.
+	StandardPerGb *int64 `json:"standardPerGb"`
+}
+
+func (h *AdminHandler) setBillingPolicy(w http.ResponseWriter, r *http.Request) {
+	var body setPolicyRequest
+	if !decode(w, r, &body) {
+		return
+	}
+
+	if _, err := h.store.SetPolicy(r.Context(), actorOf(r), body.StandardPerGb); err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+
+	policy, weights, err := h.readPolicy(r)
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+	OK(w, renderPolicy(policy, weights))
+}
+
+func (h *AdminHandler) readPolicy(r *http.Request) (store.BillingPolicy,
+	[]store.OperatorWeight, error) {
+
+	ctx := r.Context()
+	policy, err := h.store.Policy(ctx)
+	if err != nil {
+		return store.BillingPolicy{}, nil, err
+	}
+	weights, err := h.store.Weights(ctx)
+	if err != nil {
+		return store.BillingPolicy{}, nil, err
+	}
+	return policy, weights, nil
+}
+
+func renderPolicy(p store.BillingPolicy,
+	weights []store.OperatorWeight) billingPolicyResponse {
+
+	out := billingPolicyResponse{
+		Enabled:   p.Enabled(),
+		UpdatedAt: rfc3339(p.UpdatedAt),
+		Operators: make([]operatorWeightResponse, 0, len(weights)),
+	}
+	if p.StandardMinorPerGB != nil {
+		out.StandardPerGb = &financeMoney{*p.StandardMinorPerGB, p.Currency}
+	}
+
+	for _, w := range weights {
+		row := operatorWeightResponse{
+			ID:        w.OperatorID.String(),
+			Name:      w.Name,
+			WeightBps: w.WeightBps,
+			// Rounded down, the same direction the login path rounds, so the
+			// figure on the screen is the figure the router is handed.
+			DataForOneGb: billing.BytesPerGB * int64(store.WeightUnit) /
+				int64(max(w.WeightBps, 1)),
+		}
+		if w.RateMinorPerGB != nil {
+			rate := financeMoney{*w.RateMinorPerGB, p.Currency}
+			row.RatePerGb = &rate
+		}
+		out.Operators = append(out.Operators, row)
+	}
+	return out
+}
