@@ -67,6 +67,20 @@ type networkSessionResponse struct {
 	FramedIP       string `json:"framedIpAddress,omitempty"`
 	UploadBps      int64  `json:"uploadBps"`
 	DownloadBps    int64  `json:"downloadBps"`
+
+	// CostWeightBps is how much of the card's balance one byte here spends.
+	// 10000 is 1.0, and is what the app sees everywhere until an admin turns
+	// weighting on.
+	CostWeightBps int `json:"costWeightBps"`
+
+	// DataLeftHere is what the remaining balance is worth in REAL bytes at
+	// this operator, which at a weight above 1.0 is less than the balance.
+	//
+	// Computed here rather than in the app, because the division has to match
+	// the one the login does when it tells the router how much to allow. Two
+	// implementations of that would drift, and the phone would promise an
+	// amount the router does not honour.
+	DataLeftHere *int64 `json:"dataLeftHere"`
 }
 
 // session answers {"session": null} when nothing is connected.
@@ -97,6 +111,8 @@ func (h *CustomerHandler) session(w http.ResponseWriter, r *http.Request) {
 		FramedIP:       s.FramedIP,
 		UploadBps:      s.UploadBps,
 		DownloadBps:    s.DownloadBps,
+		CostWeightBps:  s.CostWeightBps,
+		DataLeftHere:   dataLeftHere(s.DataRemaining, s.CostWeightBps),
 	}})
 }
 
@@ -401,4 +417,26 @@ func (h *CustomerHandler) fail(w http.ResponseWriter, r *http.Request, err error
 	default:
 		FailInternal(w, r, h.log, err)
 	}
+}
+
+// dataLeftHere converts a balance into the real bytes it covers at one
+// operator.
+//
+// Divided and rounded DOWN the same way internal/aaa does when it hands the
+// router an allowance, so the number on the phone is the number the router
+// will honour. A phone promising more than the router allows is a customer
+// cut off mid-page with a screen still showing data left.
+//
+// nil for an unlimited card: there is no figure to show, and inventing one
+// would be the only untrue thing on the screen.
+func dataLeftHere(remaining *int64, weightBps int) *int64 {
+	if remaining == nil {
+		return nil
+	}
+	if weightBps <= 0 || weightBps == 10000 {
+		v := *remaining
+		return &v
+	}
+	v := *remaining * 10000 / int64(weightBps)
+	return &v
 }
