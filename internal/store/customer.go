@@ -35,6 +35,18 @@ type LiveSession struct {
 	FramedIP    string
 	UploadBps   int64
 	DownloadBps int64
+
+	// CostWeightBps is how much balance one byte here spends, in basis
+	// points. 10000 is 1.0 and means nothing unusual is happening.
+	//
+	// The app needs it to tell the customer, BEFORE they use the connection,
+	// that their balance goes faster in this coverage. A weighting somebody
+	// discovers afterwards is indistinguishable from being cheated.
+	CostWeightBps int
+
+	// DataRemaining is what is left on the card, at the standard rate.
+	// nil for an unlimited card — there is nothing to count down.
+	DataRemaining *int64
 }
 
 // LiveSessionFor returns what this customer is connected to, or ErrNoSuchRow
@@ -60,7 +72,10 @@ func (m *Me) LiveSessionFor(ctx context.Context, userID uuid.UUID) (LiveSession,
 		       s.router_id, s.started_at,
 		       s.input_bytes, s.output_bytes, s.duration_seconds,
 		       COALESCE(host(s.framed_ip), ''),
-		       COALESCE(b.upload_bps, 0), COALESCE(b.download_bps, 0)
+		       COALESCE(b.upload_bps, 0), COALESCE(b.download_bps, 0),
+		       COALESCE(o.cost_weight_bps, 10000),
+		       CASE WHEN b.data_entitled IS NULL THEN NULL
+		            ELSE GREATEST(b.data_entitled - b.data_used, 0) END
 		FROM sessions s
 		JOIN cards c         ON c.id = s.card_id
 		LEFT JOIN card_balances b ON b.card_id = c.id
@@ -76,7 +91,7 @@ func (m *Me) LiveSessionFor(ctx context.Context, userID uuid.UUID) (LiveSession,
 	err := m.p.db.QueryRow(ctx, q, userID).Scan(
 		&ls.SessionID, &ls.CardID, &ls.NetworkName, &ls.RouterID, &ls.StartedAt,
 		&ls.InBytes, &ls.OutBytes, &ls.Seconds, &ls.FramedIP,
-		&ls.UploadBps, &ls.DownloadBps)
+		&ls.UploadBps, &ls.DownloadBps, &ls.CostWeightBps, &ls.DataRemaining)
 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return LiveSession{}, ErrNoSuchRow
