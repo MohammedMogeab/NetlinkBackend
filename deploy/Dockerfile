@@ -10,7 +10,7 @@
 # version go.mod asks for. An older image here is therefore a hard failure,
 # which is what we want, and a floating tag would make the build
 # unreproducible for no gain.
-ARG GO_VERSION=1.26.9
+ARG GO_VERSION=1.26.11
 
 FROM golang:${GO_VERSION}-alpine AS build
 ARG CMD
