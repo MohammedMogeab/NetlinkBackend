@@ -259,7 +259,7 @@ func (s *Service) acctUsage(ctx context.Context, req AcctRequest, router Router,
 
 	// Still online, so the card must stay held. This is the part that was
 	// missing, and without it the lease expired ten minutes in.
-	return s.holdCard(ctx, sess, balance, now, log)
+	return s.holdCard(ctx, sess, balance, router.CostWeightBps, now, log)
 }
 
 // holdCard keeps this session's claim on the card, or decides it should end.
@@ -275,8 +275,15 @@ func (s *Service) acctUsage(ctx context.Context, req AcctRequest, router Router,
 // already stored, so the delta computes as zero and nothing is charged twice.
 // A transient database failure therefore retries the renewal instead of
 // silently letting the lease lapse.
+// holdCard renews the lease so the card stays this session's.
+//
+// weightBps comes from the router whose packet this is, for the same reason
+// the login path needs it: the allowance handed back is REAL bytes, and a
+// balance measured at the standard rate covers fewer of them at an operator
+// that costs more. Renewing with the unweighted figure would quietly restore
+// the unweighted allowance a few minutes after every login set it correctly.
 func (s *Service) holdCard(ctx context.Context, sess Session,
-	b domain.Balance, now time.Time, log *slog.Logger) error {
+	b domain.Balance, weightBps int, now time.Time, log *slog.Logger) error {
 
 	if reason, spent := exhausted(b); spent {
 		// Deliberately not renewed. Letting the lease lapse frees the card,
@@ -295,7 +302,7 @@ func (s *Service) holdCard(ctx context.Context, sess Session,
 	}
 
 	ok, err := s.store.RenewLease(ctx, sess.CardID, sess.FencingToken,
-		s.allowanceFor(b), now)
+		s.allowanceFor(b, weightBps), now)
 	if err != nil {
 		return err
 	}

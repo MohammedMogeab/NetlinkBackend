@@ -42,6 +42,16 @@ type Router struct {
 	OperatorID    uuid.UUID
 	NASIdentifier string
 	Live          bool
+
+	// CostWeightBps is how much balance one byte served here spends, in basis
+	// points. 10000 is 1.0 and is what every operator has until an admin sets
+	// a standard rate.
+	//
+	// It rides along on the router because RouterByNAS already runs on every
+	// single login and the weight lives one join away. Fetching it separately
+	// would be a second round trip on the hottest path in the system, to
+	// answer a question whose answer changes a few times a year.
+	CostWeightBps int
 }
 
 // Allowance is how much of a card's balance a lease is permitted to spend

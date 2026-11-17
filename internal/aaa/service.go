@@ -195,7 +195,7 @@ func (s *Service) Authorize(ctx context.Context, req AuthRequest) (AuthResponse,
 
 	// 8. Take the lease. This is what makes one session per card true.
 	lease, err := s.store.AcquireLease(ctx, rec.CardID, router.ID, router.OperatorID,
-		s.allowanceFor(rec.Balance), now)
+		s.allowanceFor(rec.Balance, router.CostWeightBps), now)
 	if err != nil {
 		return AuthResponse{}, err
 	}
@@ -258,10 +258,33 @@ func codeOrPassword(req AuthRequest) string {
 	return c
 }
 
-func (s *Service) allowanceFor(b domain.Balance) Allowance {
+// allowanceFor is what the router may serve before asking us again.
+//
+// ─── Why the data allowance is divided by the weight ─────────────────────
+//
+// A card's balance is measured at the standard rate. The router enforces
+// REAL bytes — it counts what goes down the wire and knows nothing about what
+// that coverage costs us.
+//
+// So at an operator weighing 2.27, a balance of 1000 MB covers 441 MB of real
+// traffic, and that is the number Mikrotik-Total-Limit has to carry. Handing
+// the router the unweighted figure would let the customer use 1000 MB at an
+// operator their balance only paid for 441 MB of — which is the whole problem
+// this was built to fix, arriving through the one door left open.
+//
+// Rounded DOWN, the opposite of the deduction. Both round in the same
+// direction in the end: never hand out more than the balance covers, never
+// deduct less than was served.
+func (s *Service) allowanceFor(b domain.Balance, weightBps int) Allowance {
 	a := Allowance{TTL: s.cfg.LeaseTTL}
 
 	if left, limited := b.DataRemaining(); limited {
+		// Weighting off, or a router whose operator we could not read, both
+		// arrive here as 1.0 and behave exactly as before this existed.
+		if weightBps > 0 && weightBps != weightUnit {
+			left = left * weightUnit / int64(weightBps)
+		}
+
 		grant := s.cfg.AllowanceBytes
 		if left < grant {
 			grant = left
@@ -277,6 +300,13 @@ func (s *Service) allowanceFor(b domain.Balance) Allowance {
 	}
 	return a
 }
+
+// weightUnit is 1.0 in basis points, mirroring store.WeightUnit.
+//
+// Duplicated rather than imported: internal/aaa does not depend on
+// internal/store and should not start to for a constant. The pair is held
+// together by TestTheAllowanceAndTheDeductionAgree.
+const weightUnit = 10000
 
 func reject(r domain.RejectReason) AuthResponse {
 	return AuthResponse{Accept: false, Reason: r}

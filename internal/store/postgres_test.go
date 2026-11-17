@@ -93,6 +93,20 @@ func truncate(t *testing.T, pool *pgxpool.Pool) {
 	if _, err := pool.Exec(context.Background(), q); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
+
+	// billing_policy is one row that the migration seeds, so truncating it
+	// would delete the thing every later test expects to exist. It is reset
+	// instead.
+	//
+	// Leaving it alone is not an option, and this is the third time this file
+	// has learned that lesson: a test that turns weighting ON leaves it on,
+	// and the next test to assert "a byte spends a byte" fails against a
+	// policy it never set. Same shape as the jobs and audit_log rows above —
+	// state that survives a truncate decides whether a later test passes.
+	const policy = `UPDATE billing_policy SET standard_minor_per_gb = NULL`
+	if _, err := pool.Exec(context.Background(), policy); err != nil {
+		t.Fatalf("reset billing policy: %v", err)
+	}
 }
 
 // ─── Seed helpers ────────────────────────────────────────────────────────

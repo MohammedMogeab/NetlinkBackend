@@ -75,6 +75,11 @@ const (
 	// — the same reason revenue share was admin-only rather than staff.
 	OperatorRateSet = "operator.rate_set"
 
+	// What a gigabyte of card balance is worth. Changing it changes what
+	// every customer in the country receives for their money, so it is the
+	// one setting whose history has to outlive whoever set it.
+	BillingPolicySet = "billing.policy_set"
+
 	// OperatorStatementIssued is a month's bill, frozen. This is the moment a
 	// number becomes something we owe, so it is the single most important row in
 	// here for answering "why did we pay that".

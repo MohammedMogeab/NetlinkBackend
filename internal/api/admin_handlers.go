@@ -295,6 +295,17 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	mux.Handle("GET /v1/admin/users/{id}/usage",
 		staff(perm(PermFinanceRead)(http.HandlerFunc(h.customerUsage))))
 
+	// What a gigabyte of card balance is worth.
+	//
+	// Reading it is finance.read; changing it is admin, and not negotiable.
+	// This one number decides what every customer in the country receives for
+	// their money, and the undo is the same endpoint — so it sits with the
+	// other things only an admin may do.
+	mux.Handle("GET /v1/admin/billing-policy",
+		staff(perm(PermFinanceRead)(http.HandlerFunc(h.billingPolicy))))
+	mux.Handle("PUT /v1/admin/billing-policy",
+		admin(write(http.HandlerFunc(h.setBillingPolicy))))
+
 	// ─── The money ───────────────────────────────────────────────────────
 	//
 	// Its own permission, separate from statements.read, because this is the
