@@ -46,7 +46,23 @@ export function CustomPricing() {
     queryFn: () => api.customPricing(),
   });
 
+  const policy = useQuery({
+    queryKey: ['billing-policy'],
+    queryFn: () => api.billingPolicy(),
+  });
+
   const [perGb, setPerGb] = useState('');
+
+  /*
+    What a gigabyte costs us, editable.
+
+    It was read-only and the number in it had been typed by hand once, with
+    nothing on screen saying where it came from — which is the first thing
+    anybody asked about this card. It is a commitment, not a measurement:
+    with weighting on, a card costs exactly this per gigabyte sold, wherever
+    the customer roams. So it belongs to whoever decides what to spend.
+  */
+  const [cost, setCost] = useState('');
   const [factors, setFactors] = useState<ValidityFactor[] | null>(null);
   const [saved, setSaved] = useState(false);
 
@@ -59,6 +75,26 @@ export function CustomPricing() {
       pricing.data.pricePerGb ? String(pricing.data.pricePerGb.amount / 100) : '',
     );
   }, [pricing.data, factors]);
+
+  useEffect(() => {
+    if (!policy.data || cost !== '') return;
+    setCost(
+      policy.data.standardPerGb ? String(policy.data.standardPerGb.amount / 100) : '',
+    );
+  }, [policy.data, cost]);
+
+  const saveCost = useMutation({
+    mutationFn: (minor: number | null) =>
+      api.setBillingPolicy(minor, 'what a gigabyte of balance costs'),
+    onSuccess: () => {
+      setSaved(true);
+      // Every operator's weight is derived from this, and so is every figure
+      // on the finance screen.
+      void queries.invalidateQueries({ queryKey: ['billing-policy'] });
+      void queries.invalidateQueries({ queryKey: ['custom-pricing'] });
+      void queries.invalidateQueries({ queryKey: ['finance'] });
+    },
+  });
 
   const save = useMutation({
     mutationFn: (input: { pricePerGb: number | null; validity: ValidityFactor[] }) =>
@@ -82,8 +118,31 @@ export function CustomPricing() {
   const typed = Number(perGb);
   const asMinor = Number.isFinite(typed) && typed > 0 ? Math.round(typed * 100) : null;
 
-  const cost = data.costPerGb;
-  const belowCost = asMinor !== null && cost !== null && asMinor <= cost.amount;
+  // The bounds, from the operators themselves. They move when a rate moves.
+  const rates = (policy.data?.operators ?? [])
+    .map((o) => o.ratePerGb?.amount)
+    .filter((a): a is number => typeof a === 'number' && a > 0);
+
+  const cheapest = rates.length > 0 ? Math.min(...rates) : null;
+  const dearest = rates.length > 0 ? Math.max(...rates) : null;
+
+  const typedCost = Number(cost);
+  const costMinor =
+    Number.isFinite(typedCost) && typedCost > 0 ? Math.round(typedCost * 100) : null;
+
+  const range =
+    cheapest !== null && dearest !== null
+      ? t('custom.costRange')
+          .replace('{low}', String(cheapest / 100))
+          .replace('{high}', String(dearest / 100))
+      : t('custom.costHint');
+
+  // Below the cheapest operator, even the best coverage gives less than the
+  // label. That is not a trade-off, it is short-changing everybody.
+  const outsideRange = costMinor !== null && cheapest !== null && costMinor < cheapest;
+
+  const belowCost =
+    asMinor !== null && costMinor !== null && asMinor <= costMinor;
 
   return (
     <Card className="mb-6">
@@ -91,15 +150,33 @@ export function CustomPricing() {
       <p className="mb-4 text-micro text-ink-muted">{t('custom.subtitle')}</p>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        {/* The cost, first and not editable. It is the number the price has
-            to beat, so it is the number read first. */}
-        <div className="rounded-lg bg-surface p-3">
-          <div className="text-micro text-ink-muted">{t('custom.cost')}</div>
-          <div className="mt-1 text-h3 font-bold">
-            {cost ? money(cost.amount, cost.currency) : t('custom.costUnknown')}
-          </div>
-          <div className="mt-1 text-micro text-ink-muted">{t('finance.perGb')}</div>
-        </div>
+        {/*
+          The cost, first — it is the number the price has to beat, so it is
+          the one read first. Editable, because it is a decision about what
+          to spend and not a fact about the operators.
+
+          The hint names the cheapest and dearest rates on the fleet, which
+          are the only two numbers that bound a sensible choice: below the
+          cheapest, every customer everywhere gets less than the label; at or
+          above the dearest, no coverage costs more than standard and the
+          weighting stops protecting anything.
+        */}
+        <Field
+          label={t('custom.cost')}
+          hint={range}
+          error={outsideRange ? t('custom.costBelowCheapest') : undefined}
+        >
+          <Input
+            dir="ltr"
+            inputMode="decimal"
+            value={cost}
+            disabled={!mayEdit}
+            onChange={(e) => {
+              setCost(e.target.value);
+              setSaved(false);
+            }}
+          />
+        </Field>
 
         <Field
           label={t('custom.price')}
@@ -186,16 +263,44 @@ export function CustomPricing() {
       )}
 
       {save.error ? <ErrorNote error={save.error} /> : null}
+      {saveCost.error ? <ErrorNote error={saveCost.error} /> : null}
+
+      {/* What the chosen cost means where customers actually are. The number
+          on its own says nothing; this says what it does to people. */}
+      {policy.data && policy.data.operators.length > 0 && (
+        <div className="mt-4 rounded-lg bg-surface p-3">
+          <div className="mb-2 text-micro font-medium">{t('custom.whatTheyGet')}</div>
+          <ul className="space-y-1">
+            {policy.data.operators.map((o) => (
+              <li key={o.id} className="flex justify-between text-micro">
+                <span className="text-ink-muted">
+                  {o.name}
+                  {o.ratePerGb ? ` · ${o.ratePerGb.amount / 100}` : ' · —'}
+                </span>
+                <span className={o.weightBps > 10000 ? 'text-warning' : undefined}>
+                  {Math.round(o.dataForOneGb / 1_000_000)} MB
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {mayEdit && (
         <div className="mt-5 flex flex-wrap items-center gap-3">
           <Button
             variant="primary"
             compact
-            disabled={save.isPending || belowCost}
-            onClick={() =>
-              save.mutate({ pricePerGb: asMinor, validity: factors ?? [] })
-            }
+            disabled={save.isPending || saveCost.isPending || belowCost || outsideRange}
+            onClick={() => {
+              // The cost first: the price floor is checked against it on the
+              // server, so saving a price before a raised cost would be
+              // refused for a reason that is about to stop being true.
+              if (costMinor !== null && costMinor !== data.costPerGb?.amount) {
+                saveCost.mutate(costMinor);
+              }
+              save.mutate({ pricePerGb: asMinor, validity: factors ?? [] });
+            }}
           >
             {t('common.save')}
           </Button>

@@ -579,6 +579,10 @@ const en: Dict = {
   'packages.priceInvalid': 'Enter a price greater than zero.',
   'packages.priceRiyals': 'Price, in riyals',
   'packages.priceRiyalsHint': 'Just the riyals — 200 means 200 YER. No need to multiply by anything.',
+  'custom.costRange': 'Your operators charge between {low} and {high} per GB.',
+  'custom.costHint': 'What you spend on bandwidth for every gigabyte you sell.',
+  'custom.costBelowCheapest': 'This is below your cheapest operator. Every customer, everywhere, would get less data than the package says.',
+  'custom.whatTheyGet': 'What a 1 GB card gives at each operator',
 };
 
 const ar: Dict = {
@@ -1122,6 +1126,10 @@ const ar: Dict = {
   'packages.priceInvalid': 'أدخل سعراً أكبر من صفر.',
   'packages.priceRiyals': 'السعر بالريال',
   'packages.priceRiyalsHint': 'بالريال فقط — 200 تعني 200 ريال. لا حاجة للضرب في شيء.',
+  'custom.costRange': 'مشغّلوك يتقاضون بين {low} و {high} للجيجا.',
+  'custom.costHint': 'ما تنفقه على الباندويدث مقابل كل جيجا تبيعها.',
+  'custom.costBelowCheapest': 'هذا أقل من أرخص مشغّل لديك. سيحصل كل عميل، في كل مكان، على بيانات أقل مما تقوله الباقة.',
+  'custom.whatTheyGet': 'ما تعطيه بطاقة 1 جيجا عند كل مشغّل',
 };
 
 const dicts: Record<Lang, Dict> = { ar, en };
