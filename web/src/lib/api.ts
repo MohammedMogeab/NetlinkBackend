@@ -645,6 +645,26 @@ export interface Money {
   currency: string;
 }
 
+/* ── What a gigabyte costs us ─────────────────────────────────────────── */
+
+export interface OperatorWeight {
+  id: string;
+  name: string;
+  /** Basis points. 10000 = 1.0 = this operator charges the standard rate. */
+  weightBps: number;
+  ratePerGb: Money | null;
+  /** Real data a 1 GB balance buys here, in bytes. */
+  dataForOneGb: number;
+}
+
+export interface BillingPolicy {
+  /** What a gigabyte of card balance is worth. Null = weighting is off. */
+  standardPerGb: Money | null;
+  enabled: boolean;
+  updatedAt: string;
+  operators: OperatorWeight[];
+}
+
 /* ── What a custom package sells for ──────────────────────────────────── */
 
 export interface ValidityFactor {
@@ -1214,6 +1234,19 @@ export const api = {
    * adding up the same rows, and fetching them separately would scan the
    * usage table four times and let the totals disagree.
    */
+  /**
+   * What a gigabyte of card balance is worth, and what each operator's
+   * coverage therefore spends.
+   */
+  billingPolicy: () => request<BillingPolicy>('/v1/admin/billing-policy'),
+
+  setBillingPolicy: (standardPerGb: number | null, reason?: string) =>
+    request<BillingPolicy>('/v1/admin/billing-policy', {
+      method: 'PUT',
+      body: { standardPerGb },
+      reason,
+    }),
+
   /** What a build-your-own package sells for, and what it costs us. */
   customPricing: () => request<CustomPricing>('/v1/admin/custom-pricing'),
 
