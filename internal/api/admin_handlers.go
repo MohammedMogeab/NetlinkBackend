@@ -301,6 +301,20 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	// This one number decides what every customer in the country receives for
 	// their money, and the undo is the same endpoint — so it sits with the
 	// other things only an admin may do.
+	// What a custom package sells for. Reading it is finance.read — it shows
+	// the cost beside the price — and changing it is packages.write, because
+	// it is a price and whoever sets package prices sets this one.
+	mux.Handle("GET /v1/admin/custom-pricing",
+		staff(perm(PermFinanceRead)(http.HandlerFunc(h.customPricing))))
+	mux.Handle("PUT /v1/admin/custom-pricing",
+		staff(perm(PermPackagesWrite)(write(http.HandlerFunc(h.setCustomPricing)))))
+
+	// Correcting a package price, which nothing could do until now: packages
+	// had create and retire and nothing between, so a mistyped price could
+	// only be retired and replaced.
+	mux.Handle("PATCH /v1/admin/packages/{id}/price",
+		staff(perm(PermPackagesWrite)(write(http.HandlerFunc(h.setPackagePrice)))))
+
 	mux.Handle("GET /v1/admin/billing-policy",
 		staff(perm(PermFinanceRead)(http.HandlerFunc(h.billingPolicy))))
 	mux.Handle("PUT /v1/admin/billing-policy",

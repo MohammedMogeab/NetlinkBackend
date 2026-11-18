@@ -647,3 +647,178 @@ func renderPolicy(p store.BillingPolicy,
 	}
 	return out
 }
+
+// ─── What a custom package sells for ─────────────────────────────────────
+
+type customPricingResponse struct {
+	// PricePerGb is null when custom packages are not on sale, which is the
+	// honest state until somebody decides a price — and what the quote
+	// endpoint refuses on.
+	PricePerGb *financeMoney `json:"pricePerGb"`
+	OnSale     bool          `json:"onSale"`
+
+	// CostPerGb is what a gigabyte costs to serve, shown beside the price so
+	// the margin is one subtraction away on the screen that sets it.
+	CostPerGb *financeMoney `json:"costPerGb"`
+
+	Validity []validityFactorResponse `json:"validity"`
+
+	// Examples are real quotes at the current price, so whoever is typing a
+	// number sees what a customer would pay before they save it.
+	Examples []customExampleResponse `json:"examples"`
+}
+
+type validityFactorResponse struct {
+	Days      int `json:"days"`
+	FactorBps int `json:"factorBps"`
+}
+
+type customExampleResponse struct {
+	Gb    int          `json:"gb"`
+	Days  int          `json:"days"`
+	Price financeMoney `json:"price"`
+	Cost  financeMoney `json:"cost"`
+	Keep  financeMoney `json:"keep"`
+}
+
+func (h *AdminHandler) customPricing(w http.ResponseWriter, r *http.Request) {
+	out, err := h.renderCustomPricing(r)
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+	OK(w, out)
+}
+
+type setCustomPricingRequest struct {
+	// PricePerGb is minor units per 10^9 bytes. Null takes custom packages
+	// off sale, which is the undo and has to work.
+	PricePerGb *int64 `json:"pricePerGb"`
+
+	Validity []validityFactorResponse `json:"validity"`
+}
+
+func (h *AdminHandler) setCustomPricing(w http.ResponseWriter, r *http.Request) {
+	var body setCustomPricingRequest
+	if !decode(w, r, &body) {
+		return
+	}
+
+	factors := make([]store.ValidityFactor, 0, len(body.Validity))
+	for _, v := range body.Validity {
+		factors = append(factors, store.ValidityFactor{
+			Days: v.Days, FactorBps: v.FactorBps,
+		})
+	}
+
+	if _, err := h.store.SetCustomPricing(r.Context(), actorOf(r),
+		body.PricePerGb, factors); err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+
+	out, err := h.renderCustomPricing(r)
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+	OK(w, out)
+}
+
+// exampleSizes are the quotes shown beside the price field.
+//
+// Chosen to span the slider rather than to flatter the number: the smallest
+// thing anybody can buy, a typical one, and something large enough that a
+// mistake in the rate is obvious at a glance.
+var exampleSizes = []struct{ gb, days int }{
+	{1, 1}, {5, 7}, {10, 30}, {50, 90},
+}
+
+func (h *AdminHandler) renderCustomPricing(r *http.Request) (customPricingResponse, error) {
+	ctx := r.Context()
+
+	pricing, err := h.store.CustomPricing(ctx)
+	if err != nil {
+		return customPricingResponse{}, err
+	}
+	policy, err := h.store.Policy(ctx)
+	if err != nil {
+		return customPricingResponse{}, err
+	}
+
+	out := customPricingResponse{
+		OnSale:   pricing.OnSale(),
+		Validity: make([]validityFactorResponse, 0, len(pricing.Validity)),
+		Examples: make([]customExampleResponse, 0, len(exampleSizes)),
+	}
+	if pricing.MinorPerGB != nil {
+		p := financeMoney{*pricing.MinorPerGB, pricing.Currency}
+		out.PricePerGb = &p
+	}
+	if policy.StandardMinorPerGB != nil {
+		c := financeMoney{*policy.StandardMinorPerGB, policy.Currency}
+		out.CostPerGb = &c
+	}
+	for _, v := range pricing.Validity {
+		out.Validity = append(out.Validity, validityFactorResponse{
+			Days: v.Days, FactorBps: v.FactorBps,
+		})
+	}
+
+	// Priced through the same function the quote endpoint will use, so what
+	// this screen promises and what a customer is charged cannot drift.
+	for _, e := range exampleSizes {
+		bytes := int64(e.gb) * billing.BytesPerGB
+		price, err := pricing.Quote(bytes, e.days)
+		if err != nil {
+			// Not on sale, or no factor for that duration. Nothing to show
+			// rather than a zero that reads as free.
+			continue
+		}
+
+		var cost int64
+		if policy.StandardMinorPerGB != nil {
+			cost = billing.Amount(bytes, *policy.StandardMinorPerGB)
+		}
+
+		out.Examples = append(out.Examples, customExampleResponse{
+			Gb:    e.gb,
+			Days:  e.days,
+			Price: financeMoney{price, pricing.Currency},
+			Cost:  financeMoney{cost, pricing.Currency},
+			Keep:  financeMoney{price - cost, pricing.Currency},
+		})
+	}
+
+	return out, nil
+}
+
+// ─── Correcting a package price ──────────────────────────────────────────
+
+type setPackagePriceRequest struct {
+	PriceMinor int64 `json:"priceMinor"`
+
+	// AcknowledgeBelowCost agrees to a price at or under what a gigabyte
+	// costs to serve. Without it such a price is refused, naming both
+	// numbers.
+	AcknowledgeBelowCost bool `json:"acknowledgeBelowCost"`
+}
+
+func (h *AdminHandler) setPackagePrice(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r, "package")
+	if !ok {
+		return
+	}
+
+	var body setPackagePriceRequest
+	if !decode(w, r, &body) {
+		return
+	}
+
+	if err := h.store.SetPackagePrice(r.Context(), actorOf(r), id,
+		body.PriceMinor, body.AcknowledgeBelowCost); err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+	NoContent(w)
+}

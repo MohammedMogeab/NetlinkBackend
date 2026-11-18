@@ -645,6 +645,40 @@ export interface Money {
   currency: string;
 }
 
+/* ── What a custom package sells for ──────────────────────────────────── */
+
+export interface ValidityFactor {
+  days: number;
+  /** Basis points. 10000 = 1.0, 11500 = 1.15. */
+  factorBps: number;
+}
+
+export interface CustomExample {
+  gb: number;
+  days: number;
+  price: Money;
+  cost: Money;
+  keep: Money;
+}
+
+export interface CustomPricing {
+  /** Null when custom packages are not on sale. */
+  pricePerGb: Money | null;
+  onSale: boolean;
+
+  /** What a gigabyte costs to serve, shown beside the price. */
+  costPerGb: Money | null;
+
+  validity: ValidityFactor[];
+
+  /**
+   * Real quotes at the current price, computed by the server with the same
+   * function the customer's quote will use — so what this screen promises
+   * and what they are charged cannot drift.
+   */
+  examples: CustomExample[];
+}
+
 /* ── Finance ──────────────────────────────────────────────────────────── */
 
 export interface FinanceSummary {
@@ -1114,6 +1148,22 @@ export const api = {
       reason?: string,
     ) => request<Package>('/v1/admin/packages', { method: 'POST', body: input, reason }),
 
+    /**
+     * Correct a price. Nothing could do this before — packages had create
+     * and retire and nothing between, so a mistyped price could only be
+     * retired and replaced, losing the history every card on it points to.
+     */
+    setPrice: (
+      id: string,
+      input: { priceMinor: number; acknowledgeBelowCost?: boolean },
+      reason?: string,
+    ) =>
+      request<void>(`/v1/admin/packages/${id}/price`, {
+        method: 'PATCH',
+        body: input,
+        reason,
+      }),
+
     retire: (id: string, reason?: string) =>
       request<void>(`/v1/admin/packages/${id}/retire`, { method: 'POST', body: {}, reason }),
   },
@@ -1164,6 +1214,19 @@ export const api = {
    * adding up the same rows, and fetching them separately would scan the
    * usage table four times and let the totals disagree.
    */
+  /** What a build-your-own package sells for, and what it costs us. */
+  customPricing: () => request<CustomPricing>('/v1/admin/custom-pricing'),
+
+  setCustomPricing: (
+    input: { pricePerGb: number | null; validity: ValidityFactor[] },
+    reason?: string,
+  ) =>
+    request<CustomPricing>('/v1/admin/custom-pricing', {
+      method: 'PUT',
+      body: input,
+      reason,
+    }),
+
   finance: (month?: string) =>
     request<Finance>(`/v1/admin/finance${month ? `?month=${month}` : ''}`),
 
