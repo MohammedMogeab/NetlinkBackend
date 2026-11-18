@@ -108,6 +108,10 @@ var adminRoutes = []struct {
 	{"GET", "/v1/admin/operators/" + uuid.Nil.String() + "/customers", "staff"},
 	{"GET", "/v1/admin/users/" + uuid.Nil.String() + "/usage", "staff"},
 
+	{"GET", "/v1/admin/custom-pricing", "staff"},
+	{"PUT", "/v1/admin/custom-pricing", "staff"},
+	{"PATCH", "/v1/admin/packages/" + uuid.Nil.String() + "/price", "staff"},
+
 	// Reading what a gigabyte of balance is worth is finance.read; changing
 	// it is admin. Nothing else in the system alters what every customer
 	// receives for their money with one number.

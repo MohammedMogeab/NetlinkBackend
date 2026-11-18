@@ -80,6 +80,12 @@ const (
 	// one setting whose history has to outlive whoever set it.
 	BillingPolicySet = "billing.policy_set"
 
+	// What a custom package sells for, and a correction to a fixed package's
+	// price. Both change what every future customer pays, so both need a
+	// history with a name on it.
+	CustomPricingSet = "billing.custom_pricing_set"
+	PackagePriceSet  = "package.price_set"
+
 	// OperatorStatementIssued is a month's bill, frozen. This is the moment a
 	// number becomes something we owe, so it is the single most important row in
 	// here for answering "why did we pay that".
