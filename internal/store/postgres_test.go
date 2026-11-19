@@ -103,9 +103,33 @@ func truncate(t *testing.T, pool *pgxpool.Pool) {
 	// and the next test to assert "a byte spends a byte" fails against a
 	// policy it never set. Same shape as the jobs and audit_log rows above —
 	// state that survives a truncate decides whether a later test passes.
-	const policy = `UPDATE billing_policy SET standard_minor_per_gb = NULL`
+	const policy = `
+		UPDATE billing_policy
+		   SET standard_minor_per_gb = NULL, custom_minor_per_gb = NULL`
 	if _, err := pool.Exec(context.Background(), policy); err != nil {
 		t.Fatalf("reset billing policy: %v", err)
+	}
+
+	// The custom package is seeded by migration 0033 and lives in packages,
+	// which IS truncated above — so unlike billing_policy it has to be put
+	// back rather than reset.
+	//
+	// Every custom card points at it, so without this a quote fails with
+	// "no rows in result set" from a query nobody would think to look at,
+	// and the failure reads like a bug in quoting.
+	const custom = `
+		INSERT INTO packages (
+		    id, name, price_minor, currency,
+		    data_limit_bytes, time_limit_seconds, validity_seconds,
+		    upload_bps, download_bps, is_active, icon_type, sort_order)
+		VALUES (
+		    '11111111-1111-4111-8111-111111111111',
+		    '{"ar": "باقة مخصصة", "en": "Custom package"}'::jsonb,
+		    0, 'YER', NULL, NULL, 86400,
+		    2000000, 4000000, false, 'power', 9999)
+		ON CONFLICT (id) DO NOTHING`
+	if _, err := pool.Exec(context.Background(), custom); err != nil {
+		t.Fatalf("restore the custom package: %v", err)
 	}
 }
 

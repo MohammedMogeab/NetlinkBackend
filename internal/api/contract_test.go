@@ -47,17 +47,6 @@ import (
 // Every entry is a screen that renders as empty or errors in the app today.
 // The list should only ever get shorter. Delete it when it does.
 var notBuiltYet = map[string]string{
-	"POST /packages/quote": "The custom-package builder. PRD §4 makes it a " +
-		"core product decision — Yemeni buying is amount-led — but there is " +
-		"no price-per-GB rule anywhere in the schema, and inventing what the " +
-		"business charges per gigabyte is not a decision code should make. " +
-		"orders.quote_id and its CHECK have been waiting since migration 0005; " +
-		"there is no quotes table behind them.",
-
-	"GET /packages/code-availability": "Same screen, same blocker: it checks " +
-		"whether a customer's chosen NL- code is free while they build a " +
-		"custom package.",
-
 	"POST /orders/{id}/refresh-payment": "The poll for 'has the wallet " +
 		"confirmed yet'. Needs a payment provider to confirm anything — every " +
 		"wallet in payment_handlers.go is returned disabled, because none has " +

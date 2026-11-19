@@ -53,11 +53,38 @@ func (s stubVerifier) Verify(string) (uuid.UUID, string, string, string, error) 
 }
 
 type stubOrderStore struct {
-	saved map[uuid.UUID]orders.Order
+	saved  map[uuid.UUID]orders.Order
+	quotes map[uuid.UUID]orders.Quoted
 }
 
 func newStubStore() *stubOrderStore {
-	return &stubOrderStore{saved: map[uuid.UUID]orders.Order{}}
+	return &stubOrderStore{
+		saved:  map[uuid.UUID]orders.Order{},
+		quotes: map[uuid.UUID]orders.Quoted{},
+	}
+}
+
+// A package the customer built himself. Empty in every test that does not
+// put something in it, so an order naming a quote id this stub has never
+// heard of is refused — which is the behaviour a replayed id should meet.
+func (s *stubOrderStore) QuoteToSpend(_ context.Context,
+	quoteID, _ uuid.UUID) (orders.Quoted, error) {
+
+	q, ok := s.quotes[quoteID]
+	if !ok {
+		return orders.Quoted{}, errors.New("no such quote")
+	}
+	return q, nil
+}
+
+func (s *stubOrderStore) QuoteByID(_ context.Context,
+	quoteID uuid.UUID) (orders.Quoted, error) {
+
+	q, ok := s.quotes[quoteID]
+	if !ok {
+		return orders.Quoted{}, errors.New("no such quote")
+	}
+	return q, nil
 }
 
 func (s *stubOrderStore) CreateOrder(_ context.Context, o orders.Order) error {

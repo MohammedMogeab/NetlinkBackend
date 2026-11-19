@@ -54,6 +54,18 @@ type Order struct {
 
 	PackageID uuid.UUID
 
+	/*
+	   QuoteID is set instead of a catalogue package when the customer built
+	   the package himself.
+
+	   orders has carried quote_id since migration 0005, and orders_one_source
+	   has required exactly one of the two since then. PackageID still holds
+	   the custom-package row in memory, because a card must point at a
+	   package; the ORDER stores NULL there and this instead, so that what was
+	   bought is never confused with something on sale.
+	*/
+	QuoteID *uuid.UUID
+
 	UnitPriceMinor int64
 	TotalMinor     int64
 	Currency       string
@@ -76,8 +88,15 @@ type Order struct {
 // the server: a client that could name its own price would, and "the app sent
 // 0" is not a thing anybody should be able to say.
 type Request struct {
-	UserID        uuid.UUID
-	PackageID     uuid.UUID
+	UserID uuid.UUID
+
+	// Exactly one of PackageID and QuoteID. A request with both named, or
+	// with neither, is refused rather than resolved by precedence: there is
+	// no reading of "this package, at that other price" that is safe to act
+	// on.
+	PackageID uuid.UUID
+	QuoteID   *uuid.UUID
+
 	PaymentMethod string
 
 	// TopUpCardID, when set, says which card this purchase extends. The
@@ -146,6 +165,43 @@ type Issue struct {
 	Now time.Time
 }
 
+// Quoted is what was promised for a package somebody built himself.
+//
+// A copy of the fields rather than the store's own type, so that orders does
+// not import store and the two can be tested apart.
+type Quoted struct {
+	DataBytes       int64
+	ValiditySeconds int64
+	Quantity        int
+
+	// DesiredCode is the vanity part the customer typed, without the realm.
+	// Empty when he did not pick one.
+	DesiredCode string
+
+	UnitPriceMinor int64
+	TotalMinor     int64
+	Currency       string
+
+	UploadBps   int64
+	DownloadBps int64
+}
+
+// Grant is what this quote entitles a card to.
+//
+// The limits come from the quote and never from the custom package row,
+// whose own limits are placeholders. A card built from that row instead
+// would be unlimited, for the price of five gigabytes.
+func (q Quoted) Grant() Grant {
+	data := q.DataBytes
+	return Grant{
+		DataBytes:       &data,
+		TimeSeconds:     nil, // custom packages are sold by data, not by time
+		ValiditySeconds: q.ValiditySeconds,
+		UploadBps:       q.UploadBps,
+		DownloadBps:     q.DownloadBps,
+	}
+}
+
 type Store interface {
 	CreateOrder(ctx context.Context, o Order) error
 	OrderByID(ctx context.Context, id uuid.UUID) (Order, error)
@@ -166,7 +222,27 @@ type Store interface {
 	// several, a crash in the middle leaves a customer who paid with no card,
 	// or two cards from one payment.
 	IssueCard(ctx context.Context, in Issue) (uuid.UUID, error)
+
+	// QuoteToSpend returns a quote this customer may still buy with, and
+	// refuses one that is expired, already spent, or somebody else's. The
+	// ownership check is in the query for the same reason OrderForUser keeps
+	// its there.
+	QuoteToSpend(ctx context.Context, quoteID, userID uuid.UUID) (Quoted, error)
+
+	// QuoteByID returns what a quote promised, with no checks.
+	//
+	// Used at fulfilment, where the quote is necessarily spent already — by
+	// the very order being fulfilled — and the order itself is the proof that
+	// it was legitimately bought.
+	QuoteByID(ctx context.Context, quoteID uuid.UUID) (Quoted, error)
 }
+
+// CustomPackageID is the catalogue row every custom card points at.
+//
+// The same constant as store.CustomPackageID, duplicated rather than
+// imported so that orders keeps no dependency on store. Migration 0033 fixes
+// it, and a test asserts the two agree.
+var CustomPackageID = uuid.MustParse("11111111-1111-4111-8111-111111111111")
 
 type Catalog interface {
 	Get(ctx context.Context, id uuid.UUID, wholesale bool) (catalog.Package, error)
@@ -189,6 +265,19 @@ func (s *Service) Create(ctx context.Context, req Request) (Order, error) {
 	}
 	if req.PaymentMethod == "" {
 		return Order{}, errors.New("no payment method")
+	}
+
+	if (req.PackageID == uuid.Nil) == (req.QuoteID == nil) {
+		return Order{}, errors.New(
+			"an order names exactly one of a package and a quote")
+	}
+
+	// ─── A package the customer built himself ────────────────────────────
+	//
+	// Priced when it was quoted, not now. The quote is the promise, and
+	// re-pricing it here would charge a number the customer was never shown.
+	if req.QuoteID != nil {
+		return s.createFromQuote(ctx, req)
 	}
 
 	pkg, err := s.cat.Get(ctx, req.PackageID, false)
@@ -281,6 +370,52 @@ func (s *Service) MarkPaid(ctx context.Context, orderID uuid.UUID,
 // audit.Staff(their id); a payment provider's webhook is audit.System with the
 // provider's name. Either way the row is written in the same transaction as the
 // card.
+// createFromQuote places an order against a price already promised.
+func (s *Service) createFromQuote(ctx context.Context, req Request) (Order, error) {
+	q, err := s.store.QuoteToSpend(ctx, *req.QuoteID, req.UserID)
+	if err != nil {
+		return Order{}, err
+	}
+
+	// Same check as a catalogue order, for the same reason: a top-up with
+	// nothing to top up has to fail before money moves, not after.
+	if req.TopUp {
+		if _, err := s.store.CardForTopUp(ctx, req.UserID, req.TopUpCardID); err != nil {
+			return Order{}, err
+		}
+	}
+
+	o := Order{
+		ID:       uuid.New(),
+		UserID:   req.UserID,
+		Status:   "pending",
+		Quantity: q.Quantity,
+
+		// Held in memory so fulfilment has a package for the card to point
+		// at. CreateOrder writes NULL to the column and the quote id beside
+		// it, which is what orders_one_source requires.
+		PackageID: CustomPackageID,
+		QuoteID:   req.QuoteID,
+
+		UnitPriceMinor: q.UnitPriceMinor,
+		TotalMinor:     q.TotalMinor,
+		Currency:       q.Currency,
+		PaymentMethod:  req.PaymentMethod,
+		IsTopUp:        req.TopUp,
+		ForSomeoneElse: req.ForSomeoneElse && !req.TopUp,
+
+		CreatedAt: s.now(),
+	}
+
+	// CreateOrder spends the quote in the same transaction as the insert, so
+	// a quote can never be consumed by an order that does not exist, nor an
+	// order exist against a quote somebody else spent a moment earlier.
+	if err := s.store.CreateOrder(ctx, o); err != nil {
+		return Order{}, fmt.Errorf("create order: %w", err)
+	}
+	return o, nil
+}
+
 func (s *Service) Fulfil(ctx context.Context, actor audit.Actor,
 	orderID uuid.UUID) (uuid.UUID, error) {
 
@@ -305,22 +440,41 @@ func (s *Service) Fulfil(ctx context.Context, actor audit.Actor,
 		return uuid.Nil, fmt.Errorf("%w: %s is %s", ErrNotPaid, orderID, o.Status)
 	}
 
-	pkg, err := s.cat.Get(ctx, o.PackageID, false)
-	if err != nil {
-		// Deliberately not ErrPackageRetired: a package withdrawn between
-		// payment and fulfilment must still be delivered. He paid for it.
-		return uuid.Nil, fmt.Errorf("%w: %s", ErrNoPackage, o.PackageID)
+	var bought Grant
+	var vanity string
+	packageID := o.PackageID
+
+	if o.QuoteID != nil {
+		// What he was promised, read back rather than recomputed. The rate
+		// behind it may have moved between the quote and this moment, and the
+		// card he paid for is the one he was quoted.
+		q, err := s.store.QuoteByID(ctx, *o.QuoteID)
+		if err != nil {
+			return uuid.Nil, fmt.Errorf("read quote for order %s: %w", o.ID, err)
+		}
+		bought = q.Grant()
+		vanity = q.DesiredCode
+		packageID = CustomPackageID
+	} else {
+		pkg, err := s.cat.Get(ctx, o.PackageID, false)
+		if err != nil {
+			// Deliberately not ErrPackageRetired: a package withdrawn between
+			// payment and fulfilment must still be delivered. He paid for it.
+			return uuid.Nil, fmt.Errorf("%w: %s", ErrNoPackage, o.PackageID)
+		}
+		bought = FromPackage(pkg)
+		packageID = pkg.ID
 	}
 
-	bought := FromPackage(pkg)
 	now := s.now()
 
 	in := Issue{
 		OrderID:   o.ID,
 		UserID:    o.UserID,
 		Actor:     actor,
-		PackageID: pkg.ID,
+		PackageID: packageID,
 		Grant:     bought,
+		Vanity:    vanity,
 		Realm:     "nl",
 		Status:    domain.CardUnused,
 

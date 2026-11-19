@@ -53,32 +53,124 @@ func NewOrdersStore(p *Postgres, hasher *code.Hasher, vault *code.Vault) *Orders
 func (s *OrdersStore) CreateOrder(ctx context.Context, o orders.Order) error {
 	const q = `
 		INSERT INTO orders
-			(id, user_id, status, package_id, quantity,
+			(id, user_id, status, kind, package_id, quote_id, quantity,
 			 unit_price_minor, total_minor, currency,
 			 payment_method, is_top_up, for_someone_else,
 			 created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)`
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)`
 
-	_, err := s.db.Exec(ctx, q,
-		o.ID, o.UserID, o.Status, o.PackageID, o.Quantity,
+	// orders_one_source: the kind names which column is filled, and the other
+	// must be empty. kind defaults to 'package', so a quoted order written
+	// without naming it is refused by a constraint whose message mentions
+	// neither the default nor the column that caused it.
+	//
+	// The custom-package id travels on the order in memory so that fulfilment
+	// has a package for the card to point at. It is not what was bought and
+	// does not belong in the column that says what was.
+	kind := "package"
+	var pkgID *uuid.UUID
+	if o.QuoteID == nil {
+		id := o.PackageID
+		pkgID = &id
+	} else {
+		kind = "quote"
+	}
+
+	args := []any{
+		o.ID, o.UserID, o.Status, kind, pkgID, o.QuoteID, o.Quantity,
 		o.UnitPriceMinor, o.TotalMinor, o.Currency,
-		o.PaymentMethod, o.IsTopUp, o.ForSomeoneElse, o.CreatedAt)
+		o.PaymentMethod, o.IsTopUp, o.ForSomeoneElse, o.CreatedAt,
+	}
+
+	// A catalogue order is one statement and needs no transaction.
+	if o.QuoteID == nil {
+		if _, err := s.db.Exec(ctx, q, args...); err != nil {
+			return fmt.Errorf("insert order: %w", err)
+		}
+		return nil
+	}
+
+	// A quoted order is two, and they have to be one.
+	//
+	// Split apart, a crash between them leaves either a quote marked spent by
+	// an order that does not exist — a price the customer can never use and
+	// never get back — or an order against a quote still open for a second
+	// one, which is a second card at a price promised once.
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, q, args...); err != nil {
 		return fmt.Errorf("insert order: %w", err)
 	}
-	return nil
+	if err := spendQuote(ctx, tx, *o.QuoteID, o.ID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// QuoteToSpend returns a quote this customer may still buy with.
+func (s *OrdersStore) QuoteToSpend(ctx context.Context,
+	quoteID, userID uuid.UUID) (orders.Quoted, error) {
+
+	q, err := s.QuoteFor(ctx, quoteID, userID)
+	if err != nil {
+		return orders.Quoted{}, err
+	}
+	return quoted(q), nil
+}
+
+// QuoteByID returns what a quote promised, with no checks. See the interface.
+func (s *OrdersStore) QuoteByID(ctx context.Context,
+	quoteID uuid.UUID) (orders.Quoted, error) {
+
+	const q = `
+		SELECT data_bytes, validity_seconds, quantity,
+		       COALESCE(desired_code, ''), unit_price_minor, total_minor,
+		       currency, upload_bps, download_bps
+		  FROM package_quotes WHERE id = $1`
+
+	var out orders.Quoted
+	switch err := s.db.QueryRow(ctx, q, quoteID).Scan(
+		&out.DataBytes, &out.ValiditySeconds, &out.Quantity,
+		&out.DesiredCode, &out.UnitPriceMinor, &out.TotalMinor,
+		&out.Currency, &out.UploadBps, &out.DownloadBps,
+	); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return orders.Quoted{}, fmt.Errorf("%w: %s", ErrQuoteGone, quoteID)
+	case err != nil:
+		return orders.Quoted{}, fmt.Errorf("read quote: %w", err)
+	}
+	return out, nil
+}
+
+func quoted(q Quote) orders.Quoted {
+	return orders.Quoted{
+		DataBytes:       q.DataBytes,
+		ValiditySeconds: q.ValiditySeconds,
+		Quantity:        q.Quantity,
+		DesiredCode:     q.DesiredCode,
+		UnitPriceMinor:  q.UnitPriceMinor,
+		TotalMinor:      q.TotalMinor,
+		Currency:        q.Currency,
+		UploadBps:       q.UploadBps,
+		DownloadBps:     q.DownloadBps,
+	}
 }
 
 func (s *OrdersStore) OrderByID(ctx context.Context, id uuid.UUID) (orders.Order, error) {
 	const q = `
-		SELECT id, user_id, status, package_id, quantity,
+		SELECT id, user_id, status,
+		       COALESCE(package_id, $2), quote_id, quantity,
 		       unit_price_minor, total_minor, currency,
 		       payment_method, is_top_up, for_someone_else, created_at
 		FROM orders WHERE id = $1`
 
 	var o orders.Order
-	err := s.db.QueryRow(ctx, q, id).Scan(
-		&o.ID, &o.UserID, &o.Status, &o.PackageID, &o.Quantity,
+	err := s.db.QueryRow(ctx, q, id, CustomPackageID).Scan(
+		&o.ID, &o.UserID, &o.Status, &o.PackageID, &o.QuoteID, &o.Quantity,
 		&o.UnitPriceMinor, &o.TotalMinor, &o.Currency,
 		&o.PaymentMethod, &o.IsTopUp, &o.ForSomeoneElse, &o.CreatedAt)
 
@@ -398,7 +490,8 @@ func (s *OrdersStore) OrderForUser(ctx context.Context, userID, orderID uuid.UUI
 	orders.Order, *uuid.UUID, error) {
 
 	const q = `
-		SELECT o.id, o.user_id, o.status, o.package_id, o.quantity,
+		SELECT o.id, o.user_id, o.status,
+		       COALESCE(o.package_id, $3), o.quote_id, o.quantity,
 		       o.unit_price_minor, o.total_minor, o.currency,
 		       o.payment_method, o.is_top_up, o.for_someone_else,
 		       o.created_at,
@@ -410,8 +503,8 @@ func (s *OrdersStore) OrderForUser(ctx context.Context, userID, orderID uuid.UUI
 	var o orders.Order
 	var cardID *uuid.UUID
 
-	err := s.db.QueryRow(ctx, q, orderID, userID).Scan(
-		&o.ID, &o.UserID, &o.Status, &o.PackageID, &o.Quantity,
+	err := s.db.QueryRow(ctx, q, orderID, userID, CustomPackageID).Scan(
+		&o.ID, &o.UserID, &o.Status, &o.PackageID, &o.QuoteID, &o.Quantity,
 		&o.UnitPriceMinor, &o.TotalMinor, &o.Currency,
 		&o.PaymentMethod, &o.IsTopUp, &o.ForSomeoneElse, &o.CreatedAt,
 		&cardID)

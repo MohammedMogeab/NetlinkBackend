@@ -11,6 +11,7 @@ import (
 	"github.com/MohammedMogeab/NetlinkBackend/internal/audit"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/auth"
 	"github.com/MohammedMogeab/NetlinkBackend/internal/orders"
+	"github.com/MohammedMogeab/NetlinkBackend/internal/store"
 )
 
 // Buying, over HTTP.
@@ -62,7 +63,16 @@ func (h *OrderHandler) Register(mux *http.ServeMux, verifier Verifier) {
 }
 
 type createOrderRequest struct {
-	PackageID     string  `json:"packageId"`
+	PackageID string `json:"packageId"`
+
+	// QuoteID buys a package the customer built himself, at the price he was
+	// quoted. Exactly one of this and PackageID, which the app has stated in
+	// its own contract since before either end could honour it.
+	//
+	// No price travels with it. The quote is read back from the database by
+	// id, and what the phone believes it costs is never consulted.
+	QuoteID string `json:"quoteId"`
+
 	PaymentMethod string  `json:"paymentMethod"`
 	TopUp         bool    `json:"topUp"`
 	TopUpCardID   *string `json:"topUpCardId"`
@@ -108,10 +118,30 @@ func (h *OrderHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pkgID, err := uuid.Parse(req.PackageID)
-	if err != nil {
-		Fail(w, r, BadRequest, "That package id is not valid.")
+	if (req.PackageID == "") == (req.QuoteID == "") {
+		Fail(w, r, BadRequest,
+			"An order is for either a package or a quote, not both and not "+
+				"neither.")
 		return
+	}
+
+	var pkgID uuid.UUID
+	var quoteID *uuid.UUID
+
+	if req.PackageID != "" {
+		id, err := uuid.Parse(req.PackageID)
+		if err != nil {
+			Fail(w, r, BadRequest, "That package id is not valid.")
+			return
+		}
+		pkgID = id
+	} else {
+		id, err := uuid.Parse(req.QuoteID)
+		if err != nil {
+			Fail(w, r, BadRequest, "That quote id is not valid.")
+			return
+		}
+		quoteID = &id
 	}
 
 	var cardID *uuid.UUID
@@ -128,6 +158,7 @@ func (h *OrderHandler) create(w http.ResponseWriter, r *http.Request) {
 	o, err := h.svc.Create(r.Context(), orders.Request{
 		UserID:        UserIDOf(r.Context()),
 		PackageID:     pkgID,
+		QuoteID:       quoteID,
 		PaymentMethod: req.PaymentMethod,
 		TopUp:         req.TopUp,
 		TopUpCardID:   cardID,
@@ -226,6 +257,12 @@ func (h *OrderHandler) failCreate(w http.ResponseWriter, r *http.Request, err er
 		Fail(w, r, NotFound, "That package no longer exists.")
 	case errors.Is(err, orders.ErrPackageRetired):
 		Fail(w, r, PackageUnavailable, "That package is no longer on sale.")
+	case errors.Is(err, store.ErrQuoteGone):
+		// A quote is a promise with a clock on it, and the only way forward
+		// is a fresh one. CONFLICT rather than NOT_FOUND: the quote existed,
+		// and saying it did not would send the app looking for a bug.
+		Fail(w, r, Conflict,
+			"That price has expired. Please choose your package again.")
 	case errors.Is(err, orders.ErrNothingToTopUp):
 		// The app offered a top-up for a card that cannot take one. Buying a
 		// new card is the way forward, which is a different screen.
