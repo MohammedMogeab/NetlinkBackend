@@ -383,7 +383,9 @@ const transactionColumns = `
 
 const transactionFrom = `
 	FROM orders o
-	LEFT JOIN packages pk ON pk.id = o.package_id
+	LEFT JOIN packages pk
+	       ON pk.id = COALESCE(o.package_id,
+	                           '11111111-1111-4111-8111-111111111111'::uuid)
 	LEFT JOIN cards c ON c.issued_by_order_id = o.id`
 
 func scanTransaction(row pgx.Row) (Transaction, error) {

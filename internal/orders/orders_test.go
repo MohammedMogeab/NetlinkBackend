@@ -31,10 +31,43 @@ type fakeStore struct {
 	issued   []orders.Issue
 	topUp    *orders.CardRecord
 	topUpErr error
+
+	// A package the customer built himself. spentQuotes records what the
+	// service consumed, so a test can assert a quote buys one card and not
+	// two.
+	quotes      map[uuid.UUID]orders.Quoted
+	quoteErr    error
+	spentQuotes []uuid.UUID
 }
 
 func newFake() *fakeStore {
-	return &fakeStore{orders: map[uuid.UUID]orders.Order{}}
+	return &fakeStore{
+		orders: map[uuid.UUID]orders.Order{},
+		quotes: map[uuid.UUID]orders.Quoted{},
+	}
+}
+
+func (f *fakeStore) QuoteToSpend(_ context.Context,
+	quoteID, _ uuid.UUID) (orders.Quoted, error) {
+
+	if f.quoteErr != nil {
+		return orders.Quoted{}, f.quoteErr
+	}
+	q, ok := f.quotes[quoteID]
+	if !ok {
+		return orders.Quoted{}, errors.New("no such quote")
+	}
+	return q, nil
+}
+
+func (f *fakeStore) QuoteByID(_ context.Context,
+	quoteID uuid.UUID) (orders.Quoted, error) {
+
+	q, ok := f.quotes[quoteID]
+	if !ok {
+		return orders.Quoted{}, errors.New("no such quote")
+	}
+	return q, nil
 }
 
 func (f *fakeStore) CreateOrder(_ context.Context, o orders.Order) error {

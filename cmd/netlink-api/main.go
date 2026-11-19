@@ -175,6 +175,12 @@ func run() error {
 	api.NewCatalogHandler(catalog.NewService(pg.Catalog()), log).
 		Register(srv.Mux(), issuer)
 
+	// A package the customer builds himself. Registered after the catalogue
+	// so the literal /v1/packages/quote sits beside the /v1/packages/{id}
+	// wildcard; Go's ServeMux prefers the literal, and these differ in method
+	// in any case.
+	api.NewQuoteHandler(pg, log).Register(srv.Mux(), issuer)
+
 	vault, err := code.NewVault(codeKey)
 	if err != nil {
 		return err

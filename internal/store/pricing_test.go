@@ -101,16 +101,35 @@ func TestACustomPackageIsPricedByTheGigabyteAndTheValidity(t *testing.T) {
 	}
 }
 
-// A duration nobody priced cannot be quoted.
+// A duration past the longest anybody priced cannot be quoted.
 //
-// Refused rather than defaulted. A silent fallback to the nearest factor
-// would sell a 14-day card at the 7-day price with nothing saying so.
-func TestAValidityWithNoFactorIsRefused(t *testing.T) {
+// ─── Why this test changed ───────────────────────────────────────────────
+//
+// It used to assert that 14 days was refused, and while the app offered four
+// fixed buttons that was right: a silent fallback to the nearest factor
+// would have sold a fortnight at the week's price with nothing saying so.
+//
+// The app offers a slider now, so 14 days is a thing a customer can ask for,
+// and the four factors are no longer a menu — they are anchors on a curve.
+// Between two of them the price is the line joining them, which
+// quotes_test.go pins to the riyal.
+//
+// Outside them nothing changed. Extrapolating past ninety days invents a
+// price from a curve that stops there, and a card lasting longer than
+// anything priced is the case most worth refusing rather than guessing at.
+func TestAValidityPastTheLongestPricedOneIsRefused(t *testing.T) {
 	f := seed(t)
 	p := onSale(t, f.pg.Admin(), 30000)
 
-	if _, err := p.Quote(billingGB, 14); err == nil {
-		t.Error("quoted 14 days, which has no factor; it should refuse")
+	if _, err := p.Quote(billingGB, 120); err == nil {
+		t.Error("quoted 120 days, which is past the 90 anybody priced")
+	}
+
+	// And a duration inside the anchors is priced rather than refused, so
+	// this is not passing because quoting is simply broken.
+	if _, err := p.Quote(billingGB, 14); err != nil {
+		t.Errorf("refused 14 days, which sits between the 7 and the 30 that "+
+			"were priced: %v", err)
 	}
 }
 

@@ -72,17 +72,9 @@ func (c CustomPricing) Quote(bytes int64, days int) (int64, error) {
 		return 0, invalid("a custom package needs an amount of data")
 	}
 
-	factor := 0
-	for _, v := range c.Validity {
-		if v.Days == days {
-			factor = v.FactorBps
-			break
-		}
-	}
-	if factor == 0 {
-		return 0, invalid(
-			"%d days is not a validity we price; ask for one of the "+
-				"durations on offer", days)
+	factor, err := c.FactorFor(days)
+	if err != nil {
+		return 0, err
 	}
 
 	// bytes/10^9 * rate * factor/10000, with the multiplications first so a
@@ -90,6 +82,71 @@ func (c CustomPricing) Quote(bytes int64, days int) (int64, error) {
 	// applied.
 	gross := billing.Amount(bytes, *c.MinorPerGB)
 	return roundTo50(gross * int64(factor) / WeightUnit), nil
+}
+
+// FactorFor is how much more a card lasting this many days costs.
+//
+// ─── Why a duration between two priced ones is interpolated ──────────────
+//
+// It used to be refused, and that was right while the app offered four fixed
+// durations: a silent fallback to the nearest factor would have sold a
+// 14-day card at the 7-day price with nothing saying so.
+//
+// The app now offers a slider, so a customer can ask for 14 days, and the
+// four factors are no longer a menu — they are anchors on a curve. Between
+// two of them the factor is the straight line joining them, which is a rule
+// that can be stated, checked and explained to the customer:
+//
+//	14 days -> 1.15 + (14-7)/(30-7) x (1.35-1.15) = 1.211
+//
+// That is not a fallback. Nothing is guessed and nothing rounds to a
+// neighbour; the admin still sets every anchor, and everything between is
+// derived from what was set.
+//
+// Outside the anchors it is still refused. Extrapolating past 90 days would
+// invent a price from a curve that stops there, and a card lasting longer
+// than anything priced is exactly the case worth refusing rather than
+// guessing at.
+func (c CustomPricing) FactorFor(days int) (int, error) {
+	if len(c.Validity) == 0 {
+		return 0, invalid("no validity has a price, so nothing can be quoted")
+	}
+	if days < 1 {
+		return 0, invalid("a card has to last at least a day")
+	}
+
+	lo, hi := c.Validity[0], c.Validity[len(c.Validity)-1]
+	if days < lo.Days {
+		return 0, invalid(
+			"%d days is shorter than the %d we price", days, lo.Days)
+	}
+	if days > hi.Days {
+		return 0, invalid(
+			"%d days is longer than the %d we price", days, hi.Days)
+	}
+
+	for i, v := range c.Validity {
+		if v.Days == days {
+			return v.FactorBps, nil
+		}
+		if v.Days > days {
+			// Strictly between c.Validity[i-1] and v. The ascending order the
+			// query guarantees is what makes i-1 the one below.
+			a := c.Validity[i-1]
+
+			span := v.Days - a.Days
+			rise := v.FactorBps - a.FactorBps
+			along := days - a.Days
+
+			// Integer arithmetic throughout: basis points are the unit the
+			// admin sets and the unit stored, so a float here would only add
+			// a rounding step nobody asked for.
+			return a.FactorBps + rise*along/span, nil
+		}
+	}
+
+	// days <= hi.Days and no anchor was above it, so it equalled the last.
+	return hi.FactorBps, nil
 }
 
 // roundTo50 rounds to the nearest fifty minor units.
