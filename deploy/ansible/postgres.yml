@@ -18,6 +18,13 @@
     pg_data: /var/lib/postgresql/{{ pg_version }}/main
     pg_home: /var/lib/postgresql
 
+    # Hetzner Storage Boxes answer SSH and SFTP on 23, not 22. Nothing warns
+    # you: port 22 simply never connects, and the failure arrives at 02:00 as
+    # an authentication error that sends you looking at the key.
+    #
+    # Overridable from the inventory for a provider that uses the usual port.
+    backup_port: "{{ backup_ssh_port | default(23) }}"
+
     # Sized from the machine, not hardcoded.
     #
     # These were 4GB/10GB, written for a 16 GB production server. On the 3.8 GB
@@ -191,7 +198,7 @@
     # wrong place entirely.
     - name: Is the Storage Box host key already known?
       ansible.builtin.command:
-        cmd: ssh-keygen -F {{ backup_host }} -f {{ pg_home }}/.ssh/known_hosts
+        cmd: ssh-keygen -F [{{ backup_host }}]:{{ backup_port }} -f {{ pg_home }}/.ssh/known_hosts
       become_user: postgres
       register: hostkey_known
       failed_when: false
@@ -202,7 +209,7 @@
     # would rewrite the file on every play. Guarded on the lookup above.
     - name: Trust the Storage Box host key
       ansible.builtin.shell:
-        cmd: ssh-keyscan -H {{ backup_host }} >> {{ pg_home }}/.ssh/known_hosts
+        cmd: ssh-keyscan -H -p {{ backup_port }} {{ backup_host }} >> {{ pg_home }}/.ssh/known_hosts
       become_user: postgres
       when:
         - backups_enabled | bool
@@ -220,7 +227,7 @@
     - name: Prove the Storage Box accepts the key
       ansible.builtin.command:
         cmd: >-
-          sftp -q -b /dev/null
+          sftp -q -b /dev/null -P {{ backup_port }}
           -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15
           -i {{ pg_home }}/.ssh/id_ed25519
           {{ backup_user }}@{{ backup_host }}
@@ -350,6 +357,7 @@
           repo1-type=sftp
           repo1-sftp-host={{ backup_host }}
           repo1-sftp-host-user={{ backup_user }}
+          repo1-sftp-host-port={{ backup_port }}
 
           # The postgres user's own key, created above. The public half is
           # named too: pgbackrest requires it unless it was built against
