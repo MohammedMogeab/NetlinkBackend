@@ -71,6 +71,19 @@ type quoteRequest struct {
 	DesiredCode string `json:"desiredCode"`
 
 	Quantity int `json:"quantity"`
+
+	/*
+	   Preview prices without promising.
+
+	   The sliders re-price as they move, and a stored row per frame would
+	   fill package_quotes with thousands of promises nobody asked for and
+	   nobody will ever spend — then make the real ones impossible to find
+	   among them when somebody asks what a customer was quoted.
+
+	   A preview returns no quoteId, so it cannot be carried into an order by
+	   a client that forgot which kind of call it made.
+	*/
+	Preview bool `json:"preview"`
 }
 
 type quoteResponse struct {
@@ -148,6 +161,12 @@ func (h *QuoteHandler) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A price, with nothing written down.
+	if req.Preview {
+		h.preview(w, r, req, vanity)
+		return
+	}
+
 	q, err := h.store.CreateQuote(r.Context(), store.QuoteRequest{
 		UserID:          UserIDOf(r.Context()),
 		DataBytes:       bytesForSliderMb(req.DataMb),
@@ -182,6 +201,46 @@ func (h *QuoteHandler) create(w http.ResponseWriter, r *http.Request) {
 		},
 		DesiredCode: q.DesiredCode,
 		ExpiresAt:   q.ExpiresAt.UTC().Format(time.RFC3339),
+	})
+}
+
+// preview answers what something would cost, and promises nothing.
+func (h *QuoteHandler) preview(w http.ResponseWriter, r *http.Request,
+	req quoteRequest, vanity string) {
+
+	pricing, err := h.store.Admin().CustomPricing(r.Context())
+	if err != nil {
+		FailInternal(w, r, h.log, err)
+		return
+	}
+
+	bytes := bytesForSliderMb(req.DataMb)
+
+	// The same function a real quote uses, and the same one the dashboard
+	// prices its example table with. Three callers, one rule.
+	unit, err := pricing.Quote(bytes, req.ValidityDays)
+	if err != nil {
+		Fail(w, r, ValidationFailed, err.Error())
+		return
+	}
+
+	quantity := req.Quantity
+	if quantity < 1 {
+		quantity = 1
+	}
+
+	OK(w, quoteResponse{
+		// No id. There is nothing to spend.
+		DataLimitBytes:  bytes,
+		ValiditySeconds: int64(req.ValidityDays) * 86400,
+		Quantity:        quantity,
+		UnitPrice:       money{Amount: unit, Currency: pricing.Currency},
+		Total:           money{Amount: unit * int64(quantity), Currency: pricing.Currency},
+		PricePerGb: money{
+			Amount:   perGBOf(unit, bytes),
+			Currency: pricing.Currency,
+		},
+		DesiredCode: vanity,
 	})
 }
 
