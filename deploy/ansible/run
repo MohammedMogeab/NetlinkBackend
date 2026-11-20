@@ -1,0 +1,84 @@
+#!/bin/bash
+# Run a playbook with the secrets decrypted only for as long as it takes.
+#
+#     ./run postgres.yml
+#     ./run app.yml --tags site
+#     ./run monitoring.yml --check
+#
+# Why this exists
+# ───────────────
+# deploy/secrets/production.sops.yaml is the only copy of the secrets that is
+# kept. It is encrypted, it is in git, and a lost laptop is therefore an
+# inconvenience rather than the end of the deployment.
+#
+# Ansible cannot read it directly, so something has to decrypt it. Doing that
+# by hand leaves a plaintext file lying around that somebody eventually edits
+# — and then there are two truths, and the one in git is quietly wrong.
+#
+# So: decrypt to a private temporary file, run, shred. The plaintext exists
+# for the length of one playbook and belongs to nobody but this process.
+#
+# The trap worth naming: a sops-encrypted YAML file is still valid YAML.
+# Passing it to ansible-playbook directly does not fail — Ansible loads it and
+# hands every service a value of "ENC[AES256_GCM,data:...]". Nothing errors.
+# The deploy succeeds and the system is broken in a way that looks like a bug
+# in the application. That is the accident this script exists to prevent.
+
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+SOPS_FILE=../secrets/production.sops.yaml
+
+if [ $# -lt 1 ]; then
+  echo "usage: ./run <playbook.yml> [ansible-playbook options...]" >&2
+  exit 2
+fi
+
+if [ ! -f "$SOPS_FILE" ]; then
+  echo "error: $SOPS_FILE does not exist." >&2
+  echo "The encrypted secrets are the only copy kept. If this file is gone," >&2
+  echo "it is in git history." >&2
+  exit 1
+fi
+
+if ! command -v sops >/dev/null 2>&1; then
+  echo "error: sops is not installed." >&2
+  echo "Install it, and put your age key in ~/.config/sops/age/keys.txt." >&2
+  exit 1
+fi
+
+# mktemp, not a fixed path: a predictable name in /tmp is a file another user
+# can create first and have us write our secrets into.
+PLAIN=$(mktemp)
+chmod 600 "$PLAIN"
+
+# Shred on any exit, including a failed playbook, a syntax error, or Ctrl-C.
+# rm would be enough on most filesystems and shred is not a guarantee on a
+# journalling one, but leaving it to chance is worse than trying.
+cleanup() { shred -u "$PLAIN" 2>/dev/null || rm -f "$PLAIN"; }
+trap cleanup EXIT INT TERM
+
+sops -d "$SOPS_FILE" > "$PLAIN"
+
+# A decrypt that silently produced nothing would hand Ansible an empty vars
+# file, and every secret would render as the empty string. Several playbooks
+# refuse that, but not all of them, and "deployed with no SMS provider" is not
+# a failure anyone notices quickly.
+if [ ! -s "$PLAIN" ]; then
+  echo "error: decryption produced an empty file. Is the age key present?" >&2
+  exit 1
+fi
+
+PLAYBOOK=$1
+shift
+
+# Not exec. exec replaces this shell with ansible-playbook, and a process
+# that has been replaced cannot run its own EXIT trap — the decrypted file
+# would survive every run, in /tmp, readable for as long as the machine is
+# up. This script was written to prevent exactly that and did the opposite
+# until it was tested.
+#
+# set -e means a failing playbook exits here with its own status, and the
+# trap still fires on the way out.
+ansible-playbook -i inventory.ini "$PLAYBOOK" -e "@$PLAIN" "$@"
