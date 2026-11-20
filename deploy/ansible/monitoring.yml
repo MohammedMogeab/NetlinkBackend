@@ -19,13 +19,43 @@
           know of an outage is a customer telling you.
       when: >-
         grafana_cloud_url is not defined or grafana_cloud_url | length == 0 or
+        grafana_cloud_user is not defined or grafana_cloud_user | length == 0 or
         grafana_cloud_key is not defined or grafana_cloud_key | length == 0
 
-    - name: Install the agent
+    # This used to fetch node_exporter-1.8.2.linux-amd64.deb from GitHub.
+    # That URL returns 404 and always has: the project ships tar.gz and has
+    # never published a .deb. The task carried failed_when: false, so the
+    # play reported ok while installing nothing, for two months.
+    #
+    # Alloy replaces it and removes a dependency rather than adding one: it
+    # has a host-metrics collector built in, so there is no separate exporter
+    # to install, run as its own service, or forget to restart.
+
+    - name: Somewhere to put the signing key
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Grafana's signing key
+      ansible.builtin.get_url:
+        url: https://apt.grafana.com/gpg.key
+        dest: /etc/apt/keyrings/grafana.asc
+        mode: "0644"
+
+    - name: Grafana's repository
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb [signed-by=/etc/apt/keyrings/grafana.asc]
+          https://apt.grafana.com stable main
+        filename: grafana
+        state: present
+
+    - name: Install Alloy
       ansible.builtin.apt:
-        deb: https://github.com/prometheus/node_exporter/releases/download/v1.8.2/node_exporter-1.8.2.linux-amd64.deb
-      register: exporter
-      failed_when: false
+        name: alloy
+        state: present
+        update_cache: true
 
     - name: Alert rules
       ansible.builtin.copy:
@@ -208,12 +238,125 @@
                       ErrRejected, which means the gateway would not accept the
                       destination number.
 
-    - name: Ship logs and metrics off the machine
+    # The credentials. Previously written here and read by nothing, because
+    # there was no agent to read them.
+    #
+    # root:alloy 0640, not 0600 root: the service runs as the alloy user and
+    # has to be able to open it. The token is not in config.alloy, because a
+    # config file is the thing people paste into a chat when asking for help.
+    - name: The credentials
       ansible.builtin.copy:
         dest: /etc/netlink-monitoring.env
         owner: root
-        mode: "0600"
+        group: alloy
+        mode: "0640"
         content: |
           GRAFANA_CLOUD_URL={{ grafana_cloud_url }}
+          GRAFANA_CLOUD_USER={{ grafana_cloud_user }}
           GRAFANA_CLOUD_KEY={{ grafana_cloud_key }}
       no_log: true
+      notify: restart alloy
+
+    - name: Somewhere to put the drop-in
+      ansible.builtin.file:
+        path: /etc/systemd/system/alloy.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Let Alloy read them
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/alloy.service.d/netlink.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible.
+          [Service]
+          EnvironmentFile=/etc/netlink-monitoring.env
+      notify:
+        - reload systemd
+        - restart alloy
+
+    # What to collect, and where to send it.
+    #
+    # Three jobs. The host itself, and the two services that export the
+    # metrics these alert rules are written against — netlink-api on 4000 and
+    # netlink-aaa on 4001. netlink-jobs has no /metrics endpoint; it returns
+    # 404, so scraping it would only manufacture a permanently failing target.
+    #
+    # The containers run with host networking, so these are plain localhost
+    # ports rather than container addresses. That is why nothing here has to
+    # be updated when a container is recreated with a new IP.
+    #
+    # 60s rather than the usual 15s: the free tier bills by series and sample,
+    # and nothing in these rules reacts faster than 2m anyway.
+    - name: What to collect and where to send it
+      ansible.builtin.copy:
+        dest: /etc/alloy/config.alloy
+        owner: root
+        group: alloy
+        mode: "0640"
+        content: |
+          // Managed by Ansible. Edits here are overwritten.
+
+          prometheus.exporter.unix "host" { }
+
+          prometheus.scrape "host" {
+            targets         = prometheus.exporter.unix.host.targets
+            forward_to      = [prometheus.remote_write.grafana.receiver]
+            scrape_interval = "60s"
+          }
+
+          prometheus.scrape "netlink" {
+            targets = [
+              { "__address__" = "127.0.0.1:4000", "job" = "netlink-api" },
+              { "__address__" = "127.0.0.1:4001", "job" = "netlink-aaa" },
+            ]
+            forward_to      = [prometheus.remote_write.grafana.receiver]
+            scrape_interval = "60s"
+          }
+
+          prometheus.remote_write "grafana" {
+            endpoint {
+              url = sys.env("GRAFANA_CLOUD_URL")
+
+              basic_auth {
+                username = sys.env("GRAFANA_CLOUD_USER")
+                password = sys.env("GRAFANA_CLOUD_KEY")
+              }
+            }
+          }
+      notify: restart alloy
+
+    - name: Alloy runs and keeps running
+      ansible.builtin.service:
+        name: alloy
+        state: started
+        enabled: true
+
+    # Proof, not assumption. Alloy answers on 12345 once it is up, and a
+    # remote_write that is being refused shows as a non-zero failure counter
+    # rather than as an error anywhere a person would see.
+    - name: Is anything actually arriving at Grafana?
+      ansible.builtin.shell:
+        cmd: >-
+          curl -fsS -m 10 http://127.0.0.1:12345/metrics
+          | grep -E 'prometheus_remote_write_wal_samples_appended_total|prometheus_remote_storage_samples_failed_total'
+          | head -4
+      register: alloy_proof
+      changed_when: false
+      failed_when: false
+
+    - name: Say what it found
+      ansible.builtin.debug:
+        msg: "{{ alloy_proof.stdout_lines | default(['Alloy is not answering on 12345 yet — give it a minute, then re-run.']) }}"
+
+  handlers:
+    - name: reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: restart alloy
+      ansible.builtin.service:
+        name: alloy
+        state: restarted

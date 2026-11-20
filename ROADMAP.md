@@ -95,14 +95,20 @@ playbook, because it looks finished.
 
 | # | Task | Done |
 |---|---|---|
-| 1.1 | Install node_exporter for real — `prometheus-node-exporter` from apt | ☐ |
-| 1.2 | Install a shipping agent (Grafana Alloy) with a working config | ☐ |
-| 1.3 | Scrape node_exporter **and** the API's own `/metrics` | ☐ |
-| 1.4 | remote_write to Grafana Cloud | ☐ |
-| 1.5 | Load the fifteen rules into Grafana Cloud — `mimirtool rules load` | ☐ |
-| 1.6 | Free Grafana Cloud account; URL + token into `production.yaml` | ☐ |
+| 1.1 | Host metrics — Alloy's built-in collector, so no separate exporter | ☑ |
+| 1.2 | Grafana Alloy installed from Grafana's apt repo, running | ☑ |
+| 1.3 | Scraping host, `netlink-api:4000`, `netlink-aaa:4001` | ☑ |
+| 1.4 | remote_write to `prometheus-prod-58-prod-eu-central-0` | ☑ **proven in Explore** |
+| 1.5 | Load the fifteen rules into Grafana Cloud's ruler | ☐ **blocked** |
+| 1.6 | Stack `charmingmarsh1009`; URL, instance id and token in `production.yaml` | ☑ |
 | 1.7 | **Break something on purpose and watch an alert arrive** | ☐ |
 | 1.8 | Document both keys in `production.example.yaml` | ☑ |
+
+**1.5 is the remaining blocker.** The rules sit in `/etc/netlink-alerts.yml`
+on the server, where nothing reads them. They belong in Grafana Cloud's
+ruler. `mimirtool rules load` is the normal way, and loading them from a
+laptop is the better design anyway — rules are control-plane configuration,
+not something a server should be pushing about itself.
 
 **1.7 is the whole point.** An alert that has never fired is a hope, exactly
 like an untested backup. Stop a container and wait for the message.
