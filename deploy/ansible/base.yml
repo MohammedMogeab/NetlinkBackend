@@ -118,6 +118,42 @@
     # on every address, talking to nothing, authenticating nobody. `docker ps`
     # said running the whole time.
 
+    # ─── The Floating IP, if there is one ────────────────────────────────
+    #
+    # A Hetzner Floating IP belongs to the account rather than to a server,
+    # so it can be moved to a replacement in seconds. That is only useful if
+    # the server actually answers on it: Hetzner routes the address here, and
+    # Linux ignores traffic for an address it does not hold.
+    #
+    # Without this the IP answers right up until the next reboot and then
+    # stops, which is the worst shape a failure can take — it works when you
+    # test it and not when you need it.
+    #
+    # Its own file. 50-cloud-init.yaml is rewritten by cloud-init and
+    # anything added there is lost.
+    - name: The Floating IP, held on eth0 so it survives a reboot
+      ansible.builtin.copy:
+        dest: /etc/netplan/60-floating-ip.yaml
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          # Managed by Ansible. Edits here are overwritten.
+          network:
+            version: 2
+            ethernets:
+              eth0:
+                addresses:
+                  - {{ floating_ip }}/32
+      when: floating_ip | default('') | length > 0
+      register: fip
+
+    - name: Hold it now, not after the next reboot
+      ansible.builtin.command:
+        cmd: netplan apply
+      when: fip.changed | default(false)
+      changed_when: true
+
     - name: Refuse to run without the WireGuard server key
       ansible.builtin.fail:
         msg: >-
