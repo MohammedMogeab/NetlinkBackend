@@ -20,7 +20,8 @@
       when: >-
         grafana_cloud_url is not defined or grafana_cloud_url | length == 0 or
         grafana_cloud_user is not defined or grafana_cloud_user | length == 0 or
-        grafana_cloud_key is not defined or grafana_cloud_key | length == 0
+        grafana_cloud_key is not defined or grafana_cloud_key | length == 0 or
+        telegram_bot_token is not defined or telegram_bot_token | length == 0
 
     # This used to fetch node_exporter-1.8.2.linux-amd64.deb from GitHub.
     # That URL returns 404 and always has: the project ships tar.gz and has
@@ -370,6 +371,61 @@
     - name: Say what it found
       ansible.builtin.debug:
         msg: "{{ alloy_proof.stdout_lines | default(['Alloy is not answering on 12345 yet — give it a minute, then re-run.']) }}"
+
+    # ─── Rules and routing, pushed from files ────────────────────────────
+    #
+    # Both halves of alerting live in deploy/alerts/ and are pushed from
+    # there. Nothing is configured in a web interface, because a UI change is
+    # one nobody can review, nobody can diff, and nobody can find again six
+    # months later when it is wrong.
+    #
+    # They go to the Grafana Cloud Alertmanager, which is NOT the Alertmanager
+    # the Grafana UI shows by default. Data-source-managed rules notify
+    # through this one; Grafana-managed rules notify through the built-in one.
+    # A contact point configured in the UI received nothing while these exact
+    # rules fired correctly, for precisely that reason.
+
+    - name: mimirtool
+      ansible.builtin.get_url:
+        url: >-
+          https://github.com/grafana/mimir/releases/latest/download/mimirtool-linux-amd64
+        dest: /usr/local/bin/mimirtool
+        mode: "0755"
+
+    # The bot token is substituted here rather than committed. Alertmanager
+    # rejects bot_token_file on this path, so the value has to be inline in
+    # what is uploaded — which is the reason what is uploaded is generated
+    # and only the template is in git.
+    - name: The notification configuration
+      ansible.builtin.copy:
+        dest: /etc/netlink-alertmanager.yml
+        owner: root
+        group: root
+        mode: "0600"
+        content: "{{ lookup('file', playbook_dir + '/../alerts/alertmanager.yml') | replace('__TELEGRAM_BOT_TOKEN__', telegram_bot_token) }}"
+      no_log: true
+
+    - name: Push the notification configuration
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/mimirtool alertmanager load /etc/netlink-alertmanager.yml
+          --address=https://alertmanager-prod-eu-central-0.grafana.net
+          --id={{ grafana_cloud_user }}
+          --key={{ grafana_cloud_key }}
+      register: am_push
+      changed_when: am_push.rc == 0
+      no_log: true
+
+    - name: Push the alert rules
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/mimirtool rules load /etc/netlink-alerts.yml
+          --address={{ grafana_cloud_url | regex_replace('/api/prom/push$', '') }}
+          --id={{ grafana_cloud_user }}
+          --key={{ grafana_cloud_key }}
+      register: rules_push
+      changed_when: "'updating group' in (rules_push.stderr | default('')) or 'updating group' in (rules_push.stdout | default(''))"
+      no_log: true
 
   handlers:
     - name: reload systemd

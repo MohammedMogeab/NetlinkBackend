@@ -1,0 +1,195 @@
+# What wakes somebody at night. Everything else waits for morning.
+#
+# An alert without a runbook gets deleted or gets a runbook. An
+# alert that fires often gets ignored, and then the real one is
+# ignored with it.
+groups:
+  - name: netlink
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 2m
+        annotations:
+          summary: "{{ $labels.job }} is not answering"
+          runbook: "ssh in, docker compose ps, docker compose logs"
+
+      - alert: DiskFilling
+        expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.15
+        for: 10m
+        annotations:
+          summary: "Less than 15% disk left"
+          runbook: "docker system prune; check /var/log and WAL archive"
+
+      # PostgreSQL stops accepting writes when the disk fills.
+      # Catching it at 15% leaves hours, not minutes.
+      - alert: BackupStale
+        # The > 0 guard, for the same reason it is on the SMS
+        # gauges below: netlink_backup_last_success_timestamp is
+        # declared in internal/metrics and set by nothing, so it
+        # reads 0 and time() - 0 is fifty-six years. Without this,
+        # the rule fires permanently from the moment it is loaded.
+        #
+        # With it, the rule cannot fire at all until something
+        # populates that gauge. Say that plainly rather than take
+        # the silence for health: today the working backup alarm is
+        # /usr/local/bin/check-backup, in cron at 09:00. This rule
+        # is a second layer that is not carrying anything yet.
+        #
+        # pgbackrest runs on the host, so the API cannot know when
+        # a backup succeeded. The fix is a textfile the host writes
+        # and the agent reads, not a Go change. ROADMAP.md 1.9.
+        expr: netlink_backup_last_success_timestamp > 0
+                and time() - netlink_backup_last_success_timestamp > 172800
+        for: 1h
+        annotations:
+          summary: "No successful backup in 48 hours"
+          runbook: "deploy/RESTORE.md. Treat as urgent: there is no safety net right now."
+
+      - alert: AuthFailureSpike
+        expr: rate(netlink_auth_rejected_total[5m]) > 10
+        for: 10m
+        annotations:
+          summary: "Logins are failing far more than usual"
+          runbook: "Either somebody is guessing codes, or we broke something. Check which."
+
+      - alert: AccountingStalled
+        # Same guard, same reason. netlink_last_accounting_timestamp
+        # is declared and never set, so this fired permanently too.
+        # Inert until the AAA service starts recording it.
+        expr: netlink_last_accounting_timestamp > 0
+                and time() - netlink_last_accounting_timestamp > 300
+        for: 5m
+        annotations:
+          summary: "No accounting packet for 5 minutes"
+          runbook: "Customers may be using data we are not charging for. Check the tunnel."
+
+      - alert: LedgerDrift
+        expr: netlink_balance_reconciliation_drift != 0
+        for: 1h
+        annotations:
+          summary: "The ledger and the balances disagree"
+          runbook: "Money is wrong somewhere. Do not ignore. scripts/reconcile.sql"
+
+      # ─── What an operator invoices, against what we counted ────
+      #
+      # Never expected to be zero. A router counts bytes on its own
+      # interface, RADIUS counts what a session reported, and traffic
+      # before a customer logs in crosses the router belonging to no
+      # session at all. A few percent apart is normal.
+      #
+      # 5% is a starting guess, not a measured threshold. Raise or
+      # lower it once a few real months have been through — that is the
+      # whole reason the number lives here and not in the code.
+      #
+      # The `> 0` guard on the count is load-bearing, exactly as it is
+      # for the SMS gauges below. With no operator invoices recorded,
+      # the drift gauge sits at zero and means "nothing to compare",
+      # not "everything agrees" — and `!= ` style rules on a gauge that
+      # has never been set are how a team learns to ignore alerts.
+      - alert: OperatorClaimDrift
+        expr: netlink_operator_claim_drift_bps > 500
+                and netlink_operator_claims_recorded > 0
+        for: 6h
+        annotations:
+          summary: "An operator's invoice is more than 5% from our own count"
+          runbook: >-
+            Open that operator's statement and compare the day-by-day
+            breakdown with theirs. Check unattributed usage for the
+            month first: bytes we could not charge to a card are on
+            their invoice and not in our total, and a router sending
+            User-Name in an unexpected format is the usual cause.
+
+      # Issued months nobody has billed us for. Not urgent, and not
+      # silent either: an operator who never invoices is usually one
+      # who has stopped reading their own numbers, and the bill arrives
+      # eventually with several months on it.
+      # ─── Customers we decided to cut off and could not ─────────
+      #
+      # Every one of these is somebody using data on a card we have
+      # already stopped selling: a disabled card, or one whose validity
+      # ran out. The decision was made and the packet never reached the
+      # router — the tunnel, the router itself, or a shared secret that
+      # will not decrypt.
+      #
+      # Not zero-tolerance: a router rebooting will show up here for a
+      # minute or two, and the session ends on its own once the
+      # stale-session reaper notices it stopped reporting. Sustained is
+      # the signal.
+      - alert: SessionsNotCutOff
+        expr: netlink_sessions_undeliverable_disconnect > 0
+        for: 15m
+        annotations:
+          summary: "Sessions we decided to end are still running"
+          runbook: >-
+            These are customers using data on cards that should have
+            stopped. Find them with: SELECT id, router_id,
+            disconnect_reason, disconnect_result, disconnect_attempts
+            FROM sessions WHERE ended_at IS NULL AND
+            disconnect_requested_at IS NOT NULL AND disconnect_result
+            IS DISTINCT FROM 'acked'. A NULL result means the packet
+            never went out — check the tunnel to that router first.
+            'secret_unreadable' means PROVISION_VAULT_KEY cannot open
+            that router's secret, which needs re-enrolment.
+
+      - alert: OperatorClaimsMissing
+        expr: netlink_operator_claims_awaiting > 2
+        for: 24h
+        annotations:
+          summary: "Three or more issued statements have no operator invoice"
+          runbook: >-
+            `netlinkctl statement list` and look for months with no
+            claim. Chase the operator, then record what they send with
+            `netlinkctl statement claim`.
+
+      # ─── The SMS gateway is an Android phone ──────────────────
+      #
+      # It holds the SIM and sends every one-time code. When it stops,
+      # registration stops for the whole country and NOTHING else
+      # looks wrong: the API answers 200, sends "succeed" because the
+      # gateway accepted them, and the messages sit in a queue.
+      #
+      # These two alerts are the only thing that notices.
+      #
+      # The `> 0` guard is load-bearing. A fresh process exports this
+      # gauge as zero, and a server with no SMS gateway configured —
+      # staging, today — leaves it there for ever. Without the guard
+      # `time() - 0` is fifty years and the alert screams permanently,
+      # which is how a team learns to ignore an alert.
+      - alert: SMSGatewayOffline
+        expr: netlink_sms_gateway_last_seen_timestamp > 0 and time() - netlink_sms_gateway_last_seen_timestamp > 900
+        for: 10m
+        annotations:
+          summary: "The SMS gateway phone has not asked for work in 15 minutes"
+          runbook: >-
+            No customer can register while this is true, and the API
+            looks healthy. Check the phone: powered on, charged, data
+            or wifi working, httpSMS app running and logged in. Then
+            check https://sms.sstd.cc. Queued messages send themselves
+            once it comes back.
+
+      # The other half. If we cannot reach the gateway at all, the
+      # gauge above is not being updated, so it stays fresh-looking
+      # and SMSGatewayOffline cannot fire. This is what covers that.
+      - alert: SMSGatewayUnreachable
+        expr: increase(netlink_sms_gateway_check_errors_total[15m]) > 2
+        for: 15m
+        annotations:
+          summary: "Cannot ask the SMS gateway whether its phone is alive"
+          runbook: >-
+            Either sms.sstd.cc is down or our API key was refused.
+            While this is firing, SMSGatewayOffline is blind, so treat
+            it as the gateway being down until proven otherwise.
+
+      # Sending is failing outright — a refused key, or a number the
+      # gateway will not accept. Distinct from the two above: here we
+      # are reaching it and it is saying no.
+      - alert: SMSSendsFailing
+        expr: increase(netlink_sms_failed_total[15m]) > 3
+        for: 15m
+        annotations:
+          summary: "One-time codes are being refused by the SMS gateway"
+          runbook: >-
+            Check the API log for ErrGatewayAuth, which means
+            SMS_HTTPSMS_API_KEY is wrong or rotated, against
+            ErrRejected, which means the gateway would not accept the
+            destination number.

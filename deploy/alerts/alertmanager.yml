@@ -1,0 +1,73 @@
+# Who gets told, and how often.
+#
+# This is the half of alerting that is not about what is wrong. The rules in
+# netlink-alerts.yml decide that something is broken; this decides whether a
+# human ever hears about it.
+#
+# It is pushed to the Grafana Cloud Alertmanager, which is the one that
+# data-source-managed rules notify through — a different Alertmanager from
+# Grafana's built-in one, which is why a contact point configured in the
+# Grafana UI received nothing while these rules fired perfectly.
+#
+# Push it with deploy/alerts/push.sh. Never edit it in a web interface: this
+# file is the only copy, and a UI edit is a change nobody can review and
+# nobody can find again.
+#
+# __TELEGRAM_BOT_TOKEN__ is substituted at push time from
+# deploy/secrets/production.yaml, which is gitignored. The token must not
+# live here. Alertmanager rejects bot_token_file on this path, so the value
+# has to be inline in what is uploaded — which is exactly why what is
+# uploaded is generated rather than committed.
+
+route:
+  receiver: telegram
+
+  # Group by the alert's name, not by instance. Four routers going quiet at
+  # once is one incident and should be one message, not four.
+  group_by: ['alertname']
+
+  # Wait half a minute before sending the first message, in case more
+  # instances of the same alert are about to join it.
+  group_wait: 30s
+
+  # Then five minutes before sending an update about a group that has
+  # changed. Long enough that a flapping service does not become a
+  # conversation.
+  group_interval: 5m
+
+  # And four hours before saying the same thing again about something still
+  # broken. Short enough not to forget, long enough not to be ignored.
+  #
+  # This is the number that bit us: an alert fired into a contact point with
+  # no integrations, and would not have retried for four hours even after
+  # the integration was added.
+  repeat_interval: 4h
+
+receivers:
+  - name: telegram
+    telegram_configs:
+      - bot_token: __TELEGRAM_BOT_TOKEN__
+
+        # Negative because it is a group. If the group is ever upgraded to a
+        # supergroup this number changes, from -5315283198 to a -100... form,
+        # and alerts stop arriving with no error anywhere. First thing to
+        # check if they go quiet.
+        chat_id: -5315283198
+
+        # Tell us when it stops, too. An alert that only ever announces bad
+        # news leaves you not knowing whether anyone fixed it.
+        send_resolved: true
+
+        # No parse mode. Alert text contains runbook lines with underscores,
+        # brackets and SQL; in Markdown or HTML mode Telegram rejects the
+        # whole message as malformed and the alert is lost silently.
+        parse_mode: ''
+
+        # No custom message template. Alertmanager's default already
+        # carries the status, the alert name and the annotations.
+        #
+        # A Go template here would be rendered by Ansible on its way to the
+        # server, because doubled curly braces mean something to both Go and
+        # Jinja, and the one that wins is the one that corrupts the file.
+        # This comment originally demonstrated the problem by containing a
+        # pair of them.
