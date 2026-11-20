@@ -106,7 +106,9 @@ playbook, because it looks finished.
 | 1.9 | **Populate `netlink_backup_last_success_timestamp`** — host textfile, read by the agent | ☐ |
 | 1.10 | **Populate `netlink_last_accounting_timestamp`** in the AAA service | ☐ |
 | 1.11 | Investigate `SMSGatewayOffline`, which is firing and *has* its guard | ☐ |
-| 1.12 | **Contact points and notification policies as files** — the last thing configured by hand | ☐ |
+| 1.12 | Contact point as a file, pushed by Ansible | ☑ |
+| 1.13 | Severity on every rule, and a message that leads with the runbook | ☑ |
+| 1.14 | Route by severity — critical immediately, warning batched | ☐ |
 
 **1.5 took four wrong turns and the fifth was right.** `mimirtool rules
 load` against the stack's Mimir ruler works, but a free stack has no Mimir
