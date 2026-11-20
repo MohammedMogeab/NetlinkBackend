@@ -99,19 +99,27 @@ playbook, because it looks finished.
 | 1.2 | Grafana Alloy installed from Grafana's apt repo, running | ☑ |
 | 1.3 | Scraping host, `netlink-api:4000`, `netlink-aaa:4001` | ☑ |
 | 1.4 | remote_write to `prometheus-prod-58-prod-eu-central-0` | ☑ **proven in Explore** |
-| 1.5 | Load the fifteen rules into Grafana Cloud's ruler | ☐ **blocked** |
+| 1.5 | Push the rules from a file, no UI — Grafana `/api/convert/` | ☑ |
 | 1.6 | Stack `charmingmarsh1009`; URL, instance id and token in `production.yaml` | ☑ |
-| 1.7 | **Break something on purpose and watch an alert arrive** | ☑ fired 02:37:09 |
+| 1.7 | **Break something on purpose and watch an alert arrive** | ☑ delivered to Telegram, runbook and all |
 | 1.8 | Document both keys in `production.example.yaml` | ☑ |
 | 1.9 | **Populate `netlink_backup_last_success_timestamp`** — host textfile, read by the agent | ☐ |
 | 1.10 | **Populate `netlink_last_accounting_timestamp`** in the AAA service | ☐ |
 | 1.11 | Investigate `SMSGatewayOffline`, which is firing and *has* its guard | ☐ |
+| 1.12 | **Contact points and notification policies as files** — the last thing configured by hand | ☐ |
 
-**1.5 is the remaining blocker.** The rules sit in `/etc/netlink-alerts.yml`
-on the server, where nothing reads them. They belong in Grafana Cloud's
-ruler. `mimirtool rules load` is the normal way, and loading them from a
-laptop is the better design anyway — rules are control-plane configuration,
-not something a server should be pushing about itself.
+**1.5 took four wrong turns and the fifth was right.** `mimirtool rules
+load` against the stack's Mimir ruler works, but a free stack has no Mimir
+Alertmanager, so rules pushed there fire into nothing. Importing through the
+UI would have worked and would have made the UI the source of truth, which
+is the thing worth avoiding. Grafana's `/api/convert/` endpoint takes the
+same Prometheus YAML and produces Grafana-MANAGED rules, which notify
+through the built-in Alertmanager — the one that reaches Telegram. File in
+git, pushed by Ansible, nothing clicked.
+
+It needs a Grafana service account token rather than an access policy token,
+and `MIMIR_TENANT_ID=1` always, because against that address mimirtool is
+talking to Grafana and not to Mimir.
 
 **1.7 found three real bugs, which is why it is not ceremony.**
 

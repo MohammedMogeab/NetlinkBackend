@@ -21,7 +21,7 @@
         grafana_cloud_url is not defined or grafana_cloud_url | length == 0 or
         grafana_cloud_user is not defined or grafana_cloud_user | length == 0 or
         grafana_cloud_key is not defined or grafana_cloud_key | length == 0 or
-        telegram_bot_token is not defined or telegram_bot_token | length == 0
+        grafana_sa_token is not defined or grafana_sa_token | length == 0
 
     # This used to fetch node_exporter-1.8.2.linux-amd64.deb from GitHub.
     # That URL returns 404 and always has: the project ships tar.gz and has
@@ -392,40 +392,39 @@
         dest: /usr/local/bin/mimirtool
         mode: "0755"
 
-    # The bot token is substituted here rather than committed. Alertmanager
-    # rejects bot_token_file on this path, so the value has to be inline in
-    # what is uploaded — which is the reason what is uploaded is generated
-    # and only the template is in git.
-    - name: The notification configuration
-      ansible.builtin.copy:
-        dest: /etc/netlink-alertmanager.yml
-        owner: root
-        group: root
-        mode: "0600"
-        content: "{{ lookup('file', playbook_dir + '/../alerts/alertmanager.yml') | replace('__TELEGRAM_BOT_TOKEN__', telegram_bot_token) }}"
-      no_log: true
-
-    - name: Push the notification configuration
-      ansible.builtin.command:
-        cmd: >-
-          /usr/local/bin/mimirtool alertmanager load /etc/netlink-alertmanager.yml
-          --address=https://alertmanager-prod-eu-central-0.grafana.net
-          --id={{ grafana_cloud_user }}
-          --key={{ grafana_cloud_key }}
-      register: am_push
-      changed_when: am_push.rc == 0
-      no_log: true
-
+    # Rules are pushed to Grafana's /api/convert/ endpoint, which accepts
+    # Prometheus YAML and creates Grafana-MANAGED rules from it.
+    #
+    # That last word is the whole reason. Rules pushed to the stack's Mimir
+    # ruler notify through the Mimir Alertmanager, and a free stack does not
+    # have one — every tenant id was refused with "invalid authentication
+    # credentials", which reads like a bad token and is not. Grafana-managed
+    # rules notify through Grafana's built-in Alertmanager instead, which is
+    # the one that reaches Telegram.
+    #
+    # So the file in deploy/alerts stays the source of truth and nothing is
+    # configured by hand, which was the point.
+    #
+    # MIMIR_TENANT_ID is 1 and always 1: against /api/convert/ mimirtool is
+    # talking to Grafana, not to a Mimir instance.
     - name: Push the alert rules
       ansible.builtin.command:
-        cmd: >-
-          /usr/local/bin/mimirtool rules load /etc/netlink-alerts.yml
-          --address={{ grafana_cloud_url | regex_replace('/api/prom/push$', '') }}
-          --id={{ grafana_cloud_user }}
-          --key={{ grafana_cloud_key }}
+        cmd: /usr/local/bin/mimirtool rules load /etc/netlink-alerts.yml
+      environment:
+        MIMIR_ADDRESS: "https://charmingmarsh1009.grafana.net/api/convert/"
+        MIMIR_AUTH_TOKEN: "{{ grafana_sa_token }}"
+        MIMIR_TENANT_ID: "1"
       register: rules_push
-      changed_when: "'updating group' in (rules_push.stderr | default('')) or 'updating group' in (rules_push.stdout | default(''))"
+      changed_when: true
       no_log: true
+
+    # Where those alerts go is still set in Grafana's own notification
+    # configuration, by hand. That is the last piece of this system living
+    # only in a web interface, and it is the piece that silently swallowed
+    # every alert while the contact point was named "empty".
+    #
+    # Grafana's provisioning API can take contact points and notification
+    # policies as files too. ROADMAP 1.12.
 
   handlers:
     - name: reload systemd
