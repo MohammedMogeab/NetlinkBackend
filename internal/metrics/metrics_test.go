@@ -69,6 +69,24 @@ func TestEveryAlertNamesAMetricWeExport(t *testing.T) {
 		exported[n] = true
 	}
 
+	// Exported by the host rather than by this process. pgbackrest and
+	// WireGuard live on the machine, not inside the container, so the API
+	// has no way to see either; a root-owned script writes them to a file
+	// the agent reads.
+	//
+	// Read out of the script rather than listed here on purpose. A list
+	// would let the script stop producing a metric while this test kept
+	// agreeing that it existed, which is the precise failure this whole
+	// test was written to catch.
+	script := filepath.Join("..", "..", "deploy", "scripts", "netlink-textfile-metrics")
+	b, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatalf("cannot read %s: %v -- monitoring.yml alerts on metrics this script produces, so if it has moved the alerts are already broken", script, err)
+	}
+	for _, m := range regexp.MustCompile(`# TYPE (netlink_[a-z_]+)`).FindAllStringSubmatch(string(b), -1) {
+		exported[m[1]] = true
+	}
+
 	// Every netlink_* identifier that appears in an expr.
 	seen := map[string]bool{}
 	for _, m := range regexp.MustCompile(`netlink_[a-z_]+`).FindAllString(string(raw), -1) {
