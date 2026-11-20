@@ -75,6 +75,9 @@
                 - alert: ServiceDown
                   expr: up == 0
                   for: 2m
+                  # Nothing is answering. Customers are affected now.
+                  labels:
+                    severity: critical
                   annotations:
                     summary: "{{ '{{' }} $labels.job {{ '}}' }} is not answering"
                     runbook: "ssh in, docker compose ps, docker compose logs"
@@ -82,6 +85,9 @@
                 - alert: DiskFilling
                   expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.15
                   for: 10m
+                  # Hours of warning, not minutes. Fix it in the morning.
+                  labels:
+                    severity: warning
                   annotations:
                     summary: "Less than 15% disk left"
                     runbook: "docker system prune; check /var/log and WAL archive"
@@ -107,6 +113,9 @@
                   expr: netlink_backup_last_success_timestamp > 0
                           and time() - netlink_backup_last_success_timestamp > 172800
                   for: 1h
+                  # No safety net. The runbook says treat as urgent.
+                  labels:
+                    severity: critical
                   annotations:
                     summary: "No successful backup in 48 hours"
                     runbook: "deploy/RESTORE.md. Treat as urgent: there is no safety net right now."
@@ -114,6 +123,9 @@
                 - alert: AuthFailureSpike
                   expr: rate(netlink_auth_rejected_total[5m]) > 10
                   for: 10m
+                  # Either an attack or a regression. Needs eyes, not panic.
+                  labels:
+                    severity: warning
                   annotations:
                     summary: "Logins are failing far more than usual"
                     runbook: "Either somebody is guessing codes, or we broke something. Check which."
@@ -125,6 +137,9 @@
                   expr: netlink_last_accounting_timestamp > 0
                           and time() - netlink_last_accounting_timestamp > 300
                   for: 5m
+                  # Data is being used that nobody is charging for.
+                  labels:
+                    severity: critical
                   annotations:
                     summary: "No accounting packet for 5 minutes"
                     runbook: "Customers may be using data we are not charging for. Check the tunnel."
@@ -132,6 +147,9 @@
                 - alert: LedgerDrift
                   expr: netlink_balance_reconciliation_drift != 0
                   for: 1h
+                  # Money is wrong somewhere.
+                  labels:
+                    severity: critical
                   annotations:
                     summary: "The ledger and the balances disagree"
                     runbook: "Money is wrong somewhere. Do not ignore. scripts/reconcile.sql"
@@ -156,6 +174,9 @@
                   expr: netlink_operator_claim_drift_bps > 500
                           and netlink_operator_claims_recorded > 0
                   for: 6h
+                  # A billing disagreement, six hours old before it fires.
+                  labels:
+                    severity: warning
                   annotations:
                     summary: "An operator's invoice is more than 5% from our own count"
                     runbook: >-
@@ -184,6 +205,9 @@
                 - alert: SessionsNotCutOff
                   expr: netlink_sessions_undeliverable_disconnect > 0
                   for: 15m
+                  # Customers using data on cards we already disabled.
+                  labels:
+                    severity: critical
                   annotations:
                     summary: "Sessions we decided to end are still running"
                     runbook: >-
@@ -200,6 +224,9 @@
                 - alert: OperatorClaimsMissing
                   expr: netlink_operator_claims_awaiting > 2
                   for: 24h
+                  # Paperwork. Fires after a day.
+                  labels:
+                    severity: warning
                   annotations:
                     summary: "Three or more issued statements have no operator invoice"
                     runbook: >-
@@ -224,6 +251,9 @@
                 - alert: SMSGatewayOffline
                   expr: netlink_sms_gateway_last_seen_timestamp > 0 and time() - netlink_sms_gateway_last_seen_timestamp > 900
                   for: 10m
+                  # Nobody in the country can register.
+                  labels:
+                    severity: critical
                   annotations:
                     summary: "The SMS gateway phone has not asked for work in 15 minutes"
                     runbook: >-
@@ -239,6 +269,9 @@
                 - alert: SMSGatewayUnreachable
                   expr: increase(netlink_sms_gateway_check_errors_total[15m]) > 2
                   for: 15m
+                  # Blind to the gateway, so the alert above cannot fire.
+                  labels:
+                    severity: critical
                   annotations:
                     summary: "Cannot ask the SMS gateway whether its phone is alive"
                     runbook: >-
@@ -252,6 +285,9 @@
                 - alert: SMSSendsFailing
                   expr: increase(netlink_sms_failed_total[15m]) > 3
                   for: 15m
+                  # Some sends refused. Not all of them.
+                  labels:
+                    severity: warning
                   annotations:
                     summary: "One-time codes are being refused by the SMS gateway"
                     runbook: >-

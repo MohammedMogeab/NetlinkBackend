@@ -6,7 +6,7 @@
     "bottoken": "__TELEGRAM_BOT_TOKEN__",
     "chatid": "-5315283198",
     "parse_mode": "None",
-    "message": "{{ if eq .Status \"firing\" }}🔴 PROBLEM{{ else }}✅ FIXED{{ end }}\n{{ range .Alerts }}\n{{ .Labels.alertname }}\n{{ .Annotations.summary }}\n{{ if .Annotations.runbook }}\n→ {{ .Annotations.runbook }}\n{{ end }}{{ if .Labels.instance }}where: {{ .Labels.instance }}\n{{ end }}{{ end }}",
+    "message": "{{ if eq .Status \"resolved\" }}✅ RESOLVED{{ else if eq .CommonLabels.severity \"critical\" }}🔴 CRITICAL{{ else }}🟡 WARNING{{ end }} — {{ .CommonLabels.alertname }}\nnetlink-staging{{ if gt (len .Alerts) 1 }} · {{ len .Alerts }} affected{{ end }}\n\n{{ with (index .Alerts 0).Annotations.summary }}{{ . }}\n{{ end }}{{ if eq .Status \"firing\" }}{{ with (index .Alerts 0).Annotations.runbook }}\nWHAT TO DO\n{{ . }}\n{{ end }}{{ end }}\n{{ range .Alerts }}• {{ if .Labels.instance }}{{ .Labels.instance }}{{ else }}{{ .Labels.job }}{{ end }}{{ if .Labels.job }} · {{ .Labels.job }}{{ end }} · {{ if eq .Status \"resolved\" }}fixed {{ .EndsAt.Format \"15:04\" }}{{ else }}since {{ .StartsAt.Format \"15:04\" }}{{ end }} UTC\n{{ end }}{{ if eq .Status \"firing\" }}\nSilence 24h: {{ (index .Alerts 0).SilenceURL }}\n{{ end }}Open: {{ (index .Alerts 0).GeneratorURL }}",
     "disable_notifications": false,
     "disable_web_page_preview": true,
     "protect_content": false
