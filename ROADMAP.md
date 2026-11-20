@@ -101,14 +101,35 @@ playbook, because it looks finished.
 | 1.4 | remote_write to `prometheus-prod-58-prod-eu-central-0` | ☑ **proven in Explore** |
 | 1.5 | Load the fifteen rules into Grafana Cloud's ruler | ☐ **blocked** |
 | 1.6 | Stack `charmingmarsh1009`; URL, instance id and token in `production.yaml` | ☑ |
-| 1.7 | **Break something on purpose and watch an alert arrive** | ☐ |
+| 1.7 | **Break something on purpose and watch an alert arrive** | ☑ fired 02:37:09 |
 | 1.8 | Document both keys in `production.example.yaml` | ☑ |
+| 1.9 | **Populate `netlink_backup_last_success_timestamp`** — host textfile, read by the agent | ☐ |
+| 1.10 | **Populate `netlink_last_accounting_timestamp`** in the AAA service | ☐ |
+| 1.11 | Investigate `SMSGatewayOffline`, which is firing and *has* its guard | ☐ |
 
 **1.5 is the remaining blocker.** The rules sit in `/etc/netlink-alerts.yml`
 on the server, where nothing reads them. They belong in Grafana Cloud's
 ruler. `mimirtool rules load` is the normal way, and loading them from a
 laptop is the better design anyway — rules are control-plane configuration,
 not something a server should be pushing about itself.
+
+**1.7 found three real bugs, which is why it is not ceremony.**
+
+The canary fired exactly on time. It also revealed that `BackupStale` and
+`AccountingStalled` were firing permanently, because the gauges they read —
+`netlink_backup_last_success_timestamp` and `netlink_last_accounting_timestamp`
+— are declared in `internal/metrics` and **set by nothing**. `time() - 0` is
+fifty-six years. The author had anticipated this exact failure and guarded
+the SMS rules against it; these two were missed.
+
+Both now carry the guard, which stops the noise and makes them inert. That
+is an improvement and not a fix: an alert that cannot fire is not protection.
+1.9 and 1.10 are the real work, and until 1.9 lands the backup alarm that
+actually works is `/usr/local/bin/check-backup` in cron at 09:00.
+
+And the third bug: the contact point was named `empty` with no integrations,
+so the alert fired correctly and the message went nowhere. Everything
+upstream was green.
 
 **1.7 is the whole point.** An alert that has never fired is a hope, exactly
 like an untested backup. Stop a container and wait for the message.

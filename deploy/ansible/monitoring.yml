@@ -87,7 +87,23 @@
                 # PostgreSQL stops accepting writes when the disk fills.
                 # Catching it at 15% leaves hours, not minutes.
                 - alert: BackupStale
-                  expr: time() - netlink_backup_last_success_timestamp > 172800
+                  # The > 0 guard, for the same reason it is on the SMS
+                  # gauges below: netlink_backup_last_success_timestamp is
+                  # declared in internal/metrics and set by nothing, so it
+                  # reads 0 and time() - 0 is fifty-six years. Without this,
+                  # the rule fires permanently from the moment it is loaded.
+                  #
+                  # With it, the rule cannot fire at all until something
+                  # populates that gauge. Say that plainly rather than take
+                  # the silence for health: today the working backup alarm is
+                  # /usr/local/bin/check-backup, in cron at 09:00. This rule
+                  # is a second layer that is not carrying anything yet.
+                  #
+                  # pgbackrest runs on the host, so the API cannot know when
+                  # a backup succeeded. The fix is a textfile the host writes
+                  # and the agent reads, not a Go change. ROADMAP.md 1.9.
+                  expr: netlink_backup_last_success_timestamp > 0
+                          and time() - netlink_backup_last_success_timestamp > 172800
                   for: 1h
                   annotations:
                     summary: "No successful backup in 48 hours"
@@ -101,7 +117,11 @@
                     runbook: "Either somebody is guessing codes, or we broke something. Check which."
 
                 - alert: AccountingStalled
-                  expr: time() - netlink_last_accounting_timestamp > 300
+                  # Same guard, same reason. netlink_last_accounting_timestamp
+                  # is declared and never set, so this fired permanently too.
+                  # Inert until the AAA service starts recording it.
+                  expr: netlink_last_accounting_timestamp > 0
+                          and time() - netlink_last_accounting_timestamp > 300
                   for: 5m
                   annotations:
                     summary: "No accounting packet for 5 minutes"
