@@ -65,25 +65,62 @@ backups."
 
 ## Phase 1 — Find out when things break
 
-**This week. Costs nothing.**
+**This week. Two values. Costs nothing.**
 
-Today, if the API dies at 02:00, nobody learns about it until a customer
-complains. There is no monitoring, no alerting, no uptime check. The only
-automated alarm in the entire system is the 09:00 backup freshness check
-we are installing today.
+This phase was first written as "set up monitoring", which was wrong, and
+wrong in a way worth recording: `deploy/ansible/monitoring.yml` has existed
+since September and is better than what would have replaced it. It installs
+node_exporter, ships metrics **off** the server to Grafana Cloud, and loads
+fifteen alert rules that each carry a runbook.
 
-We are about to have excellent backups of a system that can be down for
-eight hours unnoticed. That is the wrong shape.
+Its own opening line is the argument for the design:
 
-| # | Task | Why |
+> *"Monitoring that lives on the machine it watches dies with it, and the
+> moment you most need to know what happened is the moment it stops being
+> able to tell you."*
+
+All seven custom metrics its rules reference already exist in the Go code —
+`netlink_backup_last_success_timestamp`, `netlink_auth_rejected_total`,
+`netlink_last_accounting_timestamp`, `netlink_balance_reconciliation_drift`,
+`netlink_operator_claim_drift_bps`, `netlink_sessions_undeliverable_disconnect`,
+`netlink_sms_gateway_last_seen_timestamp`. Checked, not assumed.
+
+So nothing here is a build. It is an account and two strings.
+
+| # | Task | Done |
 |---|---|---|
-| 1.1 | Uptime check on `/v1/meta/health`, alerting to phone | The single highest-value thing here |
-| 1.2 | Alert on: API down, RADIUS down, disk >80%, cert <14 days, backup stale | The five that have actually bitten people |
-| 1.3 | Grafana Cloud free tier, or Uptime Kuma on the box | `PLAN.md` already budgeted €0 for this in September |
-| 1.4 | Confirm the 09:00 backup alarm reaches a human, not just syslog | An alarm nobody receives is decoration |
+| 1.1 | Free Grafana Cloud account; take the remote-write URL and a token | ☐ |
+| 1.2 | `grafana_cloud_url` + `grafana_cloud_key` into `production.yaml` | ☐ |
+| 1.3 | Run `monitoring.yml` | ☐ |
+| 1.4 | Confirm an alert actually arrives — break something small on purpose | ☐ |
+| 1.5 | Document both keys in `production.example.yaml` | ☑ |
 
-`PLAN.md` line 279 budgeted `Monitoring (Grafana Cloud free) | €0`. It was
-never set up. It is free and it is two months overdue.
+1.5 was the real gap. The playbook refused to run with `grafana_cloud_url
+is not set` and nothing anywhere said where that value comes from. A
+playbook that stops with an error and no hint is a playbook nobody runs
+twice.
+
+**1.4 is not ceremony.** An alert that has never fired is a hope, the same
+way an untested backup is. Stop a container and watch for the message.
+
+### What it catches that a server check would not
+
+| Alert | Why it matters |
+|---|---|
+| `SMSGatewayOffline` | The SIM lives in an Android phone. When it stops, registration stops **countrywide** and nothing else looks wrong — the API answers 200 and codes queue silently |
+| `LedgerDrift` | *"Money is wrong somewhere. Do not ignore."* |
+| `SessionsNotCutOff` | Customers still using data on cards already disabled |
+| `OperatorClaimDrift` | An operator's invoice more than 5% from our own count |
+
+These are business alerts, not server alerts. They fire while everything
+looks healthy, which is exactly when nobody is looking.
+
+### The lesson, since it has now happened twice
+
+Backups: built in September, never given a Storage Box. Monitoring: built
+in September, never given an account. **Check what exists before building
+anything.** Both times the finished work was better than the replacement
+would have been, and both times the only thing missing was a credential.
 
 ---
 
@@ -307,7 +344,7 @@ future session proposes payment work as a next step.
 | Phase | What | When | Cost |
 |---|---|---|---|
 | 0 | Backups + a proven restore | today | €4/mo |
-| 1 | Monitoring and alerting | this week | €0 |
+| 1 | Monitoring — configure what September built | this week | €0 |
 | 2 | Secrets into sops, gitleaks in CI | this week | €0 |
 | 3 | Floating IP, snapshots, TTL, DNS name | next week | €5/mo |
 | 4 | A real production environment | a project | — |
