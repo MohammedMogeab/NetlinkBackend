@@ -48,6 +48,7 @@ func Render(c RouterConfig) (string, error) {
 
 	renderIdentity(w, c)
 	renderWireGuard(w, c)
+	renderSelfHeal(w, c)
 	renderFirewall(w, c)
 	renderRADIUS(w, c)
 	renderHotspot(w, c)
@@ -57,6 +58,61 @@ func Render(c RouterConfig) (string, error) {
 	w(":log info \"NetLink: configuration revision %d applied\"", c.Revision)
 
 	return b.String(), nil
+}
+
+// ─── Keeping the tunnel alive ────────────────────────────────────────────
+
+// renderSelfHeal writes a script and a scheduler that re-dial a silent tunnel.
+//
+// WireGuard resolves endpoint-address once, when the interface comes up, and
+// never retries. A router that reboots during a power cut — before its own
+// DNS is ready — comes back with no tunnel and stays that way. And the tunnel
+// is how anyone would have reached it to put that right, so the only
+// remaining tool is a car, and the router is in a shop in Taiz.
+//
+// Disabling and re-enabling the peer makes the endpoint be looked up again.
+// A five-minute check therefore turns "dead until somebody drives there" into
+// "dead for five minutes".
+//
+// It deliberately does not resolve the name itself. That would make the
+// script care whether the endpoint is a name or an address, and re-dialling
+// is the right answer in both cases. The less this knows, the less of it can
+// be wrong on a machine nobody can log in to.
+func renderSelfHeal(w func(string, ...any), c RouterConfig) {
+	w("# ── Keeping the tunnel alive ───────────────────────────────────")
+	w("# WireGuard looks up endpoint-address once, when the interface")
+	w("# comes up, and never tries again. A router that reboots during a")
+	w("# power cut — before its DNS is ready — comes back with no tunnel")
+	w("# and stays that way. The tunnel is also how we would reach it to")
+	w("# fix that, so without this the next step is a car.")
+	w("#")
+	w("# Every five minutes: if the last handshake is older than five")
+	w("# minutes, re-dial. Disabling and enabling the peer forces the")
+	w("# endpoint to be looked up again.")
+	w("#")
+	w("# When the tunnel is healthy this reads one property and stops.")
+	w("/system script")
+	w("remove [find comment=%q]", tag)
+	w("add name=\"netlink-heal\" comment=%q policy=read,write,test source={", tag)
+	w("    :local peer [/interface/wireguard/peers find comment=%q]", tag)
+	w("    :if ([:len $peer] > 0) do={")
+	w("        :local hs [/interface/wireguard/peers get $peer last-handshake]")
+	w("        :if ([:typeof $hs] = \"nothing\" or $hs > 5m) do={")
+	w("            /interface/wireguard/peers disable $peer")
+	w("            :delay 2s")
+	w("            /interface/wireguard/peers enable $peer")
+	w("            :log warning \"NetLink: tunnel silent, re-dialling the server\"")
+	w("        }")
+	w("    }")
+	w("}")
+	w("")
+	w("# The scheduler that runs it. interval, not a start time, so it")
+	w("# survives a reboot without anybody setting a clock.")
+	w("/system scheduler")
+	w("remove [find comment=%q]", tag)
+	w("add name=\"netlink-heal\" comment=%q interval=5m \\", tag)
+	w("    on-event=\"netlink-heal\" policy=read,write,test")
+	w("")
 }
 
 // ─── Identity ────────────────────────────────────────────────────────────

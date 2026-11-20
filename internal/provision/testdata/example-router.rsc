@@ -61,6 +61,40 @@ add address=10.77.0.9/32 interface="wg-netlink" comment="NetLink"
 remove [find comment="NetLink"]
 add dst-address=10.77.0.1/32 gateway="wg-netlink" comment="NetLink"
 
+# ── Keeping the tunnel alive ───────────────────────────────────
+# WireGuard looks up endpoint-address once, when the interface
+# comes up, and never tries again. A router that reboots during a
+# power cut — before its DNS is ready — comes back with no tunnel
+# and stays that way. The tunnel is also how we would reach it to
+# fix that, so without this the next step is a car.
+#
+# Every five minutes: if the last handshake is older than five
+# minutes, re-dial. Disabling and enabling the peer forces the
+# endpoint to be looked up again.
+#
+# When the tunnel is healthy this reads one property and stops.
+/system script
+remove [find comment="NetLink"]
+add name="netlink-heal" comment="NetLink" policy=read,write,test source={
+    :local peer [/interface/wireguard/peers find comment="NetLink"]
+    :if ([:len $peer] > 0) do={
+        :local hs [/interface/wireguard/peers get $peer last-handshake]
+        :if ([:typeof $hs] = "nothing" or $hs > 5m) do={
+            /interface/wireguard/peers disable $peer
+            :delay 2s
+            /interface/wireguard/peers enable $peer
+            :log warning "NetLink: tunnel silent, re-dialling the server"
+        }
+    }
+}
+
+# The scheduler that runs it. interval, not a start time, so it
+# survives a reboot without anybody setting a clock.
+/system scheduler
+remove [find comment="NetLink"]
+add name="netlink-heal" comment="NetLink" interval=5m \
+    on-event="netlink-heal" policy=read,write,test
+
 # ── Firewall ───────────────────────────────────────────────────
 # Routers sit in shops we do not control, and physical access to one
 # is realistic. If another router is compromised, it must not be
