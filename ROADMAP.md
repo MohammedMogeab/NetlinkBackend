@@ -65,43 +65,47 @@ backups."
 
 ## Phase 1 — Find out when things break
 
-**This week. Two values. Costs nothing.**
+**This week. Half a day, not twenty minutes. Costs nothing.**
 
-This phase was first written as "set up monitoring", which was wrong, and
-wrong in a way worth recording: `deploy/ansible/monitoring.yml` has existed
-since September and is better than what would have replaced it. It installs
-node_exporter, ships metrics **off** the server to Grafana Cloud, and loads
-fifteen alert rules that each carry a runbook.
+This phase has now been described wrongly twice, so here is what was
+actually checked.
 
-Its own opening line is the argument for the design:
+`deploy/ansible/monitoring.yml` has existed since September and contains
+**fifteen alert rules, each with a runbook** — the genuinely hard part, and
+better than anything that would have replaced it. Its design is right too:
+metrics leave the server, because
 
 > *"Monitoring that lives on the machine it watches dies with it, and the
 > moment you most need to know what happened is the moment it stops being
 > able to tell you."*
 
-All seven custom metrics its rules reference already exist in the Go code —
-`netlink_backup_last_success_timestamp`, `netlink_auth_rejected_total`,
-`netlink_last_accounting_timestamp`, `netlink_balance_reconciliation_drift`,
-`netlink_operator_claim_drift_bps`, `netlink_sessions_undeliverable_disconnect`,
-`netlink_sms_gateway_last_seen_timestamp`. Checked, not assumed.
+All seven custom metrics the rules name exist in the Go code. Verified.
 
-So nothing here is a build. It is an account and two strings.
+**But the pipeline underneath them does not exist.** All three tasks in that
+playbook are inert:
+
+| Task | What it actually does |
+|---|---|
+| Install the agent | Fetches a `.deb` that 404s — node_exporter ships `.tar.gz` only. `failed_when: false` makes it pass silently |
+| Alert rules | Writes `/etc/netlink-alerts.yml`, which nothing reads. Rules belong in Grafana Cloud |
+| Ship metrics off | Writes credentials to `/etc/netlink-monitoring.env`, which nothing reads. No agent, no scrape config, no remote_write |
+
+The playbook runs green and monitors nothing. That is worse than no
+playbook, because it looks finished.
 
 | # | Task | Done |
 |---|---|---|
-| 1.1 | Free Grafana Cloud account; take the remote-write URL and a token | ☐ |
-| 1.2 | `grafana_cloud_url` + `grafana_cloud_key` into `production.yaml` | ☐ |
-| 1.3 | Run `monitoring.yml` | ☐ |
-| 1.4 | Confirm an alert actually arrives — break something small on purpose | ☐ |
-| 1.5 | Document both keys in `production.example.yaml` | ☑ |
+| 1.1 | Install node_exporter for real — `prometheus-node-exporter` from apt | ☐ |
+| 1.2 | Install a shipping agent (Grafana Alloy) with a working config | ☐ |
+| 1.3 | Scrape node_exporter **and** the API's own `/metrics` | ☐ |
+| 1.4 | remote_write to Grafana Cloud | ☐ |
+| 1.5 | Load the fifteen rules into Grafana Cloud — `mimirtool rules load` | ☐ |
+| 1.6 | Free Grafana Cloud account; URL + token into `production.yaml` | ☐ |
+| 1.7 | **Break something on purpose and watch an alert arrive** | ☐ |
+| 1.8 | Document both keys in `production.example.yaml` | ☑ |
 
-1.5 was the real gap. The playbook refused to run with `grafana_cloud_url
-is not set` and nothing anywhere said where that value comes from. A
-playbook that stops with an error and no hint is a playbook nobody runs
-twice.
-
-**1.4 is not ceremony.** An alert that has never fired is a hope, the same
-way an untested backup is. Stop a container and watch for the message.
+**1.7 is the whole point.** An alert that has never fired is a hope, exactly
+like an untested backup. Stop a container and wait for the message.
 
 ### What it catches that a server check would not
 
@@ -112,17 +116,20 @@ way an untested backup is. Stop a container and watch for the message.
 | `SessionsNotCutOff` | Customers still using data on cards already disabled |
 | `OperatorClaimDrift` | An operator's invoice more than 5% from our own count |
 
-These are business alerts, not server alerts. They fire while everything
-looks healthy, which is exactly when nobody is looking.
+These fire while everything looks healthy, which is exactly when nobody is
+looking. Keep all fifteen; only the plumbing is missing.
 
-### The lesson, since it has now happened twice
+### Two lessons, both learned the hard way today
 
-Backups: built in September, never given a Storage Box. Monitoring: built
-in September, never given an account. **Check what exists before building
-anything.** Both times the finished work was better than the replacement
-would have been, and both times the only thing missing was a credential.
+**Check what exists before building.** Backups were written in September and
+never given a Storage Box. The alert rules were written in September and are
+better than a replacement would have been.
 
----
+**But "it exists" is not "it works."** The same instinct that saved the
+backup work nearly shipped a monitoring system that installs nothing. The
+backups were only believed after a restore returned 23 users, 39 orders and
+27 payments. Monitoring gets believed when an alert arrives on a phone, and
+not before.
 
 ## Phase 2 — Secrets
 
@@ -344,7 +351,7 @@ future session proposes payment work as a next step.
 | Phase | What | When | Cost |
 |---|---|---|---|
 | 0 | Backups + a proven restore | today | €4/mo |
-| 1 | Monitoring — configure what September built | this week | €0 |
+| 1 | Monitoring — rules exist, the pipeline does not | this week | €0 |
 | 2 | Secrets into sops, gitleaks in CI | this week | €0 |
 | 3 | Floating IP, snapshots, TTL, DNS name | next week | €5/mo |
 | 4 | A real production environment | a project | — |
