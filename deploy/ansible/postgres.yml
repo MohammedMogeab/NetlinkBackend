@@ -359,6 +359,11 @@
           repo1-sftp-host-user={{ backup_user }}
           repo1-sftp-host-port={{ backup_port }}
 
+          # Mandatory for an sftp repository, even though the host key is
+          # checked against known_hosts rather than a fingerprint. pgbackrest
+          # refuses to run any command without it — stanza-create included.
+          repo1-sftp-host-key-hash-type=sha256
+
           # The postgres user's own key, created above. The public half is
           # named too: pgbackrest requires it unless it was built against
           # OpenSSL, and naming it costs nothing either way.
@@ -368,7 +373,12 @@
           # a changed host key stops the backup instead of being accepted.
           repo1-sftp-private-key-file={{ pg_home }}/.ssh/id_ed25519
           repo1-sftp-public-key-file={{ pg_home }}/.ssh/id_ed25519.pub
-          repo1-path=/backup/netlink
+          # Rooted in /home, which is where a Hetzner Storage Box puts you and
+          # the only place the account may write. An absolute path at the
+          # filesystem root is refused — and pgbackrest 2.59.1 answers that
+          # refusal with a segfault rather than an error, so the symptom is a
+          # two-minute hang and signal 11, not "permission denied".
+          repo1-path=/home/backup/netlink
           repo1-retention-full=4
           repo1-retention-diff=14
 
