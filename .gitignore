@@ -133,5 +133,11 @@ deploy/secrets/*
 !deploy/secrets/*.example.yaml
 !deploy/secrets/README.md
 
+# And the encrypted ones, which is the entire point: an encrypted secret in
+# git is what makes a lost laptop an inconvenience rather than the end of the
+# deployment. Only *.sops.yaml — the plaintext name stays ignored above, so a
+# decrypt-in-place can never be committed by accident.
+!deploy/secrets/*.sops.yaml
+
 # Per-machine editor state: paths that only exist on one workstation.
 .claude/settings.local.json
