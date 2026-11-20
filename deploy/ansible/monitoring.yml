@@ -92,6 +92,63 @@
                     summary: "Less than 15% disk left"
                     runbook: "docker system prune; check /var/log and WAL archive"
 
+                # ─── The tunnels to the shops ──────────────────────────────
+                #
+                # PLAN.md asked for "router offline, tunnel down" in September
+                # and nothing was built. The tunnels then went down on 27
+                # October and nobody found out for 24 days. These two rules
+                # are that gap closed.
+                #
+                # A live tunnel handshakes about every two minutes —
+                # persistent-keepalive is 25s — so ten minutes of silence is
+                # not a quiet router, it is a dead one.
+                #
+                # The > 0 guard is load-bearing here for the same reason as
+                # everywhere else: a peer that has never connected reads 0,
+                # and time() - 0 is fifty-six years. That case is real and
+                # gets its own rule below rather than being swept into this
+                # one, because "it broke" and "it never worked" are different
+                # problems with different answers.
+                - alert: TunnelDown
+                  expr: netlink_wg_last_handshake_timestamp > 0
+                          and time() - netlink_wg_last_handshake_timestamp > 600
+                  for: 5m
+                  # Nobody at that site can get online. Customers are
+                  # affected right now.
+                  labels:
+                    severity: critical
+                  annotations:
+                    summary: "The tunnel to a router has been silent for more than 10 minutes"
+                    runbook: >-
+                      Nobody at that site can be authenticated while this is
+                      true, and the router cannot be reached remotely either,
+                      because the tunnel is how you reach it. Check power and
+                      internet at the shop first. On the server, sudo wg show
+                      gives the last handshake per peer; the label on this
+                      alert is the peer's tunnel address. If the server's
+                      public address has changed, the router will not recover
+                      on its own: RouterOS resolves the endpoint once when the
+                      interface comes up and never retries.
+
+                # Enrolled and never once connected. Different from the above:
+                # this is a setup that was not finished, not a service that
+                # failed. An hour of patience before saying so, because a
+                # router being configured will sit here legitimately.
+                - alert: TunnelNeverConnected
+                  expr: netlink_wg_last_handshake_timestamp == 0
+                  for: 1h
+                  labels:
+                    severity: warning
+                  annotations:
+                    summary: "A router was enrolled but has never completed a handshake"
+                    runbook: >-
+                      The peer exists on the server and the router has never
+                      answered. Either the configuration was generated and
+                      never applied to the router, or it was applied and the
+                      router cannot reach the server — a firewall in the way,
+                      or the wrong endpoint. Compare the generated .rsc with
+                      what is actually on the router.
+
                 # PostgreSQL stops accepting writes when the disk fills.
                 # Catching it at 15% leaves hours, not minutes.
                 - alert: BackupStale
@@ -357,7 +414,18 @@
         content: |
           // Managed by Ansible. Edits here are overwritten.
 
-          prometheus.exporter.unix "host" { }
+          // The textfile collector, not the built-in wireguard one.
+          //
+          // Alloy runs as the alloy user, and `wg show` answers it with
+          // "Operation not permitted", so that collector reads nothing.
+          // Granting the monitoring agent CAP_NET_ADMIN to obtain one gauge
+          // is the wrong trade: a root-owned script writes the numbers to a
+          // file, and Alloy reads the file as nobody in particular.
+          prometheus.exporter.unix "host" {
+            textfile {
+              directory = "/var/lib/alloy/textfile"
+            }
+          }
 
           prometheus.scrape "host" {
             targets         = prometheus.exporter.unix.host.targets
@@ -408,6 +476,45 @@
     - name: Say what it found
       ansible.builtin.debug:
         msg: "{{ alloy_proof.stdout_lines | default(['Alloy is not answering on 12345 yet — give it a minute, then re-run.']) }}"
+
+    # ─── Numbers only root can read ──────────────────────────────────────
+    #
+    # Two gauges nothing else in the system can produce.
+    #
+    # The WireGuard handshake ages answer "is the tunnel to that shop alive",
+    # which PLAN.md asked for in September and nothing has ever answered. The
+    # tunnels were down for 24 days before a person noticed.
+    #
+    # The backup timestamp is the one BackupStale reads, and which the API
+    # cannot know because pgbackrest runs on the host rather than in it.
+
+    - name: Somewhere for the textfile metrics
+      ansible.builtin.file:
+        path: /var/lib/alloy/textfile
+        state: directory
+        owner: root
+        group: alloy
+        mode: "0750"
+
+    # src:, not content:, so the script is a file in the repository that can
+    # be read and run on its own rather than a string inside a playbook.
+    - name: The metrics only root can collect
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../scripts/netlink-textfile-metrics"
+        dest: /usr/local/bin/netlink-textfile-metrics
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Collect them every minute
+      ansible.builtin.cron:
+        name: netlink textfile metrics
+        job: /usr/local/bin/netlink-textfile-metrics >/dev/null 2>&1
+
+    - name: Collect once now, so the alerts have something to read
+      ansible.builtin.command:
+        cmd: /usr/local/bin/netlink-textfile-metrics
+      changed_when: true
 
     # ─── Rules and routing, pushed from files ────────────────────────────
     #
