@@ -6,4 +6,14 @@
 creation_rules:
   - path_regex: deploy/secrets/.*\.yaml$
     age: >-
-      age1exampleexampleexampleexampleexampleexampleexampleexamplexxxxx
+      age15sk36q40pqc55xr5wm67j4ftw69743ft3ns60uqdj5gaezh82uzqnxjlf5
+
+# This held a placeholder key — age1exampleexample… — from September until
+# 20 November 2026. Nothing was ever encrypted with it, so the whole scheme
+# described in deploy/secrets/README.md existed on paper only, and the real
+# secrets sat in plaintext on one laptop the entire time.
+#
+# The private half lives in ~/.config/sops/age/keys.txt and nowhere else in
+# this repository. Losing it means losing the ability to read these files;
+# it belongs in a password manager and on paper, like the three keys the
+# README already names.
