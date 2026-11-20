@@ -21,7 +21,8 @@
         grafana_cloud_url is not defined or grafana_cloud_url | length == 0 or
         grafana_cloud_user is not defined or grafana_cloud_user | length == 0 or
         grafana_cloud_key is not defined or grafana_cloud_key | length == 0 or
-        grafana_sa_token is not defined or grafana_sa_token | length == 0
+        grafana_sa_token is not defined or grafana_sa_token | length == 0 or
+        telegram_bot_token is not defined or telegram_bot_token | length == 0
 
     # This used to fetch node_exporter-1.8.2.linux-amd64.deb from GitHub.
     # That URL returns 404 and always has: the project ships tar.gz and has
@@ -418,13 +419,44 @@
       changed_when: true
       no_log: true
 
-    # Where those alerts go is still set in Grafana's own notification
-    # configuration, by hand. That is the last piece of this system living
-    # only in a web interface, and it is the piece that silently swallowed
-    # every alert while the contact point was named "empty".
+    # ─── Where the alerts go, also from a file ───────────────────────────
     #
-    # Grafana's provisioning API can take contact points and notification
-    # policies as files too. ROADMAP 1.12.
+    # This was the last thing configured by hand, and it is the piece that
+    # silently swallowed every alert while the contact point was named
+    # "empty". Now it is deploy/alerts/contact-point.json.
+    #
+    # copy with src:, not content:, because the file holds a Go message
+    # template. Ansible renders doubled curly braces on the way past, and
+    # content: would eat the template before Grafana ever saw it.
+    - name: The contact point
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../alerts/contact-point.json"
+        dest: /etc/netlink-contact-point.json
+        owner: root
+        group: root
+        mode: "0600"
+
+    # The token is put in on the server, so it is never in a committed file
+    # and never in an Ansible task argument that could be logged.
+    - name: Push the contact point
+      ansible.builtin.shell:
+        cmd: >-
+          sed "s|__TELEGRAM_BOT_TOKEN__|${BOT_TOKEN}|" /etc/netlink-contact-point.json
+          > /tmp/cp.json
+          && curl -fsS -X PUT
+          -H "Authorization: Bearer ${GRAFANA_TOKEN}"
+          -H "Content-Type: application/json"
+          -H "X-Disable-Provenance: true"
+          --data-binary @/tmp/cp.json
+          "${GRAFANA_URL}/api/v1/provisioning/contact-points/ag4tyahgdnda8d";
+          rc=$?; rm -f /tmp/cp.json; exit $rc
+      environment:
+        BOT_TOKEN: "{{ telegram_bot_token }}"
+        GRAFANA_TOKEN: "{{ grafana_sa_token }}"
+        GRAFANA_URL: "https://charmingmarsh1009.grafana.net"
+      register: cp_push
+      changed_when: cp_push.rc == 0
+      no_log: true
 
   handlers:
     - name: reload systemd

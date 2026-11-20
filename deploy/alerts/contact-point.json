@@ -1,0 +1,15 @@
+{
+  "uid": "ag4tyahgdnda8d",
+  "name": "team-telegram",
+  "type": "telegram",
+  "settings": {
+    "bottoken": "__TELEGRAM_BOT_TOKEN__",
+    "chatid": "-5315283198",
+    "parse_mode": "None",
+    "message": "{{ if eq .Status \"firing\" }}🔴 PROBLEM{{ else }}✅ FIXED{{ end }}\n{{ range .Alerts }}\n{{ .Labels.alertname }}\n{{ .Annotations.summary }}\n{{ if .Annotations.runbook }}\n→ {{ .Annotations.runbook }}\n{{ end }}{{ if .Labels.instance }}where: {{ .Labels.instance }}\n{{ end }}{{ end }}",
+    "disable_notifications": false,
+    "disable_web_page_preview": true,
+    "protect_content": false
+  },
+  "disableResolveMessage": false
+}
