@@ -1,0 +1,56 @@
+#!/bin/bash
+# Numbers that only root can read, written where Alloy can read them.
+#
+# Alloy runs as the alloy user. `wg show` answers it with "Operation not
+# permitted", so the built-in wireguard collector produces nothing at all.
+# The alternative was granting the monitoring agent CAP_NET_ADMIN, which is a
+# large permission to buy one gauge. This script runs as root from cron,
+# writes a plain text file, and Alloy reads the file as nobody in particular.
+#
+# It also carries the backup timestamp. internal/metrics declares
+# netlink_backup_last_success_timestamp and sets it nowhere, because the API
+# runs in a container and pgbackrest runs on the host — the API has no way to
+# know when a backup succeeded. Until this file existed, BackupStale was a
+# rule reading a gauge that was always zero.
+#
+# Managed by Ansible. Edits here are overwritten.
+
+set -uo pipefail
+
+DIR=/var/lib/alloy/textfile
+OUT="$DIR/netlink.prom"
+TMP="$DIR/netlink.prom.tmp"
+IF=wg-netlink
+
+# Everything is written to TMP and moved into place in one step. A scrape
+# that catches a half-written file reports nonsense rather than nothing, and
+# nonsense is much harder to notice than a gap.
+{
+  echo "# HELP netlink_wg_last_handshake_timestamp Unix time of a WireGuard peer's last handshake. 0 means never."
+  echo "# TYPE netlink_wg_last_handshake_timestamp gauge"
+
+  # In `wg show dump`, field 4 is allowed-ips and field 5 is the latest
+  # handshake as a unix time — 0 for a peer that has never completed one.
+  # Labelled by allowed-ips because that is one router's tunnel address, and
+  # the only identifier here that a person reading an alert recognises.
+  wg show "$IF" dump 2>/dev/null | tail -n +2 | awk -F'\t' '{ printf "netlink_wg_last_handshake_timestamp{peer=\"%s\"} %s\n", $4, $5 }'
+
+  echo "# HELP netlink_wg_peers Number of configured WireGuard peers."
+  echo "# TYPE netlink_wg_peers gauge"
+  echo "netlink_wg_peers $(wg show "$IF" dump 2>/dev/null | tail -n +2 | wc -l)"
+
+  # The newest successful backup, straight from pgbackrest.
+  #
+  # Zero when there is none, which matters: the > 0 guard on BackupStale
+  # depends on it, and without that a server with no repository at all would
+  # report a backup fifty-six years old and scream for ever.
+  ts=0
+  if command -v pgbackrest >/dev/null 2>&1; then
+    ts=$(sudo -u postgres pgbackrest --stanza=netlink --output=json info 2>/dev/null | python3 -c "import sys,json;d=json.load(sys.stdin);print(max((b['timestamp']['stop'] for s in d for b in s.get('backup',[])), default=0))" 2>/dev/null || echo 0)
+  fi
+  echo "# HELP netlink_backup_last_success_timestamp Unix time of the last successful backup."
+  echo "# TYPE netlink_backup_last_success_timestamp gauge"
+  echo "netlink_backup_last_success_timestamp ${ts:-0}"
+} > "$TMP" && mv "$TMP" "$OUT"
+
+chmod 0644 "$OUT"
