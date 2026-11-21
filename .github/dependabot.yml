@@ -1,0 +1,59 @@
+# What to tell us about, and how often.
+#
+# govulncheck already fails CI on a Go vulnerability that is actually
+# reachable from our code, and Trivy fails the build on a CRITICAL or HIGH in
+# an image. Both answer "is something exploitable right now".
+#
+# This answers a different question: what has moved on since we last looked.
+# A dependency nobody updates for a year is not safe because it is quiet — it
+# is one disclosure away from being urgent, on a day of somebody else's
+# choosing.
+#
+# Weekly, on Monday. Daily turns the pull request list into noise and the
+# noise into a habit of closing them unread, which is worse than monthly.
+# Monday because a dependency bump is a Monday job, not a Friday one.
+
+version: 2
+
+updates:
+  # ─── The backend ────────────────────────────────────────────────────────
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      # One pull request for the patch bumps rather than nine. They are
+      # almost always safe and almost never interesting, and reviewing them
+      # one at a time is how people stop reviewing them.
+      go-patch:
+        update-types: [patch]
+    commit-message:
+      prefix: "deps"
+
+  # ─── The container images ───────────────────────────────────────────────
+  #
+  # The Go base image is where a CVE lands without anything in go.mod
+  # changing. Trivy catches it at build time; this catches it before someone
+  # has to wonder why the build went red.
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "deps"
+
+  # ─── The workflows themselves ───────────────────────────────────────────
+  #
+  # Third-party actions run with access to this repository and its secrets.
+  # They are dependencies with more privilege than anything in go.mod, and
+  # they are the ones nobody thinks of as dependencies at all.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "ci"

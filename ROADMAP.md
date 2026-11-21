@@ -170,46 +170,41 @@ not before.
 
 ## Phase 2 — Secrets
 
-**This week.**
+**Done, 20 November 2026.**
 
-`PLAN.md` chose this in September: *"SOPS + age. Secrets are in git, but
-encrypted. If someone steals the git repository, he gets nothing."*
-`deploy/secrets/README.md` documents the whole scheme. Neither was ever
-executed.
+`.sops.yaml` held a placeholder key — `age1exampleexample…` — from September
+until today, so nothing was ever encrypted with it. The scheme
+`deploy/secrets/README.md` describes existed on paper, and every key in the
+system sat in plaintext on one laptop. A dead laptop meant no Ansible, no
+rebuild, and no way to read the backups in Helsinki. That was a worse failure
+than losing the server.
 
-What is true today:
+| # | Task | Done |
+|---|---|---|
+| 2.1 | Real age keypair; public half in `.sops.yaml` | ☑ |
+| 2.2 | `production.sops.yaml` encrypted and committed | ☑ 21 keys verified |
+| 2.3 | Four stale plaintext `.bak` copies deleted | ☑ |
+| 2.4 | Only `*.sops.yaml` un-ignored; plaintext name still refused | ☑ |
+| 2.5 | `deploy/ansible/run` — decrypt, run, shred | ☑ |
+| 2.6 | Plaintext `production.yaml` removed entirely | ☑ |
+| 2.7 | `gitleaks` in CI | ☑ **already existed since September** |
+| 2.8 | Escrow the unrecoverable keys | ☑ |
+| 2.9 | Record when each key was made, and a rotation policy | ☐ |
 
-- `.sops.yaml` holds a placeholder: `age1exampleexampleexample…`
-- `sops` and `age` are not installed
-- `production.yaml` is plaintext
-- **five stale plaintext copies** sit beside it from October
-- nothing in CI scans for a committed secret — `.gitignore` is the only control
+**The trap worth remembering:** a sops-encrypted YAML file is still valid
+YAML. Handing it straight to `ansible-playbook` does not fail — Ansible loads
+it and gives every service a literal `ENC[AES256_GCM,data:…]`. The deploy
+reports success and the system breaks in a way that reads like an application
+bug. That is why `./run` exists and why nothing should bypass it.
 
-Nothing has leaked. Only `README.md` and `production.example.yaml` were
-ever committed, and no commit contains any key. The gitignore held for two
-months. It is still only one control.
+`./run` itself shipped with the bug it was written to prevent: it ended in
+`exec ansible-playbook`, and `exec` replaces the shell, so the cleanup trap
+never fired and a plaintext copy of all 21 secrets stayed in `/tmp` after
+every run. One test caught it.
 
-| # | Task |
-|---|---|
-| 2.1 | Generate a real age keypair; public half into `.sops.yaml` |
-| 2.2 | Encrypt `production.yaml` with sops; commit the encrypted file |
-| 2.3 | Delete the five `.bak` files |
-| 2.4 | Split `staging.yaml` / `production.yaml` so a staging run cannot reach production keys |
-| 2.5 | Escrow `code_hmac_key`, `code_vault_key`, `backup_repo_password` — password manager **and** paper |
-| 2.6 | `gitleaks` in CI on both repos |
-| 2.7 | De-duplicate the four SMS keys in `production.yaml` (lines 20 and 59–66) |
-| 2.8 | Record when each key was created, and a rotation policy |
-
-**2.2 is the one that matters.** Encrypted secrets in git mean a dead
-laptop is an inconvenience. Today a dead laptop means you cannot run
-Ansible at all — and therefore cannot rebuild the server.
-
-**Do not rotate `code_hmac_key` or `code_vault_key` casually.** Every
-card's stored values derive from them. Rotation means re-wrapping every
-card in one transaction, and a partial run leaves cards that cannot
-authenticate at all.
-
----
+**Still true:** the age private key is now the single point of failure. One
+small file instead of a whole secrets file, but lose it and none of this can
+be read.
 
 ## Phase 3 — Make a rebuild fast
 
