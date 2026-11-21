@@ -48,7 +48,7 @@ func newEnroller(t *testing.T) (*provision.Enroller, *pgxpool.Pool, provision.Va
 	// walled garden — the failure the guard was added for. The tests were
 	// wrong in exactly the way the production code was.
 	e.Garden = provision.BuildGarden(
-		"api-staging.netlinks.dev", "",
+		"api-staging.netlinks.dev", "", "netlinks.dev",
 		[]string{"jaib.com.ye", "jawali.com.ye"}, nil)
 
 	// The vault comes back too, so a test can build a Syncer that reads with

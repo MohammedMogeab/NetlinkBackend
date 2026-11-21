@@ -30,7 +30,7 @@ func goodConfig() RouterConfig {
 		RADIUSTimeout:   3 * time.Second,
 		InterimInterval: time.Minute,
 
-		Garden: BuildGarden("api.netlinks.dev", "cdn.netlinks.dev",
+		Garden: BuildGarden("api.netlinks.dev", "cdn.netlinks.dev", "netlinks.dev",
 			[]string{"jawali.com.ye"},
 			[]netip.Prefix{netip.MustParsePrefix("203.0.113.10/32")}),
 
@@ -161,9 +161,9 @@ func TestWalledGardenIsWritten(t *testing.T) {
 // The same inputs must always produce the same config, or every run looks
 // like a change and the drift check becomes noise people learn to ignore.
 func TestGardenOrderIsStable(t *testing.T) {
-	a := BuildGarden("api.netlinks.dev", "cdn.netlinks.dev",
+	a := BuildGarden("api.netlinks.dev", "cdn.netlinks.dev", "netlinks.dev",
 		[]string{"z.com", "a.com", "m.com"}, nil)
-	b := BuildGarden("api.netlinks.dev", "cdn.netlinks.dev",
+	b := BuildGarden("api.netlinks.dev", "cdn.netlinks.dev", "netlinks.dev",
 		[]string{"m.com", "z.com", "a.com"}, nil)
 
 	if strings.Join(a.Hosts, ",") != strings.Join(b.Hosts, ",") {
@@ -172,7 +172,7 @@ func TestGardenOrderIsStable(t *testing.T) {
 }
 
 func TestGardenRemovesDuplicates(t *testing.T) {
-	g := BuildGarden("api.netlinks.dev", "", []string{"api.netlinks.dev", "a.com", "a.com"}, nil)
+	g := BuildGarden("api.netlinks.dev", "", "", []string{"api.netlinks.dev", "a.com", "a.com"}, nil)
 
 	seen := map[string]int{}
 	for _, h := range g.Hosts {

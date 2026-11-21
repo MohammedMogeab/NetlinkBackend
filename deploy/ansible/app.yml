@@ -381,6 +381,7 @@
           # address, never the tailnet one, which only we can see.
           WG_SERVER_PUBLIC_KEY={{ wg_pub.stdout | trim }}
           WG_SERVER_ENDPOINT={{ wg_endpoint }}
+          SITE_DOMAIN={{ site_domain | default('') }}
 
           # The walled garden: what a customer may reach before paying.
           #

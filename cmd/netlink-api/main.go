@@ -350,6 +350,7 @@ func newEnroller(db *pgxpool.Pool, log *slog.Logger) (api.AdminEnroller, error) 
 	e.Garden = provision.BuildGarden(
 		os.Getenv("API_DOMAIN"),
 		os.Getenv("CDN_DOMAIN"),
+		os.Getenv("SITE_DOMAIN"),
 		splitList(os.Getenv("PAYMENT_HOSTS")),
 		nil,
 	)

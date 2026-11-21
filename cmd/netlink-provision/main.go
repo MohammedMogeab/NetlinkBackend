@@ -96,6 +96,7 @@ Environment:
 
   API_DOMAIN            required for enrol — the walled garden
   CDN_DOMAIN            optional
+  SITE_DOMAIN           optional — the public site, so the policy is reachable
   PAYMENT_HOSTS         comma separated, e.g. jaib.com.ye,jawali.com.ye
 
 The walled garden is what a customer may reach before he has paid. Enrol
@@ -298,6 +299,7 @@ func cmdEnrol(ctx context.Context, args []string) error {
 	e.Garden = provision.BuildGarden(
 		os.Getenv("API_DOMAIN"),
 		os.Getenv("CDN_DOMAIN"),
+		os.Getenv("SITE_DOMAIN"),
 		splitList(os.Getenv("PAYMENT_HOSTS")),
 		nil,
 	)
