@@ -109,6 +109,8 @@ playbook, because it looks finished.
 | 1.12 | Contact point as a file, pushed by Ansible | ☑ |
 | 1.13 | Severity on every rule, and a message that leads with the runbook | ☑ |
 | 1.14 | Route by severity — critical immediately, warning batched | ☐ |
+| 1.15 | Journal logs to Loki | ☑ |
+| 1.16 | **Container logs too** — move Docker to the journald driver | ☐ |
 
 **1.5 took four wrong turns and the fifth was right.** `mimirtool rules
 load` against the stack's Mimir ruler works, but a free stack has no Mimir
@@ -143,6 +145,13 @@ upstream was green.
 
 **1.7 is the whole point.** An alert that has never fired is a hope, exactly
 like an untested backup. Stop a container and wait for the message.
+
+**1.16 is the honest gap.** The journal carries systemd units, the Docker
+daemon, nginx, certbot, cron and sshd — but not container stdout, because
+Docker is on the json-file driver and those logs are in files only root can
+read. The clean fix is moving Docker to the journald driver, which needs the
+containers recreated. The other option is giving Alloy the Docker socket,
+which is effectively root, and that is too much to pay for log collection.
 
 ### What it catches that a server check would not
 
