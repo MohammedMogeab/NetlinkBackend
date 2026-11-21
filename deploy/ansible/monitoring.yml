@@ -22,6 +22,8 @@
         grafana_cloud_user is not defined or grafana_cloud_user | length == 0 or
         grafana_cloud_key is not defined or grafana_cloud_key | length == 0 or
         grafana_sa_token is not defined or grafana_sa_token | length == 0 or
+        loki_url is not defined or loki_url | length == 0 or
+        loki_user is not defined or loki_user | length == 0 or
         telegram_bot_token is not defined or telegram_bot_token | length == 0
 
     # This used to fetch node_exporter-1.8.2.linux-amd64.deb from GitHub.
@@ -369,6 +371,8 @@
           GRAFANA_CLOUD_URL={{ grafana_cloud_url }}
           GRAFANA_CLOUD_USER={{ grafana_cloud_user }}
           GRAFANA_CLOUD_KEY={{ grafana_cloud_key }}
+          LOKI_URL={{ loki_url }}
+          LOKI_USER={{ loki_user }}
       no_log: true
       notify: restart alloy
 
@@ -440,6 +444,44 @@
             ]
             forward_to      = [prometheus.remote_write.grafana.receiver]
             scrape_interval = "60s"
+          }
+
+          // ─── Logs ──────────────────────────────────────────────────────
+          //
+          // The journal: systemd units, the Docker daemon, nginx, certbot,
+          // cron, sshd, and the backup and metrics scripts. Alloy is already
+          // in the systemd-journal and adm groups, so this needs no new
+          // permission.
+          //
+          // Container stdout is NOT here. Docker is on the json-file driver,
+          // so the API's own logs are in files only root can read. The clean
+          // fix is to move Docker to the journald driver, which needs the
+          // containers recreated; the other option is giving Alloy the Docker
+          // socket, which is effectively root, and that is too much to pay
+          // for log collection. ROADMAP 1.15.
+          //
+          // Why this exists at all: the tunnels stopped on 27 October and
+          // nobody could say why, because the evidence had already rotated
+          // away by the time anyone looked.
+          loki.source.journal "host" {
+            forward_to = [loki.write.grafana.receiver]
+            labels     = { job = "journal", host = "netlink" }
+
+            // Only the recent past on a restart. Without this a restart
+            // re-sends everything the journal still holds, which on the free
+            // tier is a bill and a duplicate of logs already stored.
+            max_age = "12h"
+          }
+
+          loki.write "grafana" {
+            endpoint {
+              url = sys.env("LOKI_URL")
+
+              basic_auth {
+                username = sys.env("LOKI_USER")
+                password = sys.env("GRAFANA_CLOUD_KEY")
+              }
+            }
           }
 
           prometheus.remote_write "grafana" {
