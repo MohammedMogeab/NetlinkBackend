@@ -181,6 +181,8 @@ add dst-host="api.netlinks.dev" action=allow comment="NetLink"
 add dst-host="cdn.netlinks.dev" action=allow comment="NetLink"
 add dst-host="jaib.com.ye" action=allow comment="NetLink"
 add dst-host="jawali.com.ye" action=allow comment="NetLink"
+add dst-host="netlinks.dev" action=allow comment="NetLink"
+add dst-host="www.netlinks.dev" action=allow comment="NetLink"
 
 # The same list by address. A host rule depends on the hotspot
 # seeing the name, which does not hold for every kind of traffic.

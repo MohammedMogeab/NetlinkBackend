@@ -42,7 +42,7 @@ func sampleConfig() provision.RouterConfig {
 		RADIUSTimeout:   3 * time.Second,
 		InterimInterval: time.Minute,
 
-		Garden: provision.BuildGarden("api.netlinks.dev", "cdn.netlinks.dev",
+		Garden: provision.BuildGarden("api.netlinks.dev", "cdn.netlinks.dev", "netlinks.dev",
 			[]string{"jawali.com.ye", "jaib.com.ye"},
 			[]netip.Prefix{netip.MustParsePrefix("203.0.113.10/32")}),
 

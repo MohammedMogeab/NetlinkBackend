@@ -58,13 +58,26 @@ var APIPaths = []string{
 // paymentHosts comes from the payment providers that are currently switched
 // on, read from the database. Enabling a new provider therefore updates every
 // router, and nobody has to remember to do it.
-func BuildGarden(apiHost, cdnHost string, paymentHosts []string,
+func BuildGarden(apiHost, cdnHost, siteHost string, paymentHosts []string,
 	apiAddrs []netip.Prefix) Garden {
 
 	hosts := []string{apiHost}
 	if cdnHost != "" {
 		hosts = append(hosts, cdnHost)
 	}
+
+	// The public site, because the privacy policy and the terms live there.
+	//
+	// A customer who has not paid yet has no internet, and the moment he is
+	// deciding whether to hand us a phone number is exactly the moment the
+	// policy is unreachable. The app carries a summary offline for that
+	// reason, but "read the full policy" should not be a dead link either.
+	//
+	// Optional: a deployment without a public site passes "".
+	if siteHost != "" {
+		hosts = append(hosts, siteHost, "www."+siteHost)
+	}
+
 	hosts = append(hosts, paymentHosts...)
 
 	// Sorted and de-duplicated so the same inputs always produce the same
