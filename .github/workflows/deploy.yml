@@ -74,7 +74,7 @@ jobs:
                   netlink-admin]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # The tested commit, not whatever is at the tip now.
           ref: ${{ env.SHA }}
@@ -167,7 +167,7 @@ jobs:
       url: https://api.netlinks.dev
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # The tested commit, not whatever is at the tip now.
           ref: ${{ env.SHA }}

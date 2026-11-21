@@ -42,7 +42,7 @@ jobs:
     name: Go version is consistent
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: go.mod, both workflows and the Dockerfile must name the same toolchain
         run: |
@@ -92,7 +92,7 @@ jobs:
     name: Secret scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0   # gitleaks needs the whole history
 
@@ -122,7 +122,7 @@ jobs:
           --health-retries 10
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v5
         with:
@@ -196,7 +196,7 @@ jobs:
     name: Known vulnerabilities
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -223,7 +223,7 @@ jobs:
           --health-retries 10
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Every migration must apply cleanly to an empty database, in order.
       # This finds a broken migration before it reaches the server at 3 in
@@ -247,7 +247,7 @@ jobs:
     name: The dashboard builds
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v4
         with:
@@ -431,7 +431,7 @@ jobs:
     name: The install scripts parse
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # POSIX sh, not bash. macOS ships bash 3.2 and some minimal images have no
       # bash at all, so install.sh is written for sh and must be checked as sh —
