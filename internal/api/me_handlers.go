@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -55,6 +56,9 @@ func (h *MeHandler) Register(mux *http.ServeMux, verifier Verifier) {
 	mux.Handle("GET /v1/me", app(http.HandlerFunc(h.profile)))
 	mux.Handle("PATCH /v1/me", app(http.HandlerFunc(h.update)))
 	mux.Handle("POST /v1/me/deletion-request", app(http.HandlerFunc(h.requestDeletion)))
+
+	mux.Handle("PUT /v1/me/photo", app(http.HandlerFunc(h.setPhoto)))
+	mux.Handle("DELETE /v1/me/photo", app(http.HandlerFunc(h.deletePhoto)))
 
 	mux.Handle("GET /v1/me/devices", app(http.HandlerFunc(h.devices)))
 
@@ -536,6 +540,81 @@ func (h *MeHandler) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// ─── The profile photo ───────────────────────────────────────────────────
+
+// setPhoto stores a new avatar.
+//
+// The body is the image itself, not JSON and not multipart. Six kilobytes of
+// JPEG base64-encoded inside a JSON string is eight kilobytes plus a parser;
+// multipart is a parser too, for a request with exactly one part. Raw bytes
+// with a length limit is the smallest thing that works.
+//
+// There is no Content-Type check. A client that lies about the type is not
+// stopped by being asked, and a client that tells the truth is not needed:
+// reencodeAvatar decides by decoding, which is the only answer that cannot
+// be talked out of.
+func (h *MeHandler) setPhoto(w http.ResponseWriter, r *http.Request) {
+	userID := UserIDOf(r.Context())
+
+	// MaxBytesReader rather than checking Content-Length: a client can send a
+	// header that disagrees with the body, and this one counts what actually
+	// arrives and stops reading when it has had enough.
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAvatarUpload))
+	if err != nil {
+		FailWith(w, r, ValidationFailed, "That photo is too large.",
+			map[string]string{"photo": "must be smaller than 2 MB"})
+		return
+	}
+
+	jpegBytes, err := reencodeAvatar(raw)
+	switch {
+	case errors.Is(err, errAvatarTooLarge):
+		FailWith(w, r, ValidationFailed, "That photo is too big.",
+			map[string]string{"photo": "must be at most 512 by 512"})
+		return
+	case err != nil:
+		// One message for "not an image" and "we could not re-encode it".
+		// The customer's next action is the same either way: choose another
+		// photo. Telling the two apart would only help somebody probing the
+		// decoder.
+		FailWith(w, r, ValidationFailed, "That file is not an image we can use.",
+			map[string]string{"photo": "must be a JPEG or PNG"})
+		return
+	}
+
+	if err := h.me.SetAvatar(r.Context(), userID, jpegBytes); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+
+	// The profile back, so the app re-renders from one answer instead of
+	// patching its own cache and hoping the two agree.
+	p, err := h.me.Profile(r.Context(), userID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	OK(w, toProfile(p))
+}
+
+// deletePhoto removes it. Deleting one that is not there succeeds: the caller
+// asked for an account with no photo, and that is the state they get.
+func (h *MeHandler) deletePhoto(w http.ResponseWriter, r *http.Request) {
+	userID := UserIDOf(r.Context())
+
+	if err := h.me.DeleteAvatar(r.Context(), userID); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+
+	p, err := h.me.Profile(r.Context(), userID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	OK(w, toProfile(p))
+}
+
 // ─── Shared ──────────────────────────────────────────────────────────────
 
 func toProfile(p store.Profile) userResponse {
@@ -549,6 +628,7 @@ func toProfile(p store.Profile) userResponse {
 		Region:       p.Region,
 		BusinessName: p.BusinessName,
 		City:         p.City,
+		AvatarURL:    avatarDataURI(p.Avatar),
 		CreatedAt:    p.CreatedAt.UTC().Format(time.RFC3339),
 		Alerts: alertsResponse{
 			LowBalance: p.AlertLowBalance,

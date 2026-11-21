@@ -39,6 +39,16 @@ var ErrNoSuchRow = errors.New("not found")
 // Shaped to the app's ApiUser (src/shared/api/contract.ts) rather than to the
 // users table, because this is a read model and the app is its only reader.
 type Profile struct {
+	// Avatar is the re-encoded JPEG, or nil when there is none.
+	//
+	// Read on the same query as the rest of the profile rather than from an
+	// endpoint of its own. GET /me runs on every cold start, and the comment
+	// on alertsResponse already argues the case: a second round trip is a
+	// second thing that can fail, in an app whose customers are frequently on
+	// no connection at all. Six kilobytes on a query that was happening
+	// anyway is cheaper than a request that was not.
+	Avatar []byte
+
 	ID        uuid.UUID
 	Phone     string
 	FullName  string
@@ -76,12 +86,31 @@ const profileColumns = `
 	deletion_scheduled_for,
 	alert_low_balance, alert_expiry, alert_promotions`
 
+// The same list with the avatar joined on.
+//
+// Separate, because RETURNING cannot see a joined table and UpdateProfile
+// uses profileColumns in exactly that position.
+const profileColumnsWithAvatar = profileColumns + `, a.bytes`
+
 func scanProfile(row pgx.Row) (Profile, error) {
 	var p Profile
 	err := row.Scan(&p.ID, &p.Phone, &p.FullName, &p.Email, &p.Role, &p.Locale,
 		&p.Region, &p.CreatedAt, &p.BusinessName, &p.City,
 		&p.DeletionScheduledFor,
 		&p.AlertLowBalance, &p.AlertExpiry, &p.AlertPromotions)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Profile{}, ErrNoSuchRow
+	}
+	return p, err
+}
+
+func scanProfileWithAvatar(row pgx.Row) (Profile, error) {
+	var p Profile
+	err := row.Scan(&p.ID, &p.Phone, &p.FullName, &p.Email, &p.Role, &p.Locale,
+		&p.Region, &p.CreatedAt, &p.BusinessName, &p.City,
+		&p.DeletionScheduledFor,
+		&p.AlertLowBalance, &p.AlertExpiry, &p.AlertPromotions,
+		&p.Avatar)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Profile{}, ErrNoSuchRow
 	}
@@ -95,9 +124,10 @@ func scanProfile(row pgx.Row) (Profile, error) {
 // path of every single app launch, which is why it is one row by primary key
 // and nothing else.
 func (m *Me) Profile(ctx context.Context, userID uuid.UUID) (Profile, error) {
-	q := `SELECT ` + profileColumns + ` FROM users
-	      WHERE id = $1 AND status <> 'deleted'`
-	return scanProfile(m.p.db.QueryRow(ctx, q, userID))
+	q := `SELECT ` + profileColumnsWithAvatar + ` FROM users
+	      LEFT JOIN user_avatars a ON a.user_id = users.id
+	      WHERE users.id = $1 AND status <> 'deleted'`
+	return scanProfileWithAvatar(m.p.db.QueryRow(ctx, q, userID))
 }
 
 // ProfilePatch is what the profile screen may change.
@@ -151,9 +181,42 @@ func (m *Me) UpdateProfile(ctx context.Context, userID uuid.UUID, patch ProfileP
 		WHERE id = $1 AND status <> 'deleted'
 		RETURNING ` + profileColumns
 
-	return scanProfile(m.p.db.QueryRow(ctx, q, userID,
+	if _, err := scanProfile(m.p.db.QueryRow(ctx, q, userID,
 		patch.FullName, patch.Email, patch.Locale, patch.BusinessName, patch.City,
-		patch.AlertLowBalance, patch.AlertExpiry, patch.AlertPromotions))
+		patch.AlertLowBalance, patch.AlertExpiry, patch.AlertPromotions)); err != nil {
+		return Profile{}, err
+	}
+
+	// Read back through Profile so the answer carries the avatar.
+	//
+	// RETURNING cannot reach the joined table, and a response without the
+	// avatar would make the photo vanish from the screen every time somebody
+	// saved their name — a bug that looks like the upload failed.
+	return m.Profile(ctx, userID)
+}
+
+// ─── The avatar ──────────────────────────────────────────────────────────
+
+// SetAvatar stores the re-encoded image, replacing whatever was there.
+//
+// The bytes are expected to be the encoder's output and not the customer's
+// upload. See internal/api for where that happens and why.
+func (m *Me) SetAvatar(ctx context.Context, userID uuid.UUID, jpeg []byte) error {
+	const q = `
+		INSERT INTO user_avatars (user_id, content_type, bytes, updated_at)
+		VALUES ($1, 'image/jpeg', $2, now())
+		ON CONFLICT (user_id) DO UPDATE
+		   SET bytes      = EXCLUDED.bytes,
+		       updated_at = now()`
+	_, err := m.p.db.Exec(ctx, q, userID, jpeg)
+	return err
+}
+
+// DeleteAvatar removes it. Removing one that is not there is not an error:
+// the caller asked for a state, and that state is the one that results.
+func (m *Me) DeleteAvatar(ctx context.Context, userID uuid.UUID) error {
+	_, err := m.p.db.Exec(ctx, `DELETE FROM user_avatars WHERE user_id = $1`, userID)
+	return err
 }
 
 // ─── Devices ─────────────────────────────────────────────────────────────

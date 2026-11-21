@@ -37,6 +37,17 @@ type userResponse struct {
 	BusinessName string `json:"businessName,omitempty"`
 	City         string `json:"city,omitempty"`
 
+	// The profile photo, inline, as a data URI.
+	//
+	// contract.ts has declared avatarUrl?: string since before there was
+	// anywhere to store one. A data URI is a valid value for it, and
+	// expo-image renders it, so the app needs no new field and no new
+	// request: the photo arrives with the profile it belongs to.
+	//
+	// About six kilobytes. omitempty, so an account with no photo sends
+	// nothing rather than an empty string the app would have to test for.
+	AvatarURL string `json:"avatarUrl,omitempty"`
+
 	// What the customer asked to be told about.
 	//
 	// Not omitempty: false is the meaningful value here, and omitting it would

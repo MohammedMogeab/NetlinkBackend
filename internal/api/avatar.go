@@ -1,0 +1,127 @@
+package api
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"image"
+	"image/jpeg"
+
+	// Registers the decoders. JPEG and PNG only: those are what
+	// expo-image-manipulator produces, and every format added here is another
+	// parser reachable from an unauthenticated-sized request body.
+	_ "image/jpeg"
+	_ "image/png"
+)
+
+// Profile photos.
+//
+// ─── The one rule ────────────────────────────────────────────────────────
+//
+// What a customer uploads is never what the server stores, and never what
+// another customer is served. The image is decoded and encoded again, and the
+// output of the encoder is the only thing that is kept.
+//
+// That does three things at once:
+//
+//   - A file that does not decode is not an image, whatever its name or
+//     Content-Type claimed. Rejected before it is stored.
+//   - Anything hidden in the container — a payload after the image data, a
+//     polyglot that is also valid HTML or a script — does not survive
+//     re-encoding, because only the pixels are carried across.
+//   - EXIF is discarded. EXIF carries GPS coordinates, and customers
+//     photograph themselves at home.
+//
+// The third is the one nobody asks for and everybody wants.
+const (
+	// What the phone is asked to produce. expo-image-manipulator resizes to
+	// this before upload, so the usual request body is around six kilobytes
+	// rather than the four megabytes a camera produces — which matters more
+	// than it looks on a Yemeni mobile link, where the difference is between
+	// an upload that completes and one that times out twice and is abandoned.
+	avatarEdge = 192
+
+	// Generous against the above, because a third-party client, an older app
+	// build, or a slightly different encoder should not be refused for being
+	// a few pixels out. Well under anything that could be a decompression
+	// bomb: 512x512 is a quarter of a megapixel.
+	maxAvatarEdge = 512
+
+	// The ceiling on the request body. A correct client sends ~6 kB. This is
+	// three hundred times that and still small enough that reading it into
+	// memory is uninteresting.
+	maxAvatarUpload = 2 << 20 // 2 MiB
+
+	// What the encoder may produce. The column has the same ceiling as a
+	// CHECK constraint, deliberately: this one can be bypassed by a future
+	// code path, that one cannot.
+	maxAvatarStored = 64 << 10 // 64 KiB
+
+	// Visibly lossy only if you go looking, at 192 pixels.
+	avatarQuality = 78
+)
+
+var (
+	errAvatarNotAnImage = errors.New("not a decodable image")
+	errAvatarTooLarge   = errors.New("image dimensions are too large")
+	errAvatarTooHeavy   = errors.New("re-encoded image is larger than allowed")
+)
+
+// reencodeAvatar turns whatever was uploaded into the JPEG that will be
+// stored, or refuses.
+func reencodeAvatar(raw []byte) ([]byte, error) {
+	if len(raw) == 0 {
+		return nil, errAvatarNotAnImage
+	}
+
+	// Dimensions before pixels. DecodeConfig reads the header only, so a file
+	// claiming to be 30000x30000 is refused for a few bytes of work instead
+	// of allocating three gigabytes to find out.
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, errAvatarNotAnImage
+	}
+	if cfg.Width > maxAvatarEdge || cfg.Height > maxAvatarEdge ||
+		cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, errAvatarTooLarge
+	}
+
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, errAvatarNotAnImage
+	}
+
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: avatarQuality}); err != nil {
+		return nil, errAvatarNotAnImage
+	}
+
+	// A correctly sized photograph does not reach this. One that does is
+	// either a client doing something unexpected or an image chosen to be
+	// expensive, and neither is worth storing.
+	if out.Len() > maxAvatarStored {
+		return nil, errAvatarTooHeavy
+	}
+
+	return out.Bytes(), nil
+}
+
+// avatarDataURI is what the app receives as ApiUser.avatarUrl.
+//
+// A data URI rather than a link to an endpoint, so the photo arrives inside
+// the profile response the app already fetches on every cold start. The
+// alternative is a second request — and the comment on alertsResponse makes
+// the argument already: a second round trip is a second thing that can fail,
+// for customers who are frequently on no connection at all.
+//
+// It also means the avatar is in whatever cache already holds the profile,
+// so it is there when there is no network at all.
+//
+// Empty string when there is no photo, so the field is omitted by omitempty
+// rather than sent as a URI for nothing.
+func avatarDataURI(jpegBytes []byte) string {
+	if len(jpegBytes) == 0 {
+		return ""
+	}
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpegBytes)
+}
