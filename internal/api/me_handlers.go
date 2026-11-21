@@ -1,8 +1,8 @@
 package api
 
 import (
+	"encoding/base64"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -542,27 +542,49 @@ func (h *MeHandler) changePassword(w http.ResponseWriter, r *http.Request) {
 
 // ─── The profile photo ───────────────────────────────────────────────────
 
+// photoRequest is base64 in JSON, not raw bytes and not multipart.
+//
+// Raw bytes would be smaller — about 6 kB rather than 8 — and that was the
+// first design. It was wrong: the app's HTTP client sets Content-Type to
+// application/json for every request it makes, so a binary body would have
+// meant a second request path in the app, with its own copy of the
+// Authorization header, the refresh-on-401 dance and the retry policy.
+//
+// Two kilobytes is a worse thing to save than a duplicated auth path is to
+// avoid. Base64 costs a third more on the wire and nothing in complexity.
+type photoRequest struct {
+	// Bare base64, no data: prefix. The app has the bytes from
+	// expo-image-manipulator in exactly this form.
+	Photo string `json:"photo"`
+}
+
 // setPhoto stores a new avatar.
 //
-// The body is the image itself, not JSON and not multipart. Six kilobytes of
-// JPEG base64-encoded inside a JSON string is eight kilobytes plus a parser;
-// multipart is a parser too, for a request with exactly one part. Raw bytes
-// with a length limit is the smallest thing that works.
-//
-// There is no Content-Type check. A client that lies about the type is not
-// stopped by being asked, and a client that tells the truth is not needed:
-// reencodeAvatar decides by decoding, which is the only answer that cannot
-// be talked out of.
+// There is no check on what the client says the image is. A client that lies
+// is not stopped by being asked, and one that tells the truth is not needed:
+// reencodeAvatar decides by decoding, which is the only answer that cannot be
+// talked out of.
 func (h *MeHandler) setPhoto(w http.ResponseWriter, r *http.Request) {
 	userID := UserIDOf(r.Context())
 
-	// MaxBytesReader rather than checking Content-Length: a client can send a
-	// header that disagrees with the body, and this one counts what actually
-	// arrives and stops reading when it has had enough.
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAvatarUpload))
-	if err != nil {
+	var body photoRequest
+	if !decode(w, r, &body) {
+		return
+	}
+
+	// Length-checked before decoding, so an enormous string is refused
+	// without allocating its decoded form first. Base64 is four bytes out per
+	// three in, hence the ratio.
+	if len(body.Photo) == 0 || len(body.Photo) > maxAvatarUpload*4/3 {
 		FailWith(w, r, ValidationFailed, "That photo is too large.",
 			map[string]string{"photo": "must be smaller than 2 MB"})
+		return
+	}
+
+	raw, err := base64.StdEncoding.DecodeString(body.Photo)
+	if err != nil {
+		FailWith(w, r, ValidationFailed, "That file is not an image we can use.",
+			map[string]string{"photo": "must be base64"})
 		return
 	}
 
