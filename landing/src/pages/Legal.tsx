@@ -28,7 +28,7 @@ import { useMeta } from '@/lib/meta';
  * claims a date it does not have is worse than one with no date.
  */
 const DRAFT = true;
-const LAST_UPDATED = '2026-10-02';
+const LAST_UPDATED = '2026-11-21';
 
 type Doc = {
   title: string;
@@ -44,6 +44,13 @@ const PRIVACY: Record<'ar' | 'en', Doc> = {
     intro:
       'توضّح هذه الصفحة ما الذي تجمعه نت لينك عنك، ولماذا، ومن يمكنه رؤيته، وكيف تطلب حذفه. كُتبت لتُقرأ، لا لتُوقَّع.',
     sections: [
+      {
+        h: 'من نحن',
+        p: [
+          'نت لينك خدمة تُشغّلها شركة SSTD. عندما تقول هذه الصفحة "نحن"، فهي تعني تلك الشركة، وهي الجهة المسؤولة عن بياناتك.',
+          'للتواصل بخصوص الخصوصية أو حذف حسابك: support@netlinks.dev',
+        ],
+      },
       {
         h: 'ما الذي نجمعه',
         p: [
@@ -84,7 +91,7 @@ const PRIVACY: Record<'ar' | 'en', Doc> = {
         p: [
           'تستطيع طلب نسخة من بياناتك، أو تصحيحها، أو حذف حسابك.',
           'تستطيع الاعتراض على أي رقم في استهلاكك، وسنعرض لك تفصيله.',
-          'للطلب: hello@netlinks.dev',
+          'للطلب: support@netlinks.dev',
         ],
       },
       {
@@ -105,6 +112,13 @@ const PRIVACY: Record<'ar' | 'en', Doc> = {
     intro:
       'What NetLink records about you, why, who can see it, and how to have it deleted. Written to be read, not signed.',
     sections: [
+      {
+        h: 'Who we are',
+        p: [
+          'NetLink is a service operated by SSTD. Where this page says "we", it means that company, and that company is responsible for your data.',
+          'For anything about privacy or deleting your account: support@netlinks.dev',
+        ],
+      },
       {
         h: 'What we collect',
         p: [
@@ -145,7 +159,7 @@ const PRIVACY: Record<'ar' | 'en', Doc> = {
         p: [
           'You can ask for a copy of your data, have it corrected, or delete your account.',
           'You can dispute any figure in your usage, and we will show you its breakdown.',
-          'To ask: hello@netlinks.dev',
+          'To ask: support@netlinks.dev',
         ],
       },
       {
@@ -175,6 +189,7 @@ const TERMS: Record<'ar' | 'en', Doc> = {
       {
         h: 'الخدمة',
         p: [
+          'نت لينك خدمة تُشغّلها شركة SSTD. هذه الشروط اتفاق بينك وبين تلك الشركة.',
           'نت لينك تجمع شبكات واي فاي مستقلة في اليمن، ليعمل رمز واحد ورصيد واحد عبرها جميعًا. الشبكات يملكها ويشغّلها أصحابها، لا نحن.',
         ],
       },
@@ -234,6 +249,7 @@ const TERMS: Record<'ar' | 'en', Doc> = {
       {
         h: 'The service',
         p: [
+          'NetLink is a service operated by SSTD. These terms are an agreement between you and that company.',
           'NetLink joins independent wifi networks across Yemen so that one code and one balance work across all of them. The networks are owned and run by their owners, not by us.',
         ],
       },
@@ -324,7 +340,7 @@ const REFUNDS: Record<'ar' | 'en', Doc> = {
       {
         h: 'كيف تطلب',
         p: [
-          'راسلنا على hello@netlinks.dev ومعك رقم هاتفك ووقت الشراء تقريبًا.',
+          'راسلنا على support@netlinks.dev ومعك رقم هاتفك ووقت الشراء تقريبًا.',
           'نردّ خلال يومي عمل. إذا قُبل الطلب يُعاد المبلغ بالطريقة نفسها التي دفعت بها.',
         ],
       },
@@ -363,7 +379,7 @@ const REFUNDS: Record<'ar' | 'en', Doc> = {
       {
         h: 'How to ask',
         p: [
-          'Write to hello@netlinks.dev with your phone number and roughly when you bought.',
+          'Write to support@netlinks.dev with your phone number and roughly when you bought.',
           'We reply within two working days. If accepted, the refund goes back the way you paid.',
         ],
       },
@@ -399,7 +415,7 @@ const DELETE_ACCOUNT: Record<'ar' | 'en', Doc> = {
       {
         h: 'كيف تطلب الحذف',
         p: [
-          'راسلنا على hello@netlinks.dev واكتب في الرسالة رقم الهاتف المسجّل في حسابك.',
+          'راسلنا على support@netlinks.dev واكتب في الرسالة رقم الهاتف المسجّل في حسابك.',
           'سنتواصل معك على الرقم نفسه للتأكد أنك صاحبه. لا نحذف حسابًا بناءً على رسالة وحدها، لأن من يعرف رقمك يستطيع أن يكتبه.',
           'نرد خلال سبعة أيام، ويكتمل الحذف خلال ثلاثين يومًا من تأكيدك.',
         ],
@@ -438,7 +454,7 @@ const DELETE_ACCOUNT: Record<'ar' | 'en', Doc> = {
       {
         h: 'How to ask',
         p: [
-          'Email hello@netlinks.dev and put the phone number registered to your account in the message.',
+          'Email support@netlinks.dev and put the phone number registered to your account in the message.',
           'We will contact you on that same number to confirm it is yours. We do not delete an account on the strength of an email alone, because anybody who knows your number can type it.',
           'We reply within seven days, and the deletion completes within thirty days of your confirmation.',
         ],
@@ -544,8 +560,8 @@ function LegalPage({
         <div className="rule-fade my-10" />
         <p className="text-sm text-ink-faint">
           {lang === 'ar' ? 'أسئلة؟' : 'Questions?'}{' '}
-          <a href="mailto:hello@netlinks.dev" className="text-flame hover:underline">
-            hello@netlinks.dev
+          <a href="mailto:support@netlinks.dev" className="text-flame hover:underline">
+            support@netlinks.dev
           </a>
         </p>
       </div>
