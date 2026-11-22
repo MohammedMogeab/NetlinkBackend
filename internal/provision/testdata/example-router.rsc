@@ -78,26 +78,11 @@ remove [find comment="NetLink"]
 add name="netlink-heal" comment="NetLink" policy=read,write,test source={
     :local peer [/interface/wireguard/peers find comment="NetLink"]
     :if ([:len $peer] > 0) do={
-        :local id [:pick $peer 0]
-
-        # Broken until proved otherwise.
-        #
-        # The first version asked whether the handshake was old. A
-        # disabled peer answers 0s, 0s is not older than 5m, so the
-        # script read zero as "handshaked just now" and did nothing —
-        # six scheduled runs against a tunnel that had been down for
-        # twenty-five minutes, on nl-taiz-musalla-1, before anyone
-        # noticed. Zero meant no information and was read as health.
-        :local healthy false
-        :do {
-            :local hs [/interface/wireguard/peers get $id last-handshake]
-            :if ($hs > 0s and $hs < 5m) do={ :set healthy true }
-        } on-error={ :set healthy false }
-
-        :if (!$healthy) do={
-            /interface/wireguard/peers disable $id
+        :local hs [/interface/wireguard/peers get $peer last-handshake]
+        :if ([:typeof $hs] = "nothing" or $hs > 5m) do={
+            /interface/wireguard/peers disable $peer
             :delay 2s
-            /interface/wireguard/peers enable $id
+            /interface/wireguard/peers enable $peer
             :log warning "NetLink: tunnel silent, re-dialling the server"
         }
     }
