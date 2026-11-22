@@ -74,6 +74,13 @@ func Render(c RouterConfig) (string, error) {
 // A five-minute check therefore turns "dead until somebody drives there" into
 // "dead for five minutes".
 //
+// Written as "broken until proved healthy", and that wording is the whole
+// lesson. The first version asked whether the last handshake was old. A
+// disabled peer reports 0s, which is not older than five minutes, so the
+// script read zero as "handshaked a moment ago" and did nothing — through six
+// scheduled runs against a tunnel that had been down for twenty-five minutes.
+// Zero meant no information and was taken for health.
+//
 // It deliberately does not resolve the name itself. That would make the
 // script care whether the endpoint is a name or an address, and re-dialling
 // is the right answer in both cases. The less this knows, the less of it can
@@ -96,11 +103,26 @@ func renderSelfHeal(w func(string, ...any), c RouterConfig) {
 	w("add name=\"netlink-heal\" comment=%q policy=read,write,test source={", tag)
 	w("    :local peer [/interface/wireguard/peers find comment=%q]", tag)
 	w("    :if ([:len $peer] > 0) do={")
-	w("        :local hs [/interface/wireguard/peers get $peer last-handshake]")
-	w("        :if ([:typeof $hs] = \"nothing\" or $hs > 5m) do={")
-	w("            /interface/wireguard/peers disable $peer")
+	w("        :local id [:pick $peer 0]")
+	w("")
+	w("        # Broken until proved otherwise.")
+	w("        #")
+	w("        # The first version asked whether the handshake was old. A")
+	w("        # disabled peer answers 0s, 0s is not older than 5m, so the")
+	w("        # script read zero as \"handshaked just now\" and did nothing —")
+	w("        # six scheduled runs against a tunnel that had been down for")
+	w("        # twenty-five minutes, on nl-taiz-musalla-1, before anyone")
+	w("        # noticed. Zero meant no information and was read as health.")
+	w("        :local healthy false")
+	w("        :do {")
+	w("            :local hs [/interface/wireguard/peers get $id last-handshake]")
+	w("            :if ($hs > 0s and $hs < 5m) do={ :set healthy true }")
+	w("        } on-error={ :set healthy false }")
+	w("")
+	w("        :if (!$healthy) do={")
+	w("            /interface/wireguard/peers disable $id")
 	w("            :delay 2s")
-	w("            /interface/wireguard/peers enable $peer")
+	w("            /interface/wireguard/peers enable $id")
 	w("            :log warning \"NetLink: tunnel silent, re-dialling the server\"")
 	w("        }")
 	w("    }")
