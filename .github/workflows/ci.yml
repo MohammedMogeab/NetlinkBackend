@@ -101,6 +101,23 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+          # Do not upload the SARIF report.
+          #
+          # The action scans, prints its verdict, and then uploads a report as
+          # a build artifact. When the account's artifact storage is full that
+          # upload throws, the action crashes, and the job fails — after it has
+          # already printed "no leaks found".
+          #
+          # That is what happened on 21 November: every other job passed, this
+          # one went red because a log file could not be stored, CI went red,
+          # and the deploy gate correctly refused to ship. A full disk
+          # somewhere else stopped a release.
+          #
+          # The scan still fails this job when it finds a secret. That is the
+          # part that matters and it is untouched. What is given up is a SARIF
+          # file nobody opened — the finding is in the log either way.
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
+
   test:
     name: Test
     runs-on: ubuntu-latest
