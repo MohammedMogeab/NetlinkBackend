@@ -270,6 +270,10 @@ type NewTicket struct {
 	Category string
 	OrderID  *uuid.UUID
 	CardID   *uuid.UUID
+
+	// Screenshot is a JPEG the API re-encoded, never what was uploaded.
+	// Nil when the customer attached nothing, which is most of the time.
+	Screenshot []byte
 }
 
 // CreateTicket records a support request and returns the reference to show.
@@ -285,13 +289,23 @@ func (m *Me) CreateTicket(ctx context.Context, t NewTicket) (Ticket, error) {
 
 	const q = `
 		INSERT INTO support_tickets
-			(id, user_id, subject, body, category, order_id, card_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+			(id, user_id, subject, body, category, order_id, card_id,
+			 screenshot, screenshot_content_type)
+		VALUES ($1, $2, $3, $4, $5, $6, $7,
+		        $8, CASE WHEN $8::bytea IS NULL THEN NULL ELSE 'image/jpeg' END)
 		RETURNING id, reference, status, subject, category, created_at`
+
+	// nil rather than an empty slice, so the column is NULL and the paired
+	// CHECK holds. An empty []byte would be a zero-length bytea, which the
+	// size constraint refuses — correctly, since that is not a screenshot.
+	var shot []byte
+	if len(t.Screenshot) > 0 {
+		shot = t.Screenshot
+	}
 
 	var out Ticket
 	err = m.p.db.QueryRow(ctx, q, id, t.UserID, t.Subject, t.Body, t.Category,
-		t.OrderID, t.CardID).Scan(&out.ID, &out.Reference, &out.Status,
+		t.OrderID, t.CardID, shot).Scan(&out.ID, &out.Reference, &out.Status,
 		&out.Subject, &out.Category, &out.CreatedAt)
 
 	return out, err

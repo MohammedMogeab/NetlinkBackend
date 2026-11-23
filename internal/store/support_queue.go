@@ -78,6 +78,12 @@ type TicketDetail struct {
 	// nothing in the app's contract can carry it, which is the only guarantee
 	// that matters here.
 	InternalNote string
+
+	// Screenshot is a JPEG the API re-encoded from what the customer sent.
+	// Read only on the detail, never in the queue listing: a few hundred
+	// kilobytes per row would make the list of open tickets the heaviest
+	// query in the dashboard, for a picture nobody has asked to see yet.
+	Screenshot []byte
 }
 
 // Tickets lists the support queue, oldest first.
@@ -158,7 +164,7 @@ func (a *Admin) Ticket(ctx context.Context, id uuid.UUID) (TicketDetail, error) 
 		       t.created_at, t.updated_at,
 		       t.body, t.order_id, t.card_id,
 		       COALESCE(o.status, ''), COALESCE(c.status, ''),
-		       COALESCE(t.internal_note, '')
+		       COALESCE(t.internal_note, ''), t.screenshot
 		FROM support_tickets t
 		JOIN users u          ON u.id = t.user_id
 		LEFT JOIN orders o    ON o.id = t.order_id
@@ -171,7 +177,7 @@ func (a *Admin) Ticket(ctx context.Context, id uuid.UUID) (TicketDetail, error) 
 		&d.UserID, &d.FullName, &d.Phone, &d.UserRole,
 		&d.HasOrder, &d.HasCard, &d.CreatedAt, &d.UpdatedAt,
 		&d.Body, &d.OrderID, &d.CardID,
-		&d.OrderStatus, &d.CardStatus, &d.InternalNote)
+		&d.OrderStatus, &d.CardStatus, &d.InternalNote, &d.Screenshot)
 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TicketDetail{}, ErrNoSuchRow

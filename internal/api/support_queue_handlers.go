@@ -65,6 +65,12 @@ type ticketDetailResponse struct {
 	// For the next agent. The app cannot render this — ApiTicket is four
 	// fields — which is what keeps it internal.
 	InternalNote string `json:"internalNote,omitempty"`
+
+	// ScreenshotURL is a data URI, so the dashboard renders it from the
+	// response it already has rather than making a second authenticated
+	// request for an image tag. Omitted when the customer attached nothing,
+	// which is most tickets.
+	ScreenshotURL string `json:"screenshotUrl,omitempty"`
 }
 
 func toTicketSummary(t store.TicketSummary, now time.Time) ticketSummaryResponse {
@@ -102,6 +108,7 @@ func toTicketDetail(d store.TicketDetail, now time.Time) ticketDetailResponse {
 		OrderStatus:           d.OrderStatus,
 		CardStatus:            d.CardStatus,
 		InternalNote:          d.InternalNote,
+		ScreenshotURL:         screenshotDataURI(d.Screenshot),
 	}
 	if d.OrderID != nil {
 		out.OrderID = d.OrderID.String()
