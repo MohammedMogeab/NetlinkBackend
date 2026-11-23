@@ -298,6 +298,54 @@ func TestCardByLookupUnlimited(t *testing.T) {
 	}
 }
 
+// A card on the custom package must still authenticate.
+//
+// The custom package is is_active false on purpose — that is how one shared
+// row stays out of the catalogue instead of filling it with a package per
+// purchase. The login query reads the same column to mean "withdrawn from
+// sale", so for six weeks every custom card was rejected with
+// package_inactive. Nobody noticed because nothing asked this question.
+func TestCardByLookupOnTheCustomPackageIsStillActive(t *testing.T) {
+	f := seed(t)
+
+	const customPkg = "11111111-1111-4111-8111-111111111111"
+	exec(t, f.pool, `UPDATE cards SET package_id = $1 WHERE id = $2`, customPkg, f.card)
+
+	// The row really is inactive; the exemption, not the data, is what makes
+	// this pass.
+	var active bool
+	if err := f.pool.QueryRow(context.Background(),
+		`SELECT is_active FROM packages WHERE id = $1`, customPkg).Scan(&active); err != nil {
+		t.Fatal(err)
+	}
+	if active {
+		t.Fatal("the custom package is active; this test proves nothing")
+	}
+
+	rec, err := f.pg.CardByLookup(context.Background(), f.lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rec.Card.PackageActive {
+		t.Error("a custom card reads as package_inactive, so it can never log in")
+	}
+}
+
+// And a package that really was withdrawn must still reject, or the exemption
+// above has quietly disabled the check for everyone.
+func TestCardByLookupOnARetiredPackageIsNotActive(t *testing.T) {
+	f := seed(t)
+	exec(t, f.pool, `UPDATE packages SET is_active = false WHERE id = $1`, f.pkg)
+
+	rec, err := f.pg.CardByLookup(context.Background(), f.lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Card.PackageActive {
+		t.Error("a retired package reads as active; the withdrawal check is gone")
+	}
+}
+
 func TestCardByLookupNotFound(t *testing.T) {
 	f := seed(t)
 	_, err := f.pg.CardByLookup(context.Background(), []byte("no-such-lookup"))
