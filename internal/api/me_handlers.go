@@ -567,8 +567,10 @@ type photoRequest struct {
 func (h *MeHandler) setPhoto(w http.ResponseWriter, r *http.Request) {
 	userID := UserIDOf(r.Context())
 
+	// A little over the base64 of maxAvatarUpload, so the specific message
+	// below is the one a too-large photo gets.
 	var body photoRequest
-	if !decode(w, r, &body) {
+	if !decodeUpTo(w, r, &body, maxAvatarUpload*4/3+4<<10) {
 		return
 	}
 

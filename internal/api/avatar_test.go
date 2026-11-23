@@ -120,3 +120,64 @@ func TestADataURIIsWhatTheAppCanRender(t *testing.T) {
 		t.Fatalf("not a data URI expo-image will render: %.40q", uri)
 	}
 }
+
+// ─── Support screenshots ─────────────────────────────────────────────────
+
+// The point of a screenshot is that somebody can read what it shows, so the
+// limits have to be the screenshot's and not the avatar's. A 1080-wide phone
+// screenshot is the ordinary case and must go through unscaled.
+func TestAPhoneScreenshotIsAccepted(t *testing.T) {
+	out, err := reencodeScreenshot(pngOf(1080, 1200))
+	if err != nil {
+		t.Fatalf("an ordinary phone screenshot was refused: %v", err)
+	}
+	if len(out) > maxScreenshotStored {
+		t.Errorf("re-encoded to %d bytes, over the %d limit", len(out), maxScreenshotStored)
+	}
+}
+
+// The same picture must be refused as an avatar, or the two sets of limits
+// have collapsed into one and the split was pointless.
+func TestTheSameScreenshotIsTooBigForAnAvatar(t *testing.T) {
+	if _, err := reencodeAvatar(pngOf(1080, 1200)); err != errAvatarTooLarge {
+		t.Errorf("want errAvatarTooLarge, got %v", err)
+	}
+}
+
+// Everything the avatar re-encode refuses, this refuses too — they are one
+// implementation, and this is the test that says so.
+func TestAScreenshotThatIsNotAnImageIsRefused(t *testing.T) {
+	for _, body := range [][]byte{
+		nil,
+		[]byte("<html><script>alert(1)</script>"),
+		append([]byte("\x89PNG\r\n\x1a\n"), []byte("rubbish")...),
+	} {
+		if _, err := reencodeScreenshot(body); err == nil {
+			t.Errorf("accepted %.20q as a screenshot", body)
+		}
+	}
+}
+
+// What is stored is the encoder's output, so EXIF and anything else hiding in
+// the container is gone — which matters more here than for an avatar, because
+// a member of staff opens this one in an internal dashboard.
+func TestAStoredScreenshotIsNotTheUploadedBytes(t *testing.T) {
+	in := pngOf(800, 600)
+
+	out, err := reencodeScreenshot(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(in, out) {
+		t.Fatal("the uploaded bytes were stored unchanged")
+	}
+	if bytes.HasPrefix(out, []byte("\x89PNG")) {
+		t.Error("still a PNG, so it was not re-encoded")
+	}
+}
+
+func TestNoScreenshotMeansNoDataURI(t *testing.T) {
+	if got := screenshotDataURI(nil); got != "" {
+		t.Errorf("want empty so omitempty drops the field, got %q", got)
+	}
+}

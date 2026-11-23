@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -339,6 +340,10 @@ type createTicketRequest struct {
 	Category string `json:"category"`
 	OrderID  string `json:"orderId"`
 	CardID   string `json:"cardId"`
+
+	// Bare base64 of a JPEG or PNG, no data: prefix — the same shape as
+	// photoRequest, because the app produces both the same way.
+	Screenshot string `json:"screenshot"`
 }
 
 var ticketCategories = map[string]bool{
@@ -347,8 +352,10 @@ var ticketCategories = map[string]bool{
 }
 
 func (h *CustomerHandler) createTicket(w http.ResponseWriter, r *http.Request) {
+	// Large enough for a screenshot. A ticket without one is a few hundred
+	// bytes, so this ceiling costs nothing in the ordinary case.
 	var body createTicketRequest
-	if !decode(w, r, &body) {
+	if !decodeUpTo(w, r, &body, maxScreenshotUpload*4/3+4<<10) {
 		return
 	}
 
@@ -381,6 +388,38 @@ func (h *CustomerHandler) createTicket(w http.ResponseWriter, r *http.Request) {
 		Subject:  body.Subject,
 		Body:     body.Body,
 		Category: body.Category,
+	}
+
+	// A screenshot is optional, and a bad one must not cost the customer his
+	// message. He is already writing to support because something is wrong;
+	// losing five hundred words of explanation because the attachment would
+	// not decode is the worst moment to be strict. So the ticket is refused
+	// only for what makes it unreadable, and the picture is the one part
+	// worth refusing on its own terms — it is what staff will open.
+	if body.Screenshot != "" {
+		if len(body.Screenshot) > maxScreenshotUpload*4/3 {
+			FailWith(w, r, ValidationFailed, "That screenshot is too large.",
+				map[string]string{"screenshot": "must be smaller than 3 MB"})
+			return
+		}
+		raw, err := base64.StdEncoding.DecodeString(body.Screenshot)
+		if err != nil {
+			FailWith(w, r, ValidationFailed, "That file is not an image we can use.",
+				map[string]string{"screenshot": "must be base64"})
+			return
+		}
+		shot, err := reencodeScreenshot(raw)
+		switch {
+		case errors.Is(err, errAvatarTooLarge):
+			FailWith(w, r, ValidationFailed, "That screenshot is too big.",
+				map[string]string{"screenshot": "must be at most 1440 by 1440"})
+			return
+		case err != nil:
+			FailWith(w, r, ValidationFailed, "That file is not an image we can use.",
+				map[string]string{"screenshot": "must be a JPEG or PNG"})
+			return
+		}
+		t.Screenshot = shot
 	}
 
 	// The attachments are optional and are not verified to belong to the

@@ -70,40 +70,7 @@ var (
 // reencodeAvatar turns whatever was uploaded into the JPEG that will be
 // stored, or refuses.
 func reencodeAvatar(raw []byte) ([]byte, error) {
-	if len(raw) == 0 {
-		return nil, errAvatarNotAnImage
-	}
-
-	// Dimensions before pixels. DecodeConfig reads the header only, so a file
-	// claiming to be 30000x30000 is refused for a few bytes of work instead
-	// of allocating three gigabytes to find out.
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
-	if err != nil {
-		return nil, errAvatarNotAnImage
-	}
-	if cfg.Width > maxAvatarEdge || cfg.Height > maxAvatarEdge ||
-		cfg.Width <= 0 || cfg.Height <= 0 {
-		return nil, errAvatarTooLarge
-	}
-
-	img, _, err := image.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return nil, errAvatarNotAnImage
-	}
-
-	var out bytes.Buffer
-	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: avatarQuality}); err != nil {
-		return nil, errAvatarNotAnImage
-	}
-
-	// A correctly sized photograph does not reach this. One that does is
-	// either a client doing something unexpected or an image chosen to be
-	// expensive, and neither is worth storing.
-	if out.Len() > maxAvatarStored {
-		return nil, errAvatarTooHeavy
-	}
-
-	return out.Bytes(), nil
+	return reencodeImage(raw, maxAvatarEdge, avatarQuality, maxAvatarStored)
 }
 
 // avatarDataURI is what the app receives as ApiUser.avatarUrl.
@@ -124,4 +91,81 @@ func avatarDataURI(jpegBytes []byte) string {
 		return ""
 	}
 	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpegBytes)
+}
+
+// ─── Support screenshots ─────────────────────────────────────────────────
+//
+// Same rule as above, different numbers. A customer attaching a screenshot to
+// a support ticket is showing somebody an error message, so it has to stay
+// readable — 192 pixels would make the thing he is complaining about
+// illegible, which defeats the attachment.
+//
+// The re-encode matters more here than for an avatar, not less. A support
+// screenshot is opened by a member of staff in a dashboard, so a file that is
+// secretly something else is being handed to an internal tool rather than to
+// another customer. Decoding and re-encoding means what staff open is an
+// image the server produced.
+const (
+	// Enough that a phone screenshot's text can be read. A 1080-wide Android
+	// screenshot arrives unscaled.
+	maxScreenshotEdge = 1440
+
+	// What the phone is asked to send, and the ceiling on the request body.
+	maxScreenshotUpload = 3 << 20 // 3 MiB
+
+	// What may be stored. Roughly a full-page screenshot at quality 70.
+	maxScreenshotStored = 400 << 10 // 400 KiB
+
+	// Lower than the avatar's, because the picture is larger and the detail
+	// that matters is text, which survives this comfortably.
+	screenshotQuality = 70
+)
+
+// reencodeScreenshot turns an uploaded screenshot into the JPEG that will be
+// stored, or refuses. See reencodeAvatar; this differs only in its limits.
+func reencodeScreenshot(raw []byte) ([]byte, error) {
+	return reencodeImage(raw, maxScreenshotEdge, screenshotQuality, maxScreenshotStored)
+}
+
+// reencodeImage is the shared body of both.
+//
+// Split out when screenshots were added, rather than copied: the three things
+// the re-encode exists for — refusing what does not decode, dropping whatever
+// was in the container but not in the pixels, and discarding EXIF with its
+// GPS — are the same for every image the server accepts, and a second copy is
+// a second place for one of them to be forgotten.
+func reencodeImage(raw []byte, maxEdge, quality, maxStored int) ([]byte, error) {
+	if len(raw) == 0 {
+		return nil, errAvatarNotAnImage
+	}
+
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, errAvatarNotAnImage
+	}
+	if cfg.Width > maxEdge || cfg.Height > maxEdge || cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, errAvatarTooLarge
+	}
+
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, errAvatarNotAnImage
+	}
+
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: quality}); err != nil {
+		return nil, errAvatarNotAnImage
+	}
+	if out.Len() > maxStored {
+		return nil, errAvatarTooHeavy
+	}
+	return out.Bytes(), nil
+}
+
+// screenshotDataURI is what the dashboard receives for a ticket attachment.
+func screenshotDataURI(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(b)
 }

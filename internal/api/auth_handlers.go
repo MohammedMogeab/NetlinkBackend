@@ -426,7 +426,21 @@ func signInElsewhere(home string) string {
 // Without MaxBytesReader a single request could hand us a gigabyte of JSON
 // and take the server down.
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	return decodeUpTo(w, r, v, 64<<10)
+}
+
+// decodeUpTo is decode with a different ceiling, for the handful of endpoints
+// that carry an image.
+//
+// The ceiling has to be passed in rather than assumed, because
+// MaxBytesReader fires before the handler sees the body: a request over the
+// limit comes back as "The request could not be read", not as the specific
+// message the handler would have given. setPhoto had exactly that problem —
+// it checked for 2 MiB and told the customer "that photo is too large", and
+// the check was unreachable because decode had already refused anything over
+// 64 KiB with a message about nothing in particular.
+func decodeUpTo(w http.ResponseWriter, r *http.Request, v any, max int64) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, max))
 	dec.DisallowUnknownFields()
 
 	if err := dec.Decode(v); err != nil {
