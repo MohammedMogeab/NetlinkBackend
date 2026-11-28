@@ -70,7 +70,8 @@ var (
 // reencodeAvatar turns whatever was uploaded into the JPEG that will be
 // stored, or refuses.
 func reencodeAvatar(raw []byte) ([]byte, error) {
-	return reencodeImage(raw, maxAvatarEdge, avatarQuality, maxAvatarStored)
+	return reencodeImage(raw, maxAvatarEdge, maxAvatarEdge*maxAvatarEdge,
+		avatarQuality, maxAvatarStored)
 }
 
 // avatarDataURI is what the app receives as ApiUser.avatarUrl.
@@ -106,9 +107,17 @@ func avatarDataURI(jpegBytes []byte) string {
 // another customer. Decoding and re-encoding means what staff open is an
 // image the server produced.
 const (
-	// Enough that a phone screenshot's text can be read. A 1080-wide Android
-	// screenshot arrives unscaled.
-	maxScreenshotEdge = 1440
+	// A phone screenshot is TALL. 1080x2400 is the ordinary Android case, and
+	// an edge limit chosen while thinking about width rejects every one of
+	// them — which is exactly what 1440 did, with a 422 and "please check
+	// what you entered", on the first real screenshot anybody attached.
+	//
+	// So the edge limit is only a guard against absurd aspect ratios, and the
+	// real bound is on total pixels, which is what actually decides how much
+	// memory decoding costs. 4 MP comfortably fits 1080x2400 (2.6 MP) and a
+	// long scrolling capture, and refuses a 3000x3000 decompression bomb.
+	maxScreenshotEdge   = 4096
+	maxScreenshotPixels = 4_000_000
 
 	// What the phone is asked to send, and the ceiling on the request body.
 	maxScreenshotUpload = 3 << 20 // 3 MiB
@@ -124,7 +133,8 @@ const (
 // reencodeScreenshot turns an uploaded screenshot into the JPEG that will be
 // stored, or refuses. See reencodeAvatar; this differs only in its limits.
 func reencodeScreenshot(raw []byte) ([]byte, error) {
-	return reencodeImage(raw, maxScreenshotEdge, screenshotQuality, maxScreenshotStored)
+	return reencodeImage(raw, maxScreenshotEdge, maxScreenshotPixels,
+		screenshotQuality, maxScreenshotStored)
 }
 
 // reencodeImage is the shared body of both.
@@ -134,7 +144,7 @@ func reencodeScreenshot(raw []byte) ([]byte, error) {
 // was in the container but not in the pixels, and discarding EXIF with its
 // GPS — are the same for every image the server accepts, and a second copy is
 // a second place for one of them to be forgotten.
-func reencodeImage(raw []byte, maxEdge, quality, maxStored int) ([]byte, error) {
+func reencodeImage(raw []byte, maxEdge, maxPixels, quality, maxStored int) ([]byte, error) {
 	if len(raw) == 0 {
 		return nil, errAvatarNotAnImage
 	}
@@ -143,7 +153,15 @@ func reencodeImage(raw []byte, maxEdge, quality, maxStored int) ([]byte, error) 
 	if err != nil {
 		return nil, errAvatarNotAnImage
 	}
-	if cfg.Width > maxEdge || cfg.Height > maxEdge || cfg.Width <= 0 || cfg.Height <= 0 {
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, errAvatarNotAnImage
+	}
+	// Both, and both before any pixel is allocated: the edge keeps the shape
+	// sane, the pixel count keeps the memory bounded.
+	if cfg.Width > maxEdge || cfg.Height > maxEdge {
+		return nil, errAvatarTooLarge
+	}
+	if cfg.Width*cfg.Height > maxPixels {
 		return nil, errAvatarTooLarge
 	}
 
