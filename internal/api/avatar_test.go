@@ -123,9 +123,26 @@ func TestADataURIIsWhatTheAppCanRender(t *testing.T) {
 
 // ─── Support screenshots ─────────────────────────────────────────────────
 
+// The shape that broke it in the field. A phone screenshot is TALL — the
+// emulator and every Android handset produce 1080x2400 — and the first
+// version limited every edge to 1440, so a real screenshot came back 422
+// "please check what you entered" the first time anybody attached one.
+func TestARealPhoneScreenshotIsAccepted(t *testing.T) {
+	if _, err := reencodeScreenshot(pngOf(1080, 2400)); err != nil {
+		t.Fatalf("a 1080x2400 phone screenshot was refused: %v", err)
+	}
+}
+
+// But the memory bound still has to hold, and it is the pixel count that
+// decides it, not any single edge.
+func TestADecompressionBombIsStillRefused(t *testing.T) {
+	if _, err := reencodeScreenshot(pngOf(3000, 3000)); err != errAvatarTooLarge {
+		t.Errorf("want errAvatarTooLarge for 9 megapixels, got %v", err)
+	}
+}
+
 // The point of a screenshot is that somebody can read what it shows, so the
-// limits have to be the screenshot's and not the avatar's. A 1080-wide phone
-// screenshot is the ordinary case and must go through unscaled.
+// limits have to be the screenshot's and not the avatar's.
 func TestAPhoneScreenshotIsAccepted(t *testing.T) {
 	out, err := reencodeScreenshot(pngOf(1080, 1200))
 	if err != nil {

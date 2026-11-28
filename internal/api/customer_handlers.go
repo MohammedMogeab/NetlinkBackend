@@ -412,7 +412,7 @@ func (h *CustomerHandler) createTicket(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, errAvatarTooLarge):
 			FailWith(w, r, ValidationFailed, "That screenshot is too big.",
-				map[string]string{"screenshot": "must be at most 1440 by 1440"})
+				map[string]string{"screenshot": "is too large to process"})
 			return
 		case err != nil:
 			FailWith(w, r, ValidationFailed, "That file is not an image we can use.",
