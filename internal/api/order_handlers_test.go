@@ -464,3 +464,36 @@ func TestAnExpiredTokenSaysSo(t *testing.T) {
 		t.Errorf("body does not say the token expired: %s", w.Body.String())
 	}
 }
+
+// An admin may reach the settle route.
+//
+// It excluded them. order_handlers.go wrapped settle in RequireRole("staff")
+// while a wrapper of the same name in admin_handlers.go says
+// RequireAnyRole("staff", "admin"), so an admin account — which can create
+// packages, set prices and retire them — got FORBIDDEN marking a customer's
+// order as paid. That is the only way a purchase completes at all while
+// there is no payment provider.
+//
+// RequireAnyRole is deliberately a list and not a hierarchy, which is the
+// right choice and carries exactly this cost: every route has to name both
+// roles, and a route that names one is wrong in a way nothing else sees.
+//
+// Asserting only that it is not FORBIDDEN. Whether that particular order id
+// exists is a different question, answered by the test above.
+func TestAnAdminIsNotRefusedTheSettleRoute(t *testing.T) {
+	for _, role := range []string{"staff", "admin"} {
+		t.Run(role, func(t *testing.T) {
+			mux := http.NewServeMux()
+			NewOrderHandler(
+				orders.NewService(newStubStore(), stubCatalog{}), true,
+				slog.New(slog.NewTextHandler(io.Discard, nil)),
+			).Register(mux, stubVerifier{userID: uuid.New(), role: role})
+
+			got := post(t, mux, "/v1/orders/"+uuid.New().String()+"/settle", "", "token")
+
+			if got.Code == http.StatusForbidden {
+				t.Fatalf("%s was refused the settle route: %s", role, got.Body.String())
+			}
+		})
+	}
+}
