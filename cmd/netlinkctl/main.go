@@ -163,6 +163,7 @@ func commands() map[string]func([]string) error {
 		"router show":    cmdRouterShow,
 
 		"package add":    cmdPackageAdd,
+		"package edit":   cmdPackageEdit,
 		"package list":   cmdPackageList,
 		"package retire": cmdPackageRetire,
 
@@ -204,6 +205,11 @@ const usageText = `netlinkctl — NetLink, from a laptop
   package add    -name-ar -price -days [-name-en] [-data-gb] [-hours]
                  [-up-mbps] [-down-mbps] [-region]
                  [-session-minutes] [-idle-minutes]
+  package edit   -id [-name-ar] [-name-en] [-days] [-data-gb] [-hours]
+                 [-up-mbps] [-down-mbps] [-region]
+                 [-session-minutes] [-idle-minutes]
+                 [-unlimited-data] [-unlimited-time]
+                 [-default-session] [-no-idle]
   package list   [-all]
   package retire -id
 
@@ -1160,6 +1166,106 @@ type pkg struct {
 	Limit        string `json:"limit"`
 	ValidityDays int64  `json:"validityDays"`
 	Active       bool   `json:"isActive"`
+}
+
+// cmdPackageEdit corrects a package that already exists.
+//
+// Only the flags you pass are sent, so editing one thing cannot reset the
+// others. The difference between "leave it alone" and "make it unlimited"
+// is -unlimited-data and friends, because a flag with no value cannot say
+// both and guessing is how a package quietly loses its limit.
+//
+// Price is not here on purpose: it is `package price`, which refuses a price
+// at or below cost unless you acknowledge it.
+func cmdPackageEdit(args []string) error {
+	fs := flag.NewFlagSet("package edit", flag.ExitOnError)
+	id := fs.String("id", "", "the package to change")
+	nameAR := fs.String("name-ar", "", "Arabic name")
+	nameEN := fs.String("name-en", "", "English name")
+	days := fs.Int64("days", 0, "how long a card lives once first used")
+	dataGB := fs.Float64("data-gb", 0, "data limit in GB")
+	hours := fs.Float64("hours", 0, "time limit in hours")
+	upMbps := fs.Float64("up-mbps", 0, "upload speed")
+	downMbps := fs.Float64("down-mbps", 0, "download speed")
+	region := fs.String("region", "", "sanaa or aden")
+	sessionMin := fs.Int64("session-minutes", 0, "re-login interval")
+	idleMin := fs.Int64("idle-minutes", 0, "close an idle session")
+
+	noData := fs.Bool("unlimited-data", false, "remove the data limit")
+	noTime := fs.Bool("unlimited-time", false, "remove the time limit")
+	noSession := fs.Bool("default-session", false, "use the server default re-login interval")
+	noIdle := fs.Bool("no-idle", false, "remove the idle timeout")
+
+	reason := fs.String("reason", "", "why, recorded with the action")
+	_ = fs.Parse(args)
+
+	if *id == "" {
+		return errors.New("which package? pass -id")
+	}
+
+	// Only what was typed. fs.Visit reports the flags that actually
+	// appeared, which is the whole point: a package has eleven editable
+	// fields and a PATCH that mentions one must not touch the other ten.
+	body := map[string]any{}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+
+	if set["name-ar"] {
+		body["nameAr"] = *nameAR
+	}
+	if set["name-en"] {
+		body["nameEn"] = *nameEN
+	}
+	if set["region"] {
+		body["region"] = *region
+	}
+	if set["days"] {
+		body["validityDays"] = *days
+	}
+	if set["up-mbps"] {
+		body["uploadBps"] = int64(*upMbps * 1_000_000)
+	}
+	if set["down-mbps"] {
+		body["downloadBps"] = int64(*downMbps * 1_000_000)
+	}
+
+	// A value and its removal are different flags, and asking for both is a
+	// contradiction worth refusing rather than resolving.
+	for _, p := range []struct {
+		field, valueFlag, clearFlag string
+		clear                       bool
+		value                       any
+	}{
+		{"dataLimitBytes", "data-gb", "unlimited-data", *noData, int64(*dataGB * 1_000_000_000)},
+		{"timeLimitSeconds", "hours", "unlimited-time", *noTime, int64(*hours * 3600)},
+		{"sessionTimeoutSeconds", "session-minutes", "default-session", *noSession, *sessionMin * 60},
+		{"idleTimeoutSeconds", "idle-minutes", "no-idle", *noIdle, *idleMin * 60},
+	} {
+		switch {
+		case p.clear && set[p.valueFlag]:
+			return fmt.Errorf("-%s and -%s contradict each other", p.valueFlag, p.clearFlag)
+		case p.clear:
+			body[p.field] = nil
+		case set[p.valueFlag]:
+			body[p.field] = p.value
+		}
+	}
+
+	if len(body) == 0 {
+		return errors.New("nothing to change: pass at least one field")
+	}
+
+	var out struct {
+		NameAR       string `json:"nameAr"`
+		Limit        string `json:"limit"`
+		ValidityDays int64  `json:"validityDays"`
+	}
+	if err := send(http.MethodPatch, "/v1/admin/packages/"+*id, body, &out, *reason); err != nil {
+		return err
+	}
+	fmt.Printf("%s — %s, %d days\n", out.NameAR, out.Limit, out.ValidityDays)
+	fmt.Println("Cards already sold keep what they were sold.")
+	return nil
 }
 
 func cmdPackageAdd(args []string) error {
