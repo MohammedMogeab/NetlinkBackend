@@ -30,10 +30,26 @@ func Evaluate(in Input) Decision {
 		return reject(ReasonCardExpired)
 	}
 
-	// 3. Was the package withdrawn after this card was sold?
-	if !c.PackageActive {
-		return reject(ReasonPackageStopped)
-	}
+	// There is deliberately no check here on whether the package is still on
+	// sale.
+	//
+	// There used to be, and it contradicted the function that sets the flag.
+	// RetirePackage's own comment says it "takes a package off sale... Cards
+	// already sold reference it for their speed limits and validity, and a
+	// card whose package vanished is a card that cannot be authenticated" —
+	// the author was protecting cards already sold. This check cancelled
+	// them: one click in the dashboard and every customer who had paid for
+	// that package stopped working, instantly, with no warning and no refund.
+	//
+	// Retiring means stop selling. A customer who paid keeps what he bought
+	// until his card expires on its own terms. Abuse is handled a card at a
+	// time, by CardDisabled above, which is the right granularity for it:
+	// cancelling everybody because one person cheated is not a policy
+	// anybody would choose out loud.
+	//
+	// This also removes the special case for the custom package, which was
+	// is_active false on purpose so one shared row would stay out of the
+	// catalogue, and was therefore rejected here on every login.
 
 	// 4. Validity — wall-clock life, counted from first login.
 	//

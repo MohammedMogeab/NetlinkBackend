@@ -298,51 +298,40 @@ func TestCardByLookupUnlimited(t *testing.T) {
 	}
 }
 
-// A card on the custom package must still authenticate.
+// A retired package does not cancel the cards already sold from it.
 //
-// The custom package is is_active false on purpose — that is how one shared
-// row stays out of the catalogue instead of filling it with a package per
-// purchase. The login query reads the same column to mean "withdrawn from
-// sale", so for six weeks every custom card was rejected with
-// package_inactive. Nobody noticed because nothing asked this question.
-func TestCardByLookupOnTheCustomPackageIsStillActive(t *testing.T) {
-	f := seed(t)
-
-	const customPkg = "11111111-1111-4111-8111-111111111111"
-	exec(t, f.pool, `UPDATE cards SET package_id = $1 WHERE id = $2`, customPkg, f.card)
-
-	// The row really is inactive; the exemption, not the data, is what makes
-	// this pass.
-	var active bool
-	if err := f.pool.QueryRow(context.Background(),
-		`SELECT is_active FROM packages WHERE id = $1`, customPkg).Scan(&active); err != nil {
-		t.Fatal(err)
-	}
-	if active {
-		t.Fatal("the custom package is active; this test proves nothing")
-	}
-
-	rec, err := f.pg.CardByLookup(context.Background(), f.lookup)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !rec.Card.PackageActive {
-		t.Error("a custom card reads as package_inactive, so it can never log in")
-	}
-}
-
-// And a package that really was withdrawn must still reject, or the exemption
-// above has quietly disabled the check for everyone.
-func TestCardByLookupOnARetiredPackageIsNotActive(t *testing.T) {
+// It used to. The login query read packages.is_active and the policy
+// rejected on it, so one click on "retire" in the dashboard stopped every
+// customer who had paid for that package — while RetirePackage's own comment
+// said it "takes a package off sale" and worried about cards that could no
+// longer authenticate. The two halves disagreed and the destructive one won.
+//
+// Retiring means stop selling. Cancelling a particular customer is
+// CardDisabled, one card at a time.
+func TestARetiredPackageDoesNotCancelItsCards(t *testing.T) {
 	f := seed(t)
 	exec(t, f.pool, `UPDATE packages SET is_active = false WHERE id = $1`, f.pkg)
 
 	rec, err := f.pg.CardByLookup(context.Background(), f.lookup)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("a card on a retired package could not even be read: %v", err)
 	}
-	if rec.Card.PackageActive {
-		t.Error("a retired package reads as active; the withdrawal check is gone")
+	if rec.CardID != f.card {
+		t.Fatalf("read the wrong card")
+	}
+}
+
+// The custom package is is_active false on purpose — that is how one shared
+// row stays out of the catalogue instead of filling it with a package per
+// purchase. It needed a special case while the login checked is_active; now
+// that nothing checks it, this is simply another card.
+func TestACardOnTheCustomPackageAuthenticates(t *testing.T) {
+	f := seed(t)
+	exec(t, f.pool, `UPDATE cards SET package_id = $1 WHERE id = $2`,
+		"11111111-1111-4111-8111-111111111111", f.card)
+
+	if _, err := f.pg.CardByLookup(context.Background(), f.lookup); err != nil {
+		t.Fatalf("a custom-package card could not be read: %v", err)
 	}
 }
 

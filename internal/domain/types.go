@@ -50,10 +50,6 @@ type Card struct {
 	// Validity starts at the first successful login, not at purchase.
 	ActivatedAt *time.Time
 	ExpiresAt   *time.Time
-
-	// PackageActive is false when the package was withdrawn from sale
-	// after this card was issued.
-	PackageActive bool
 }
 
 // ─── Balance ─────────────────────────────────────────────────────────────
@@ -181,11 +177,18 @@ type Input struct {
 type RejectReason string
 
 const (
-	ReasonNone           RejectReason = ""
-	ReasonUnknownCode    RejectReason = "unknown_code"
-	ReasonCardDisabled   RejectReason = "card_disabled"
-	ReasonCardReplaced   RejectReason = "card_replaced"
-	ReasonCardExpired    RejectReason = "card_expired"
+	ReasonNone         RejectReason = ""
+	ReasonUnknownCode  RejectReason = "unknown_code"
+	ReasonCardDisabled RejectReason = "card_disabled"
+	ReasonCardReplaced RejectReason = "card_replaced"
+	ReasonCardExpired  RejectReason = "card_expired"
+	// ReasonPackageStopped is no longer produced by anything.
+	//
+	// It is kept because it is written into audit rows, logs and Grafana
+	// queries going back to September, and a reason that used to exist is
+	// better named than left as a bare string somebody has to go and look
+	// up. Retiring a package no longer cancels the cards already sold from
+	// it; see the comment where the check used to be in policy.go.
 	ReasonPackageStopped RejectReason = "package_inactive"
 	ReasonNoData         RejectReason = "no_data_left"
 	ReasonNoTime         RejectReason = "no_time_left"

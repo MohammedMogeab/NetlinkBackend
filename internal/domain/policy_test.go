@@ -28,11 +28,10 @@ func base() Input {
 	return Input{
 		CardFound: true,
 		Card: Card{
-			ID:            uuid.New(),
-			Status:        CardActive,
-			ActivatedAt:   ptr(now.Add(-48 * time.Hour)),
-			ExpiresAt:     ptr(now.Add(120 * time.Hour)),
-			PackageActive: true,
+			ID:          uuid.New(),
+			Status:      CardActive,
+			ActivatedAt: ptr(now.Add(-48 * time.Hour)),
+			ExpiresAt:   ptr(now.Add(120 * time.Hour)),
 		},
 		Balance: Balance{
 			DataEntitled:    ptr(fiveGiB),
@@ -111,15 +110,6 @@ func TestEvaluate(t *testing.T) {
 				return in
 			},
 			wantReason: ReasonCardReplaced,
-		},
-		{
-			name: "card is rejected when its package was withdrawn",
-			in: func() Input {
-				in := base()
-				in.Card.PackageActive = false
-				return in
-			},
-			wantReason: ReasonPackageStopped,
 		},
 
 		// ─── The three limits ────────────────────────────────────
