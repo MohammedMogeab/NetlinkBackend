@@ -1194,6 +1194,38 @@ export const api = {
         reason,
       }),
 
+    /**
+     * Change a package after it exists.
+     *
+     * Only the keys present are sent, and the server leaves everything else
+     * alone — so this is a partial update in the honest sense, not a form
+     * that posts eleven fields and overwrites the ten nobody touched.
+     *
+     * null means unlimited. undefined means leave it alone. That difference
+     * is the whole reason the server takes these four specially: a data cap
+     * of null is "no cap", and a data cap that was never mentioned must stay
+     * exactly as it was.
+     *
+     * Cards already sold keep what they were sold.
+     */
+    update: (
+      id: string,
+      input: {
+        nameAr?: string;
+        nameEn?: string;
+        region?: string;
+        validityDays?: number;
+        uploadBps?: number;
+        downloadBps?: number;
+        dataLimitBytes?: number | null;
+        timeLimitSeconds?: number | null;
+        sessionTimeoutSeconds?: number | null;
+        idleTimeoutSeconds?: number | null;
+      },
+      reason?: string,
+    ) =>
+      request<Package>(`/v1/admin/packages/${id}`, { method: 'PATCH', body: input, reason }),
+
     retire: (id: string, reason?: string) =>
       request<void>(`/v1/admin/packages/${id}/retire`, { method: 'POST', body: {}, reason }),
   },
