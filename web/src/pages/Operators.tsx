@@ -36,9 +36,12 @@ export function Operators() {
   const [pricing, setPricing] = useState<Operator | null>(null);
   const [login, setLogin] = useState<Operator | null>(null);
 
-  const [create, setCreate] = useState({ legalName: '', rateMinorPerGb: '', rateFrom: '' });
+  // rateRiyalsPerGb, not rateMinorPerGb: the box holds what the admin types,
+  // and what the admin types is rials. The name used to say minor units and
+  // that is exactly what nobody read.
+  const [create, setCreate] = useState({ legalName: '', rateRiyalsPerGb: '', rateFrom: '' });
   const [patch, setPatch] = useState({ legalName: '', status: '' });
-  const [rate, setRate] = useState({ minorPerGb: '', effectiveFrom: '', note: '' });
+  const [rate, setRate] = useState({ riyalsPerGb: '', effectiveFrom: '', note: '' });
 
   /*
     Set when the server refuses a rate for costing more per gigabyte than the
@@ -180,7 +183,7 @@ export function Operators() {
                         compact
                         onClick={() => {
                           setPricing(o);
-                          setRate({ minorPerGb: '', effectiveFrom: '', note: '' });
+                          setRate({ riyalsPerGb: '', effectiveFrom: '', note: '' });
                         }}
                       >
                         <Coins className="size-3.5" />
@@ -226,15 +229,28 @@ export function Operators() {
           // by the server precisely because it is not a price, and an operator
           // created without one is a normal thing — the price is often agreed
           // after the paperwork.
-          if (create.rateMinorPerGb !== '') {
-            input.rateMinorPerGb = Number(create.rateMinorPerGb);
+          // Rials in the box, minor units on the wire — the same conversion
+          // Packages and CustomPricing do.
+          //
+          // This field used to take minor units raw, alone among every money
+          // field in the dashboard. The hint said so, and it was still typed
+          // as rials: an operator was created at "150", meaning 150 rials a
+          // gigabyte, and stored as 1.50. At that price a 1 GB card hands out
+          // 100 GB. A box that reads a hundredfold error as valid input is the
+          // bug; the hint was never going to be enough.
+          if (create.rateRiyalsPerGb !== '') {
+            const riyals = Number(create.rateRiyalsPerGb);
+            if (!Number.isFinite(riyals) || riyals <= 0) {
+              throw new Error(t('operators.rateHint'));
+            }
+            input.rateMinorPerGb = Math.round(riyals * 100);
           }
           if (create.rateFrom !== '') {
             input.rateFrom = create.rateFrom;
           }
 
           await add.mutateAsync({ input, reason });
-          setCreate({ legalName: '', rateMinorPerGb: '', rateFrom: '' });
+          setCreate({ legalName: '', rateRiyalsPerGb: '', rateFrom: '' });
         }}
       >
         <Field label={t('operators.legalName')} required>
@@ -248,9 +264,9 @@ export function Operators() {
         <Field label={t('operators.rate')} hint={t('operators.rateHint')}>
           <Input
             dir="ltr"
-            inputMode="numeric"
-            value={create.rateMinorPerGb}
-            onChange={(e) => setCreate({ ...create, rateMinorPerGb: e.target.value })}
+            inputMode="decimal"
+            value={create.rateRiyalsPerGb}
+            onChange={(e) => setCreate({ ...create, rateRiyalsPerGb: e.target.value })}
           />
         </Field>
 
@@ -284,10 +300,15 @@ export function Operators() {
         onSubmit={async (reason) => {
           if (!pricing) return;
 
-          const minorPerGb = Number(rate.minorPerGb);
-          if (!minorPerGb || minorPerGb <= 0) {
+          // Rials in, minor units out. Same conversion as the create dialog
+          // above, and it has to be in both: an operator's price can be set
+          // either when it is created or here, and a form that converted on
+          // one path only would be wrong by a hundred on the other.
+          const riyals = Number(rate.riyalsPerGb);
+          if (!Number.isFinite(riyals) || riyals <= 0) {
             throw new Error(t('operators.rateHint'));
           }
+          const minorPerGb = Math.round(riyals * 100);
 
           try {
             await setCost.mutateAsync({
@@ -345,9 +366,9 @@ export function Operators() {
         >
           <Input
             dir="ltr"
-            inputMode="numeric"
-            value={rate.minorPerGb}
-            onChange={(e) => setRate({ ...rate, minorPerGb: e.target.value })}
+            inputMode="decimal"
+            value={rate.riyalsPerGb}
+            onChange={(e) => setRate({ ...rate, riyalsPerGb: e.target.value })}
             required
           />
         </Field>

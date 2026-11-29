@@ -219,9 +219,9 @@ const en: Dict = {
     'ended; the 2nd or 3rd gives a settled number.',
   'operators.rate': 'Cost per GB',
   'operators.rateHint':
-    'What we pay this operator for each GB our customers use, in minor units — ' +
-    'the rial price times 100, so 150 rials per GB is 15000. ' +
-    'A GB is 1,000,000,000 bytes, agreed in writing with the operator.',
+    'What we pay this operator for each GB our customers use, in rials — ' +
+    'type 150 for 150 rials per GB. Fils after a decimal point if you need ' +
+    'them. A GB is 1,000,000,000 bytes, agreed in writing with the operator.',
   'operators.rateFrom': 'Applies from',
   'operators.rateFromHint': 'A date in Aden time. Leave empty for today.',
   'operators.rateNone': 'no rate agreed',
@@ -780,8 +780,8 @@ const ar: Dict = {
     'الثاني أو الثالث يعطي رقمًا مستقرًا.',
   'operators.rate': 'التكلفة لكل غيغابايت',
   'operators.rateHint':
-    'ما ندفعه لهذا المشغّل مقابل كل غيغابايت يستخدمه عملاؤنا، بالوحدات الصغرى — ' +
-    'السعر بالريال مضروبًا في 100، أي أن 150 ريالًا لكل غيغابايت تعني 15000. ' +
+    'ما ندفعه لهذا المشغّل مقابل كل غيغابايت يستخدمه عملاؤنا، بالريال — ' +
+    'اكتب 150 لتعني 150 ريالًا لكل غيغابايت، والفلوس بعد الفاصلة العشرية إن لزم الأمر. ' +
     'الغيغابايت هو 1,000,000,000 بايت، وهذا متفق عليه كتابةً مع المشغّل.',
   'operators.rateFrom': 'يبدأ من تاريخ',
   'operators.rateFromHint': 'تاريخ بتوقيت عدن. اتركه فارغًا ليبدأ اليوم.',
