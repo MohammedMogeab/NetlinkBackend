@@ -558,6 +558,34 @@
         cmd: /usr/local/bin/netlink-textfile-metrics
       changed_when: true
 
+    # ─── Which routers are actually reachable ────────────────────────────
+    #
+    # routers.last_seen_at and wg_peers.last_handshake_at have both existed
+    # since the first migrations and neither was ever written, so the admin
+    # dashboard had only `status` to show — which means "enrolled", not
+    # "answering". Routers dead for fifty-six days read as يعمل.
+    #
+    # Its own script rather than another section of the metrics one: that
+    # file is what the alerts are built on, and a slow database must not be
+    # able to delay it.
+    - name: The script that records which routers are reachable
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../scripts/netlink-router-lastseen"
+        dest: /usr/local/bin/netlink-router-lastseen
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Record it every minute
+      ansible.builtin.cron:
+        name: netlink router last seen
+        job: /usr/local/bin/netlink-router-lastseen >/dev/null 2>&1
+
+    - name: Record once now, so the dashboard is right immediately
+      ansible.builtin.command:
+        cmd: /usr/local/bin/netlink-router-lastseen
+      changed_when: true
+
     # ─── Rules and routing, pushed from files ────────────────────────────
     #
     # Both halves of alerting live in deploy/alerts/ and are pushed from

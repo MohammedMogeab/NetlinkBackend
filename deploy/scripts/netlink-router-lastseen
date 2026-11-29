@@ -1,0 +1,91 @@
+#!/bin/bash
+# Record which routers are actually reachable.
+#
+# ─── The problem this fixes ──────────────────────────────────────────────
+#
+# routers.last_seen_at has existed since migration 0002 and wg_peers.
+# last_handshake_at since 0006. Nothing has ever written either of them, and
+# nothing read the second one at all. So the admin dashboard, which selects
+# r.last_seen_at and shows a status beside it, had only `status` to go on —
+# and `status` means "enrolled and confirmed", not "answering right now".
+#
+# The visible result: routers dead for fifty-six days displayed as يعمل. On
+# six test routers you can check by hand. On sixty shops you cannot, and the
+# first thing you need on a bad morning is the list of which ones are down.
+#
+# ─── Why it runs here and not in the application ─────────────────────────
+#
+# The answer is `wg show`, which needs root. netlink-jobs is a distroless
+# container with no shell and no wg binary, and giving it CAP_NET_ADMIN and a
+# wireguard userspace is a large permission to buy one timestamp. Root cron
+# on the host already reads `wg show` once a minute for the Prometheus
+# textfile; this is the same data going to a second reader.
+#
+# Separate from netlink-textfile-metrics on purpose. That script writes the
+# file the alerts are built on, and a database that is slow or down must not
+# delay it — cron would overlap the next run and the metrics would go stale
+# while the alerts that watch them stayed quiet.
+#
+# ─── Why COPY and not interpolation ──────────────────────────────────────
+#
+# The public keys come from `wg show` and go into SQL. They are base64 and
+# contain nothing dangerous, but building statements by pasting external
+# strings is the habit that eventually meets a value that does. The keys
+# arrive as data through \copy and are never part of a statement.
+#
+# Managed by Ansible. Edits here are overwritten.
+
+set -uo pipefail
+
+IF=wg-netlink
+
+command -v wg >/dev/null 2>&1 || exit 0
+command -v psql >/dev/null 2>&1 || exit 0
+
+# Field 1 of `wg show dump` is the public key, field 5 the latest handshake
+# as a unix time. 0 means the peer has never completed one, and is skipped:
+# a router that has never connected should read as never seen, not as seen
+# in 1970.
+tsv=$(mktemp /tmp/netlink-lastseen.XXXXXX)
+
+wg show "$IF" dump 2>/dev/null | tail -n +2 |
+    awk -F'\t' '$5 > 0 { print $1 "\t" $5 }' > "$tsv"
+
+# Nothing handshaking is a normal state, not an error. Writing nothing is
+# correct: the previous timestamps stand, and they are what make a router
+# look old rather than making it disappear.
+[ -s "$tsv" ] || exit 0
+
+# Readable by postgres, which runs \copy as itself.
+chmod 0644 "$tsv"
+
+# The path is written into the SQL rather than passed as a psql variable.
+# \copy does not interpolate :'var' into its filename — it opens an empty
+# path and fails with "Permission denied", which is a confusing way to say
+# "that variable was never substituted".
+sql=$(mktemp /tmp/netlink-lastseen-sql.XXXXXX)
+trap 'rm -f "$tsv" "$sql"' EXIT
+chmod 0644 "$sql"
+
+cat > "$sql" <<SQL
+CREATE TEMP TABLE hs (public_key text PRIMARY KEY, ts bigint);
+\copy hs FROM '$tsv'
+
+UPDATE wg_peers p
+   SET last_handshake_at = to_timestamp(h.ts)
+  FROM hs h
+ WHERE p.public_key = h.public_key
+   AND (p.last_handshake_at IS NULL OR p.last_handshake_at < to_timestamp(h.ts));
+
+-- routers.last_seen_at mirrors it because that is the column ListRouters
+-- already selects and the admin API already exposes as lastSeenAt. Writing
+-- it here means the dashboard tells the truth without an API change.
+UPDATE routers r
+   SET last_seen_at = p.last_handshake_at
+  FROM wg_peers p
+ WHERE p.router_id = r.id
+   AND p.last_handshake_at IS NOT NULL
+   AND (r.last_seen_at IS NULL OR r.last_seen_at < p.last_handshake_at);
+SQL
+
+sudo -u postgres psql -d netlink -q -v ON_ERROR_STOP=1 -f "$sql" >/dev/null
