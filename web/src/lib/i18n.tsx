@@ -397,6 +397,7 @@ const en: Dict = {
 
   'sup.from': 'From',
   'sup.theyWrote': 'What they wrote',
+  'sup.screenshot': 'Screenshot they sent',
   'sup.attached': 'What they were doing',
   'sup.order': 'Order',
   'sup.card': 'Code',
@@ -944,6 +945,7 @@ const ar: Dict = {
 
   'sup.from': 'من',
   'sup.theyWrote': 'ما كتبه العميل',
+  'sup.screenshot': 'لقطة الشاشة المرفقة',
   'sup.attached': 'ما كان يفعله',
   'sup.order': 'الطلب',
   'sup.card': 'الرمز',
