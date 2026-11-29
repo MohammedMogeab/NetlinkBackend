@@ -319,6 +319,29 @@ function TicketDialog({
             </div>
           </div>
 
+          {/* The screenshot, if they sent one.
+              A data URI already in this response, so there is nothing to
+              fetch and nothing to authenticate a second time. Opening it in
+              a new tab is the whole interaction — an agent needs to read the
+              error in it, and the panel is too narrow for that. */}
+          {d.screenshotUrl && (
+            <div>
+              <div className="text-micro text-ink-faint">{t('sup.screenshot')}</div>
+              <a
+                href={d.screenshotUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-1 block w-fit rounded-lg border border-subtle p-1 hover:border-brand"
+              >
+                <img
+                  src={d.screenshotUrl}
+                  alt={t('sup.screenshot')}
+                  className="max-h-64 rounded"
+                />
+              </a>
+            </div>
+          )}
+
           {(d.orderId || d.cardId) && (
             <div>
               <div className="text-micro text-ink-faint">{t('sup.attached')}</div>

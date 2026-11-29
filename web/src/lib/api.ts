@@ -529,6 +529,16 @@ export interface TicketDetail extends Ticket {
 
   /** For the next agent. The phone app has no field that can carry it. */
   internalNote?: string;
+
+  /**
+   * The screenshot the customer attached, as a data URI.
+   *
+   * The server has sent this since the attachment feature shipped and this
+   * type did not have the field, so the dashboard dropped it: a customer
+   * could attach a picture of the error, the app could upload it, the API
+   * could serve 140 KB of it, and support saw nothing at all.
+   */
+  screenshotUrl?: string;
 }
 
 /**
