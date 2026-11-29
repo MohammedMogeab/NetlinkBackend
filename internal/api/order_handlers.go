@@ -52,9 +52,23 @@ func (h *OrderHandler) Register(mux *http.ServeMux, verifier Verifier) {
 	app := func(next http.Handler) http.Handler {
 		return authed(RequireAudience(auth.AudienceApp)(next))
 	}
+	// Both roles, the same way admin_handlers.go spells it.
+	//
+	// This said RequireRole("staff") and therefore excluded admins, while a
+	// wrapper of the same name in admin_handlers.go allows both. An admin
+	// could create packages, set prices and retire them, and could not mark
+	// a customer's order as paid — which is the only way a purchase can
+	// complete at all while there is no payment provider.
+	//
+	// RequireAnyRole is deliberately a list and not a hierarchy, for the
+	// reason written where it lives: "admin implies staff" is the kind of
+	// inference somebody eventually relies on in the one place it is not
+	// true. The cost of that choice is that every route has to say both, and
+	// this one said one. Found by an admin account getting FORBIDDEN while
+	// settling a test order.
 	staff := func(next http.Handler) http.Handler {
 		return authed(RequireAudience(auth.AudienceConsole)(
-			RequireRole("staff")(next)))
+			RequireAnyRole("staff", "admin")(next)))
 	}
 
 	mux.Handle("POST /v1/orders", app(http.HandlerFunc(h.create)))
