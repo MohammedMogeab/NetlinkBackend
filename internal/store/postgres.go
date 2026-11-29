@@ -62,21 +62,6 @@ func (p *Postgres) CardByLookup(ctx context.Context, lookup []byte) (aaa.CardRec
 			c.status,
 			c.activated_at,
 			c.expires_at,
-			-- is_active answers two different questions and this query is
-			-- asking only one of them: "was this package withdrawn from sale
-			-- after the card was bought?"
-			--
-			-- The catalogue asks the other one — "should this be on display?"
-			-- — and the custom package answers no, deliberately: migration
-			-- 0033 gives every custom card one shared, hidden row rather than
-			-- a package per purchase. is_active false is how it stays hidden.
-			--
-			-- Read here, that false meant "withdrawn", so every custom card
-			-- ever sold was rejected at login with package_inactive. The
-			-- feature could never have worked. A package that was never on
-			-- sale cannot have been withdrawn from it, so it is exempt.
-			COALESCE(pk.id = '11111111-1111-4111-8111-111111111111'::uuid
-			         OR pk.is_active, true)  AS package_active,
 
 			b.data_entitled,
 			b.data_used,
@@ -117,7 +102,6 @@ func (p *Postgres) CardByLookup(ctx context.Context, lookup []byte) (aaa.CardRec
 		&status,
 		&rec.Card.ActivatedAt,
 		&rec.Card.ExpiresAt,
-		&rec.Card.PackageActive,
 
 		&rec.Balance.DataEntitled,
 		&rec.Balance.DataUsed,

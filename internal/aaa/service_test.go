@@ -232,10 +232,9 @@ func goodStore(t *testing.T) *fakeStore {
 			CardID:  uuid.New(),
 			CodeMac: h.Mac(testCode),
 			Card: domain.Card{
-				Status:        domain.CardActive,
-				ActivatedAt:   ptr(svcNow.Add(-48 * time.Hour)),
-				ExpiresAt:     ptr(svcNow.Add(120 * time.Hour)),
-				PackageActive: true,
+				Status:      domain.CardActive,
+				ActivatedAt: ptr(svcNow.Add(-48 * time.Hour)),
+				ExpiresAt:   ptr(svcNow.Add(120 * time.Hour)),
 			},
 			Balance: domain.Balance{
 				DataEntitled:    ptr(fiveGiB),
