@@ -48,7 +48,7 @@ func Render(c RouterConfig) (string, error) {
 
 	renderIdentity(w, c)
 	renderWireGuard(w, c)
-	renderSelfHeal(w, c)
+	removeSelfHeal(w, c)
 	renderFirewall(w, c)
 	renderRADIUS(w, c)
 	renderHotspot(w, c)
@@ -62,60 +62,44 @@ func Render(c RouterConfig) (string, error) {
 
 // ─── Keeping the tunnel alive ────────────────────────────────────────────
 
-// renderSelfHeal writes a script and a scheduler that re-dial a silent tunnel.
+// removeSelfHeal deletes the self-heal script a previous config installed.
 //
-// WireGuard resolves endpoint-address once, when the interface comes up, and
-// never retries. A router that reboots during a power cut — before its own
-// DNS is ready — comes back with no tunnel and stays that way. And the tunnel
-// is how anyone would have reached it to put that right, so the only
-// remaining tool is a car, and the router is in a shop in Taiz.
+// There used to be a script here that re-dialled a tunnel it thought had gone
+// quiet. It never worked, in two separate versions, and the reason is worth
+// keeping because it is not obvious: RouterOS 7.24 reports last-handshake as
+// a frozen value. On nl-taiz-musalla-1 it read 00:01:14 with the peer
+// disabled, with the peer enabled, and with the endpoint pointed at a name
+// that cannot resolve — while the server had not heard from that router in
+// fifty-seven minutes. current-endpoint-address is equally stale: it went on
+// naming an address long after the configured name had been changed.
 //
-// Disabling and re-enabling the peer makes the endpoint be looked up again.
-// A five-minute check therefore turns "dead until somebody drives there" into
-// "dead for five minutes".
+// So both versions asked a question the router answers with a lie, and both
+// concluded the tunnel was healthy and did nothing. The scheduler on the lab
+// router ran thirty-nine times against a tunnel that was down the whole time.
 //
-// It deliberately does not resolve the name itself. That would make the
-// script care whether the endpoint is a name or an address, and re-dialling
-// is the right answer in both cases. The less this knows, the less of it can
-// be wrong on a machine nobody can log in to.
-func renderSelfHeal(w func(string, ...any), c RouterConfig) {
-	w("# ── Keeping the tunnel alive ───────────────────────────────────")
-	w("# WireGuard looks up endpoint-address once, when the interface")
-	w("# comes up, and never tries again. A router that reboots during a")
-	w("# power cut — before its DNS is ready — comes back with no tunnel")
-	w("# and stays that way. The tunnel is also how we would reach it to")
-	w("# fix that, so without this the next step is a car.")
-	w("#")
-	w("# Every five minutes: if the last handshake is older than five")
-	w("# minutes, re-dial. Disabling and enabling the peer forces the")
-	w("# endpoint to be looked up again.")
-	w("#")
-	w("# When the tunnel is healthy this reads one property and stops.")
-	w("/system script")
-	w("remove [find comment=%q]", tag)
-	w("add name=\"netlink-heal\" comment=%q policy=read,write,test source={", tag)
-	w("    :local peer [/interface/wireguard/peers find comment=%q]", tag)
-	w("    :if ([:len $peer] > 0) do={")
-	w("        :local hs [/interface/wireguard/peers get $peer last-handshake]")
-	w("        :if ([:typeof $hs] = \"nothing\" or $hs > 5m) do={")
-	w("            /interface/wireguard/peers disable $peer")
-	w("            :delay 2s")
-	w("            /interface/wireguard/peers enable $peer")
-	w("            :log warning \"NetLink: tunnel silent, re-dialling the server\"")
-	w("        }")
-	w("    }")
-	w("}")
-	w("")
-	w("# The scheduler that runs it. interval, not a start time, so it")
-	w("# survives a reboot without anybody setting a clock.")
+// A safety net that cannot detect the failure is worse than no safety net,
+// because it is believed. It is removed rather than rewritten: a working
+// version would have to probe the server — /ping through the tunnel is the
+// one thing that told the truth in testing — and that is a feature to design
+// deliberately, not a patch to leave in place because something was there
+// before.
+//
+// This still REMOVES, so reprovisioning a router that carries the dead script
+// cleans it off. Without that the routers already in shops would keep a
+// scheduler firing every five minutes for ever, doing nothing.
+func removeSelfHeal(w func(string, ...any), c RouterConfig) {
+	w("# ── Removing the old self-heal ─────────────────────────────────")
+	w("# A script here used to try to re-dial a silent tunnel. It could not")
+	w("# tell a silent tunnel from a healthy one — RouterOS reports a frozen")
+	w("# last-handshake — so it never acted, and it is gone. This deletes it")
+	w("# from any router that still carries it.")
 	w("/system scheduler")
 	w("remove [find comment=%q]", tag)
-	w("add name=\"netlink-heal\" comment=%q interval=5m \\", tag)
-	w("    on-event=\"netlink-heal\" policy=read,write,test")
+	w("")
+	w("/system script")
+	w("remove [find comment=%q]", tag)
 	w("")
 }
-
-// ─── Identity ────────────────────────────────────────────────────────────
 
 func renderIdentity(w func(string, ...any), c RouterConfig) {
 	w("# ── Identity ───────────────────────────────────────────────────")
