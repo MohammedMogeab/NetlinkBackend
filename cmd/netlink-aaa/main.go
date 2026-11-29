@@ -111,16 +111,23 @@ func run() error {
 			"failures_this_hour", n)
 	})
 
+	// Read ONCE. This value is used in two places that must agree — the
+	// Acct-Interim-Interval we hand the router, and the window after which
+	// the reaper calls a session dead — and it used to be read separately in
+	// each, with the default typed out twice. Changing one and missing the
+	// other is the whole bug this is fixed from.
+	interim := envDuration("INTERIM_INTERVAL", aaa.DefaultInterimInterval)
+
 	svc := aaa.New(pg, hasher, limiter, aaa.Config{
 		LeaseTTL:        envDuration("LEASE_TTL", 10*time.Minute),
 		AllowanceBytes:  int64(envInt("LEASE_ALLOWANCE_MB", 250)) << 20,
 		MaxSession:      envDuration("MAX_SESSION", 4*time.Hour),
-		InterimInterval: envDuration("INTERIM_INTERVAL", time.Minute),
+		InterimInterval: interim,
 	}, log)
 
 	// ─── Background work ─────────────────────────────────────────────────
 
-	go housekeeping(ctx, pg, limiter, log)
+	go housekeeping(ctx, pg, limiter, interim, log)
 
 	// ─── HTTP ────────────────────────────────────────────────────────────
 
@@ -169,9 +176,8 @@ const strandedMaxAge = 7 * 24 * time.Hour
 
 // housekeeping is the work that has to happen whether or not a packet arrives.
 func housekeeping(ctx context.Context, pg *store.Postgres, limiter *aaa.Limiter,
-	log *slog.Logger) {
+	interim time.Duration, log *slog.Logger) {
 
-	interim := envDuration("INTERIM_INTERVAL", time.Minute)
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
 
@@ -183,6 +189,18 @@ func housekeeping(ctx context.Context, pg *store.Postgres, limiter *aaa.Limiter,
 			// A router that loses power never sends Accounting-Stop. Without
 			// this the session stays open forever and its usage is never
 			// finalised.
+			//
+			// Three intervals, and the interval has to be the one the ROUTER
+			// was told to use. It was not: routers are provisioned with
+			// radius-interim-update=5m and this defaulted to a minute, so the
+			// window was three minutes and every session on every router was
+			// declared dead two minutes before its first report could arrive.
+			// 123 sessions, 0 still open, 91 of them recorded as lasting
+			// about one second.
+			//
+			// aaa.DefaultInterimInterval and provision's are now asserted
+			// equal by a test that imports both, because nothing else in
+			// either package can notice when they drift apart.
 			if n, err := pg.ReapStaleSessions(ctx, now, 3*interim); err != nil {
 				log.Error("reaping stale sessions", "err", err)
 			} else if n > 0 {

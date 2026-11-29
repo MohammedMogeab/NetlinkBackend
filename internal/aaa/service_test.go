@@ -273,8 +273,8 @@ func TestAcceptsAGoodCard(t *testing.T) {
 	if resp.RateLimit != "2M/4M" {
 		t.Errorf("RateLimit = %q, want 2M/4M", resp.RateLimit)
 	}
-	if resp.InterimInterval != time.Minute {
-		t.Errorf("InterimInterval = %v, want 1m", resp.InterimInterval)
+	if resp.InterimInterval != DefaultInterimInterval {
+		t.Errorf("InterimInterval = %v, want %v", resp.InterimInterval, DefaultInterimInterval)
 	}
 }
 
