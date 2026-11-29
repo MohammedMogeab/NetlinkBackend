@@ -540,11 +540,30 @@ func (p *Postgres) BalanceByCard(ctx context.Context, cardID uuid.UUID) (domain.
 
 // RequestDisconnect records that a live session should be ended.
 //
-// It does not end anything — nothing in the system can, because there is no
-// RADIUS Disconnect-Message client yet. What this does is stop the decision
-// being thrown away. COALESCE keeps the first reason and the first time: the
-// question worth answering later is when a session should have been cut off,
-// not when we last noticed again.
+// It does not end anything ITSELF. It writes the decision down, and the
+// session.disconnect job in internal/jobs drains the row every minute and
+// sends the RADIUS Disconnect-Request through internal/coa.
+//
+// The split is deliberate and is explained where the job lives: delivery is a
+// UDP round trip to a router across a tunnel, and a router that is switched
+// off would otherwise hold up the accounting packet queued behind it —
+// charging nothing while it waited.
+//
+// ─── What this comment used to say ───────────────────────────────────────
+//
+// "It does not end anything — nothing in the system can, because there is no
+// RADIUS Disconnect-Message client yet."
+//
+// That stopped being true when internal/coa was written, and the comment was
+// not changed. It is the kind of staleness that costs more than a wrong
+// variable name: somebody reading this function concluded the product could
+// not disconnect anybody, said so, and was believed. A comment that describes
+// a missing capability has to die with the capability's arrival, because
+// nothing else in the file contradicts it.
+//
+// COALESCE keeps the first reason and the first time: the question worth
+// answering later is when a session should have been cut off, not when we
+// last noticed again.
 func (p *Postgres) RequestDisconnect(ctx context.Context, sessionID uuid.UUID,
 	reason string, at time.Time) error {
 
