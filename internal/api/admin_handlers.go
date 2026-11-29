@@ -315,6 +315,16 @@ func (h *AdminHandler) Register(mux *http.ServeMux, verifier Verifier,
 	mux.Handle("PATCH /v1/admin/packages/{id}/price",
 		staff(perm(PermPackagesWrite)(write(http.HandlerFunc(h.setPackagePrice)))))
 
+	// Everything about a package except its price and whether it is on sale.
+	//
+	// Until this existed a package could only be created and retired, so a
+	// wrong number typed at creation was permanent. That is not a theory:
+	// one package carried a ten-minute re-login interval for six weeks
+	// because there was no way to change it, and the eventual fix was an
+	// UPDATE run by hand against production.
+	mux.Handle("PATCH /v1/admin/packages/{id}",
+		staff(perm(PermPackagesWrite)(write(http.HandlerFunc(h.updatePackage)))))
+
 	mux.Handle("GET /v1/admin/billing-policy",
 		staff(perm(PermFinanceRead)(http.HandlerFunc(h.billingPolicy))))
 	mux.Handle("PUT /v1/admin/billing-policy",
@@ -1358,6 +1368,68 @@ func (h *AdminHandler) createPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	Created(w, toAdminPackage(p))
+}
+
+// updatePackageRequest carries only what was sent.
+//
+// Every field is a pointer or an OptionalInt64, and anything absent is left
+// as it is. A PATCH that mentions one field must not quietly reset the other
+// eleven to their zero values, which is what a plain struct of values would
+// do the first time somebody sent {"nameAr": "..."} on its own.
+type updatePackageRequest struct {
+	NameAR *string `json:"nameAr"`
+	NameEN *string `json:"nameEn"`
+	Region *string `json:"region"`
+
+	ValidityDays *int64 `json:"validityDays"`
+	UploadBps    *int64 `json:"uploadBps"`
+	DownloadBps  *int64 `json:"downloadBps"`
+
+	// null means unlimited, absent means leave alone. See store.OptionalInt64
+	// for why these cannot be plain pointers.
+	DataBytes             store.OptionalInt64 `json:"dataLimitBytes"`
+	TimeSeconds           store.OptionalInt64 `json:"timeLimitSeconds"`
+	SessionTimeoutSeconds store.OptionalInt64 `json:"sessionTimeoutSeconds"`
+	IdleTimeoutSeconds    store.OptionalInt64 `json:"idleTimeoutSeconds"`
+}
+
+// updatePackage edits a package. Cards already sold keep what they were sold.
+func (h *AdminHandler) updatePackage(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r, "package")
+	if !ok {
+		return
+	}
+
+	var req updatePackageRequest
+	if !jsonBody(w, r, &req) {
+		return
+	}
+
+	// Days at the edge, seconds inside, the same way creating one works.
+	// The person types days; the database has never known about days.
+	var validity *int64
+	if req.ValidityDays != nil {
+		v := *req.ValidityDays * 86400
+		validity = &v
+	}
+
+	p, err := h.store.UpdatePackage(r.Context(), actorOf(r), id, store.PackageEdit{
+		NameAR:                req.NameAR,
+		NameEN:                req.NameEN,
+		Region:                req.Region,
+		ValiditySeconds:       validity,
+		UploadBPS:             req.UploadBps,
+		DownloadBPS:           req.DownloadBps,
+		DataBytes:             req.DataBytes,
+		TimeSeconds:           req.TimeSeconds,
+		SessionTimeoutSeconds: req.SessionTimeoutSeconds,
+		IdleTimeoutSeconds:    req.IdleTimeoutSeconds,
+	})
+	if err != nil {
+		h.failAdmin(w, r, err)
+		return
+	}
+	OK(w, toAdminPackage(p))
 }
 
 func (h *AdminHandler) listPackages(w http.ResponseWriter, r *http.Request) {

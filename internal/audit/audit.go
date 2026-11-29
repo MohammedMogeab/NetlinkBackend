@@ -123,6 +123,7 @@ const (
 	RouterWentLive  = "router.went_live"
 	RouterRemoved   = "router.removed"
 	PackageCreated  = "package.created"
+	PackageUpdated  = "package.updated"
 	PackageRetired  = "package.retired"
 	OrderSettled    = "order.settled"
 	CardDisabled    = "card.disabled"

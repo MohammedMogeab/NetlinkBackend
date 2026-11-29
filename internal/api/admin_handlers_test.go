@@ -278,6 +278,7 @@ var adminRoutes = []struct {
 	{"POST", "/v1/admin/packages", "staff"},
 	{"GET", "/v1/admin/packages", "staff"},
 	{"POST", "/v1/admin/packages/" + uuid.Nil.String() + "/retire", "staff"},
+	{"PATCH", "/v1/admin/packages/" + uuid.Nil.String(), "staff"},
 
 	{"POST", "/v1/admin/staff", "admin"},
 

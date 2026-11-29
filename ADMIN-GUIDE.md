@@ -515,7 +515,36 @@ the customer's next login and cannot be changed for a card already sold.
 
 ### Region
 
-```bash
+```
+
+### Correcting a package
+
+A package used to be permanent once created, and that cost real money: one
+was created with a ten-minute re-login interval and every customer on it
+retyped a fifteen-character code six times an hour for six weeks, because
+nothing could change it.
+
+Only the flags you pass are sent. Everything else is left alone.
+
+```
+netlinkctl package edit -id 832fd5c4-... -session-minutes 240   -reason "ten minutes was a test value nobody changed back"
+```
+
+Removing a limit is its own flag, because a flag with no value cannot tell
+"leave it alone" from "make it unlimited":
+
+```
+netlinkctl package edit -id 832fd5c4-... -unlimited-time -default-session   -reason "sell a gigabyte, not a gigabyte-or-twelve-hours"
+```
+
+**Cards already sold keep what they were sold.** Their data, time, speeds and
+timeouts were copied onto the card when it was bought. The one exception is
+validity, which is read from the package for a card nobody has used yet — so
+shortening validity shortens unactivated cards too.
+
+Price is not here. That is `package price`, which refuses a price at or below
+what a gigabyte costs you unless you say so explicitly.
+bash
 -region sanaa     # or aden; leave it out for everywhere
 ```
 
@@ -1002,6 +1031,7 @@ why it is left alone unless named rather than defaulted to zero.
 | | |
 |---|---|
 | `package add` | **`-name-ar`** **`-price`** **`-days`** `-name-en` `-data-gb` `-hours` `-up-mbps 2` `-down-mbps 4` `-region` `-session-minutes` `-idle-minutes` `-reason` |
+| `package edit` | **`-id`** `-name-ar` `-name-en` `-days` `-data-gb` `-hours` `-up-mbps` `-down-mbps` `-region` `-session-minutes` `-idle-minutes` `-unlimited-data` `-unlimited-time` `-default-session` `-no-idle` `-reason` |
 | `package list` | `-all` *(staff)* |
 | `package retire` | **`-id`** `-reason` |
 
