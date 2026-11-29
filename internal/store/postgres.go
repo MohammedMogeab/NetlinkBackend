@@ -75,8 +75,27 @@ func (p *Postgres) CardByLookup(ctx context.Context, lookup []byte) (aaa.CardRec
 			COALESCE(b.session_timeout_seconds, 0),
 			COALESCE(b.idle_timeout_seconds, 0),
 
+			-- How long this card lives once it is first used.
+			--
+			-- The order of the three matters, and the middle one was missing.
+			--
+			-- An activated card answers from its own dates. An unused one has
+			-- no dates yet, and this is the value that becomes its expiry a
+			-- moment later in ActivateCard — so reading it from the wrong place
+			-- does not just display a wrong number, it writes one.
+			--
+			-- A custom package is not a row per purchase: every custom card
+			-- points at one shared placeholder package whose validity is a
+			-- single fixed value. The days actually bought and paid for are in
+			-- card_entitlements. Falling straight through to the package meant
+			-- a card sold as 25 GB for 7 days, for 6,986 rials, activated with
+			-- one day on it and the other six silently gone.
+			--
+			-- The package stays as the last resort, because that is right for
+			-- every ordinary card: those have no per-card validity to read.
 			COALESCE(
 				EXTRACT(EPOCH FROM (c.expires_at - c.activated_at))::bigint,
+				ent.validity_seconds,
 				pk.validity_seconds,
 				0
 			) AS validity_seconds,
@@ -87,6 +106,23 @@ func (p *Postgres) CardByLookup(ctx context.Context, lookup []byte) (aaa.CardRec
 		JOIN card_balances b ON b.card_id = c.id
 		LEFT JOIN packages   pk ON pk.id = c.package_id
 		LEFT JOIN card_leases l ON l.card_id = c.id
+
+		-- LATERAL with LIMIT 1 rather than a plain join: the table is one row
+		-- per grant, keyed (card_id, granted_at), so a top-up adds a second.
+		-- A plain join would then return two rows to a QueryRow and the card's
+		-- validity would depend on which one the planner handed back first.
+		--
+		-- Earliest, so it is the purchase that sets the clock. A later grant
+		-- adding data must not be able to shorten a card that was sold with
+		-- longer validity.
+		LEFT JOIN LATERAL (
+			SELECT e.validity_seconds
+			  FROM card_entitlements e
+			 WHERE e.card_id = c.id AND e.validity_seconds IS NOT NULL
+			 ORDER BY e.granted_at
+			 LIMIT 1
+		) ent ON true
+
 		WHERE c.code_lookup = $1`
 
 	var (
