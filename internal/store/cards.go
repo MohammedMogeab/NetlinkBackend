@@ -62,7 +62,11 @@ const cardColumns = `
 
 	b.data_entitled, b.data_used,
 	b.time_entitled, b.time_used,
-	COALESCE(pk.validity_seconds, 0)                       AS validity_seconds,
+	-- The entitlement first, for the same reason as in the login query: a
+	-- custom card's days live on the card, not on the shared placeholder
+	-- package every custom card points at. Reading only the package showed
+	-- a 7-day purchase as 1 day on the customer's own Home screen.
+	COALESCE(ent.validity_seconds, pk.validity_seconds, 0) AS validity_seconds,
 	b.upload_bps, b.download_bps,
 	COALESCE(b.session_timeout_seconds, 0),
 	COALESCE(b.idle_timeout_seconds, 0),
@@ -72,7 +76,18 @@ const cardFrom = `
 	FROM cards c
 	JOIN card_balances b ON b.card_id = c.id
 	LEFT JOIN packages pk ON pk.id = c.package_id
-	LEFT JOIN cards prev ON prev.id = c.replaces_card_id`
+	LEFT JOIN cards prev ON prev.id = c.replaces_card_id
+
+	-- LATERAL, earliest grant, LIMIT 1. A plain join would multiply every
+	-- row in the list query once a card has had a top-up, so a customer
+	-- with one card would see two.
+	LEFT JOIN LATERAL (
+		SELECT e.validity_seconds
+		  FROM card_entitlements e
+		 WHERE e.card_id = c.id AND e.validity_seconds IS NOT NULL
+		 ORDER BY e.granted_at
+		 LIMIT 1
+	) ent ON true`
 
 func scanCard(row pgx.Row) (cards.Record, error) {
 	var (
