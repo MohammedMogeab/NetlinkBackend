@@ -28,16 +28,50 @@ type Config struct {
 	// even on an unlimited package.
 	MaxSession time.Duration
 
-	// InterimInterval is what we tell the router in Acct-Interim-Interval.
+	// InterimInterval is what we tell the router in Acct-Interim-Interval,
+	// and what the reaper assumes when deciding a session has gone quiet.
+	//
+	// It must match what the router is actually provisioned to do. RouterOS
+	// takes radius-interim-update from its hotspot profile and ignores the
+	// Acct-Interim-Interval we send, so the two are set in different places
+	// by different code and cannot be reconciled at runtime. See
+	// DefaultInterimInterval.
 	InterimInterval time.Duration
 }
+
+// DefaultInterimInterval is how often a router reports a live session.
+//
+// ─── Why this constant exists ────────────────────────────────────────────
+//
+// It has to equal the value the provisioner writes into every router's
+// hotspot profile, and for two months it did not. Routers were provisioned
+// with radius-interim-update=5m. This was a minute. The reaper closes a
+// session after three intervals, so it waited three minutes for a report
+// that could not arrive before five — and killed every session on every
+// router, between every pair of reports.
+//
+// The damage was not in the money: usage is flushed to usage_events before
+// the row is closed, and operator statements are built from those. It was in
+// everything that reads a session. 123 sessions, none still open, 91 of them
+// recorded as lasting about one second. An operator's dashboard counts
+// sessions with no ended_at and shows zero, always, however busy the shop is.
+//
+// Five rather than one because changing the server fixes every router that
+// already exists, where changing the provisioner fixes only routers
+// provisioned after it and leaves the rest broken until each is visited.
+//
+// A test in provision asserts this equals the provisioner's default. There
+// is no shared constant: the two packages have no common dependency that a
+// RADIUS timing belongs in, and inventing one to hold a single number is
+// worse than a test that fails loudly the day they diverge.
+const DefaultInterimInterval = 5 * time.Minute
 
 func DefaultConfig() Config {
 	return Config{
 		LeaseTTL:        10 * time.Minute,
 		AllowanceBytes:  250 << 20, // 250 MiB
 		MaxSession:      4 * time.Hour,
-		InterimInterval: time.Minute,
+		InterimInterval: DefaultInterimInterval,
 	}
 }
 

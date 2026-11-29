@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MohammedMogeab/NetlinkBackend/internal/domain"
 )
@@ -83,8 +84,13 @@ func TestAuthorizeAcceptReturns200WithAttributes(t *testing.T) {
 	}
 
 	// Seconds, not a Go duration string. Sending "4h0m0s" would be ignored.
-	if got := intAttr(t, a, "reply:Acct-Interim-Interval"); got != 60 {
-		t.Errorf("Acct-Interim-Interval = %d, want 60", got)
+	//
+	// Compared against the constant, not a literal. This said 60 while the
+	// routers were provisioned for 300, and a literal is exactly the kind of
+	// assertion that keeps passing while the thing it describes is wrong.
+	want := int64(DefaultInterimInterval / time.Second)
+	if got := intAttr(t, a, "reply:Acct-Interim-Interval"); got != want {
+		t.Errorf("Acct-Interim-Interval = %d, want %d", got, want)
 	}
 	if got := intAttr(t, a, "reply:Session-Timeout"); got <= 0 {
 		t.Errorf("Session-Timeout = %d, must be positive", got)
