@@ -53,6 +53,49 @@ export function Packages() {
   const [repricing, setRepricing] = useState<Package | null>(null);
   const [newPrice, setNewPrice] = useState('');
 
+  /*
+    Everything about a package except its price.
+
+    The comment above explains why repricing had to exist. The same was true
+    of every other field and for longer: a package created with a ten-minute
+    re-login interval kept it for six weeks, because the dashboard could
+    create and retire and nothing in between, and the only way to correct a
+    number was somebody running an UPDATE against production by hand.
+
+    Empty means "leave this alone". That is why the fields start blank
+    rather than pre-filled with the current values: a form that shows
+    everything invites you to save everything, and sending eleven fields to
+    change one is how the other ten get overwritten with whatever was on
+    screen.
+  */
+  const [editing, setEditing] = useState<Package | null>(null);
+  const [edit, setEdit] = useState({
+    nameAr: '',
+    nameEn: '',
+    validityDays: '',
+    dataGb: '',
+    hours: '',
+    upMbps: '',
+    downMbps: '',
+    sessionMinutes: '',
+    idleMinutes: '',
+  });
+
+  /*
+    Removing a limit is its own switch.
+
+    A blank box cannot mean both "leave this alone" and "make it unlimited",
+    and guessing between those two is how a package silently loses its cap.
+    Typing 0 does not work either: zero is a real limit the database refuses,
+    which is the trap the create form's own hint warns about.
+  */
+  const [clear, setClear] = useState({
+    data: false,
+    time: false,
+    session: false,
+    idle: false,
+  });
+
   const [form, setForm] = useState({
     nameAr: '',
     nameEn: '',
@@ -94,6 +137,24 @@ export function Packages() {
       void queries.invalidateQueries({ queryKey: ['packages'] });
       // The custom-package card shows cost against price, and a package
       // price moving can change which of them is the cheapest on sale.
+      void queries.invalidateQueries({ queryKey: ['custom-pricing'] });
+    },
+  });
+
+  const update = useMutation({
+    mutationFn: ({
+      id,
+      input,
+      reason,
+    }: {
+      id: string;
+      input: Parameters<typeof api.packages.update>[1];
+      reason: string;
+    }) => api.packages.update(id, input, reason),
+    onSuccess: () => {
+      void queries.invalidateQueries({ queryKey: ['packages'] });
+      // Same reason as repricing: the custom-package card prices against
+      // these, so a limit moving can change what it quotes.
       void queries.invalidateQueries({ queryKey: ['custom-pricing'] });
     },
   });
@@ -184,6 +245,30 @@ export function Packages() {
                       >
                         <Pencil className="size-3.5" />
                         {t('packages.editPrice')}
+                      </Button>
+                    )}
+                    {p.isActive && can('packages.write') && (
+                      <Button
+                        variant="ghost"
+                        compact
+                        onClick={() => {
+                          setEditing(p);
+                          setEdit({
+                            nameAr: '',
+                            nameEn: '',
+                            validityDays: '',
+                            dataGb: '',
+                            hours: '',
+                            upMbps: '',
+                            downMbps: '',
+                            sessionMinutes: '',
+                            idleMinutes: '',
+                          });
+                          setClear({ data: false, time: false, session: false, idle: false });
+                        }}
+                      >
+                        <Pencil className="size-3.5" />
+                        {t('packages.edit')}
                       </Button>
                     )}
                     {p.isActive && can('packages.retire') && (
@@ -390,6 +475,175 @@ export function Packages() {
             required
           />
         </Field>
+      </FormDialog>
+
+      <FormDialog
+        open={editing !== null}
+        onOpenChange={(open) => !open && setEditing(null)}
+        title={`${t('packages.edit')} — ${editing?.nameAr ?? ''}`}
+        description={t('packages.editNote')}
+        submitLabel={t('common.save')}
+        onSubmit={async (reason) => {
+          if (!editing) return;
+
+          // Only what was typed. An untouched field is not sent at all, so
+          // the server leaves that column as it was — which is the whole
+          // difference between editing a package and overwriting it.
+          const input: Parameters<typeof api.packages.update>[1] = {};
+          const num = (v: string) => (v.trim() === '' ? undefined : Number(v));
+
+          if (edit.nameAr.trim()) input.nameAr = edit.nameAr.trim();
+          if (edit.nameEn.trim()) input.nameEn = edit.nameEn.trim();
+
+          const days = num(edit.validityDays);
+          if (days !== undefined) input.validityDays = days;
+
+          const up = num(edit.upMbps);
+          if (up !== undefined) input.uploadBps = Math.round(up * 1_000_000);
+
+          const down = num(edit.downMbps);
+          if (down !== undefined) input.downloadBps = Math.round(down * 1_000_000);
+
+          // Value or removal, never both. The switch wins nothing by being
+          // clever here: if somebody ticks "remove" and also types a number,
+          // that is a contradiction and they should see it rather than have
+          // one silently chosen for them.
+          const pair = <K extends keyof typeof input>(
+            key: K,
+            cleared: boolean,
+            typed: number | undefined,
+            scale: number,
+            label: string,
+          ) => {
+            if (cleared && typed !== undefined) {
+              throw new Error(`${label}: ${t('packages.bothGiven')}`);
+            }
+            if (cleared) (input[key] as unknown) = null;
+            else if (typed !== undefined) (input[key] as unknown) = Math.round(typed * scale);
+          };
+
+          pair('dataLimitBytes', clear.data, num(edit.dataGb), 1_000_000_000, t('packages.data'));
+          pair('timeLimitSeconds', clear.time, num(edit.hours), 3600, t('packages.hours'));
+          pair('sessionTimeoutSeconds', clear.session, num(edit.sessionMinutes), 60, t('packages.session'));
+          pair('idleTimeoutSeconds', clear.idle, num(edit.idleMinutes), 60, t('packages.idle'));
+
+          if (Object.keys(input).length === 0) {
+            throw new Error(t('packages.nothingToChange'));
+          }
+
+          await update.mutateAsync({ id: editing.id, input, reason });
+          setEditing(null);
+        }}
+      >
+        <p className="text-micro text-ink-faint">{t('packages.blankKeeps')}</p>
+
+        <Field label={t('packages.nameAr')}>
+          <Input value={edit.nameAr} onChange={(e) => setEdit({ ...edit, nameAr: e.target.value })} />
+        </Field>
+        <Field label={t('packages.nameEn')}>
+          <Input value={edit.nameEn} onChange={(e) => setEdit({ ...edit, nameEn: e.target.value })} />
+        </Field>
+
+        <Field label={t('packages.days')}>
+          <Input
+            dir="ltr"
+            inputMode="numeric"
+            value={edit.validityDays}
+            onChange={(e) => setEdit({ ...edit, validityDays: e.target.value })}
+          />
+        </Field>
+
+        <Field label={t('packages.data')}>
+          <Input
+            dir="ltr"
+            inputMode="decimal"
+            disabled={clear.data}
+            value={edit.dataGb}
+            onChange={(e) => setEdit({ ...edit, dataGb: e.target.value })}
+          />
+          <label className="mt-1 flex items-center gap-2 text-micro text-ink-faint">
+            <input
+              type="checkbox"
+              checked={clear.data}
+              onChange={(e) => setClear({ ...clear, data: e.target.checked })}
+            />
+            {t('packages.removeLimit')}
+          </label>
+        </Field>
+
+        <Field label={t('packages.hours')}>
+          <Input
+            dir="ltr"
+            inputMode="decimal"
+            disabled={clear.time}
+            value={edit.hours}
+            onChange={(e) => setEdit({ ...edit, hours: e.target.value })}
+          />
+          <label className="mt-1 flex items-center gap-2 text-micro text-ink-faint">
+            <input
+              type="checkbox"
+              checked={clear.time}
+              onChange={(e) => setClear({ ...clear, time: e.target.checked })}
+            />
+            {t('packages.removeLimit')}
+          </label>
+        </Field>
+
+        <Field label={t('packages.up')}>
+          <Input
+            dir="ltr"
+            inputMode="decimal"
+            value={edit.upMbps}
+            onChange={(e) => setEdit({ ...edit, upMbps: e.target.value })}
+          />
+        </Field>
+        <Field label={t('packages.down')}>
+          <Input
+            dir="ltr"
+            inputMode="decimal"
+            value={edit.downMbps}
+            onChange={(e) => setEdit({ ...edit, downMbps: e.target.value })}
+          />
+        </Field>
+
+        {/* The two that caused the six weeks. */}
+        <Field label={t('packages.session')} hint={t('packages.sessionHint')}>
+          <Input
+            dir="ltr"
+            inputMode="numeric"
+            disabled={clear.session}
+            value={edit.sessionMinutes}
+            onChange={(e) => setEdit({ ...edit, sessionMinutes: e.target.value })}
+          />
+          <label className="mt-1 flex items-center gap-2 text-micro text-ink-faint">
+            <input
+              type="checkbox"
+              checked={clear.session}
+              onChange={(e) => setClear({ ...clear, session: e.target.checked })}
+            />
+            {t('packages.useDefault')}
+          </label>
+        </Field>
+
+        <Field label={t('packages.idle')} hint={t('packages.idleHint')}>
+          <Input
+            dir="ltr"
+            inputMode="numeric"
+            disabled={clear.idle}
+            value={edit.idleMinutes}
+            onChange={(e) => setEdit({ ...edit, idleMinutes: e.target.value })}
+          />
+          <label className="mt-1 flex items-center gap-2 text-micro text-ink-faint">
+            <input
+              type="checkbox"
+              checked={clear.idle}
+              onChange={(e) => setClear({ ...clear, idle: e.target.checked })}
+            />
+            {t('packages.removeLimit')}
+          </label>
+        </Field>
+
+        <p className="text-micro text-ink-faint">{t('packages.soldCardsKeep')}</p>
       </FormDialog>
 
       <FormDialog
