@@ -197,6 +197,25 @@ func (a *Admin) CreateOperator(ctx context.Context, actor audit.Actor,
 				return fmt.Errorf("insert initial rate: %w", err)
 			}
 
+			// The weight, in the same transaction as the rate, exactly as
+			// SetOperatorRate does it.
+			//
+			// Without this an operator created WITH a price kept the default
+			// weight of 1.0 — "this operator costs exactly the standard" —
+			// whatever price was typed. It was only ever computed when a price
+			// was later CHANGED, so getting the price right first time was the
+			// one way to be billed wrong: an operator at 200/GB served a 1 GB
+			// card as 1000 MB instead of 750 and lost 50 rials a card, and one
+			// at 142/GB short-changed the customer by 56 MB.
+			//
+			// The rate only takes effect `from`, which may be in the future.
+			// recomputeWeight reads the rate in force TODAY and finds none in
+			// that case, which leaves the weight at 1.0 until the day arrives
+			// — correct, and the same answer SetOperatorRate gives.
+			if err := recomputeWeight(ctx, tx, op.ID); err != nil {
+				return err
+			}
+
 			// Recorded in this row rather than a second operator.rate_set one.
 			//
 			// Not a style choice: audit.Log cannot safely write two rows in one
