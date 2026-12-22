@@ -37,19 +37,37 @@ sentences being true at the same time.
 ## The idea in one picture
 
 <div align="center">
-  <img src=".github/assets/architecture.png" alt="NetLink architecture: devices and apps on the left, MikroTik and FreeRADIUS in the middle, three Go services and PostgreSQL on the right" width="100%">
+  <img src=".github/assets/architecture.gif" alt="NetLink architecture: a login travelling from a device through the router and RADIUS layer into the Go services and PostgreSQL" width="100%">
 </div>
 
 <div align="center"><sub>
 
-Editable source: [`architecture.excalidraw`](docs/public/diagrams/architecture.excalidraw) · open it at [excalidraw.com](https://excalidraw.com)
+The orange path is a real login, in order. Lit cards are code in these
+repositories; dim cards are software we run.
+[High‑resolution still](.github/assets/architecture.png) ·
+[source](diagrams/) — `npm run still`, `npm run gif` ·
+[Excalidraw version](docs/public/diagrams/architecture.excalidraw)
 
 </sub></div>
 
-FreeRADIUS still speaks RADIUS, because it is very good at it. It just stops
-deciding anything. Every accept, reject, quota and disconnect comes from Go
-code with tests around it, instead of from stored procedures and triggers
-nobody can read or run twice.
+RADIUS is a wire format, and FreeRADIUS is very good at speaking it: reading
+packets, checking each router's shared secret, handling retransmits. It is kept
+for exactly that and nothing else — it is configured, not written, and it
+decides nothing.
+
+Every accept, reject, quota, cost and disconnect comes from `netlink-aaa`,
+which FreeRADIUS reaches over HTTP on localhost through `rlm_rest`. The seam is
+one HTTP status code:
+
+```
+200 → Access-Accept, with the attributes we returned
+401 → Access-Reject
+204 → nothing to add
+```
+
+That boundary is the whole design. The business rules live in Go where they can
+be read, tested and changed on a branch, instead of in stored procedures that
+run on every packet and cannot be run twice.
 
 ## What it looks like
 
