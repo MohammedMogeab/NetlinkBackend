@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/MohammedMogeab/NetlinkBackend/security/policy
+    about: Do not open a public issue. Email security@netlinks.dev.
+  - name: Documentation
+    url: https://netlinks.dev/docs
+    about: Concepts, architecture, the data model and the RADIUS contract.

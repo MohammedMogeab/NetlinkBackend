@@ -1,0 +1,52 @@
+name: Bug report
+description: Something behaves differently from what the docs or the code say
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Not for security vulnerabilities.** Those go to security@netlinks.dev
+        — see [SECURITY.md](../../SECURITY.md). A public issue is a disclosure
+        to everyone.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you observed, and what you expected instead.
+      placeholder: |
+        A card sold with 7 days activated with 1.
+        Expected expires_at = activated_at + 7 days.
+    validations: { required: true }
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The smallest sequence that shows it. A failing test is ideal.
+    validations: { required: true }
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: >
+        Log lines, a requestId from an API error, a SQL result. Paste the
+        actual output rather than describing it.
+      render: shell
+
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: v1.0.4 / 540bf19
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: This is not a security vulnerability
+          required: true
+        - label: I searched existing issues
+          required: true

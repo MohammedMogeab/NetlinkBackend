@@ -1,0 +1,24 @@
+name: Feature or change
+description: Propose something the system should do differently
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: >
+        What goes wrong today, for whom. Start here rather than with the
+        solution — the problem usually has more than one answer.
+    validations: { required: true }
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would change
+    validations: { required: true }
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What else you considered
+      description: Including doing nothing, and why that is not enough.
