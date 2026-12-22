@@ -17,13 +17,19 @@ import { AbsoluteFill } from 'remotion';
 export const W = 1680;
 export const H = 1016;
 
-const INK = '#15120f';
-const BODY = '#443d35';
-const MUTE = '#847a6d';
-const HAIR = '#d8d2c7';
-const PAPER = '#fcfbf8';
-const ZONE = '#f4f1ea';
-const FLAME = '#d1551f';
+// Straight from web/src/styles/theme.css, so the figure and the product are
+// the same object. True black, not a warm near-black: the muddy brown-black
+// with a glow over it is the thing that reads as generated.
+const INK   = '#ffffff';   // --color-ink
+const BODY  = '#c9c9c9';
+const MUTE  = '#9e9e9e';   // --color-ink-muted
+const FAINT = '#6b6b6b';   // --color-ink-faint
+const HAIR  = '#2a2a2c';
+const PAPER = '#000000';   // --color-base
+const CARD  = '#121212';   // --color-surface
+const ZONE  = '#0b0b0b';
+const FLAME = '#ff6b2c';   // --color-flame
+const GOLD  = '#ffb627';   // --color-gold
 
 const mono = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const sans = 'Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif';
@@ -44,14 +50,14 @@ const Box: React.FC<{
   addr?: string; ours?: boolean; lines?: string[];
 }> = ({ x, y, w, h, name, role, addr, ours, lines = [] }) => (
   <g>
-    <rect x={x} y={y} width={w} height={h} rx={6} fill={PAPER}
-      stroke={ours ? '#b5ac9e' : HAIR} strokeWidth={ours ? 1.5 : 1} />
+    <rect x={x} y={y} width={w} height={h} rx={8} fill={CARD}
+      stroke={ours ? '#3d3d40' : HAIR} strokeWidth={1} />
     {ours && <rect x={x} y={y} width={w} height={3} rx={1.5} fill={FLAME} />}
     <T x={x + 18} y={y + 33} size={18} weight={640} fill={INK}>{name}</T>
     <T x={x + 18} y={y + 55} size={13.5} fill={MUTE}>{role}</T>
-    {addr && <T x={x + 18} y={y + 80} size={12.5} m fill={BODY}>{addr}</T>}
+    {addr && <T x={x + 18} y={y + 80} size={12.5} m fill={GOLD}>{addr}</T>}
     {lines.map((l, i) => (
-      <T key={i} x={x + 18} y={y + (addr ? 102 : 80) + i * 19} size={12.5} m fill={MUTE}>{l}</T>
+      <T key={i} x={x + 18} y={y + (addr ? 102 : 80) + i * 19} size={12.5} m fill={FAINT}>{l}</T>
     ))}
   </g>
 );
@@ -60,15 +66,15 @@ const Box: React.FC<{
 const Zone: React.FC<{ x: number; y: number; w: number; h: number; label: string; note?: string }> =
   ({ x, y, w, h, label, note }) => (
     <g>
-      <rect x={x} y={y} width={w} height={h} rx={10} fill={ZONE} stroke={HAIR}
+      <rect x={x} y={y} width={w} height={h} rx={12} fill={ZONE} stroke={HAIR}
         strokeWidth={1} strokeDasharray="7 5" />
-      <T x={x + 18} y={y + 26} size={12} weight={700} fill={MUTE} ls="0.1em">{label.toUpperCase()}</T>
-      {note && <T x={x + w - 18} y={y + 26} size={12} anchor="end" m fill={MUTE}>{note}</T>}
+      <T x={x + 18} y={y + 26} size={12} weight={700} fill={MUTE} ls="0.12em">{label.toUpperCase()}</T>
+      {note && <T x={x + w - 18} y={y + 26} size={12} anchor="end" m fill={FAINT}>{note}</T>}
     </g>
   );
 
 const Line: React.FC<{ d: string; accent?: boolean; dashed?: boolean }> = ({ d, accent, dashed }) => (
-  <path d={d} fill="none" stroke={accent ? FLAME : '#a89f92'} strokeWidth={accent ? 1.8 : 1.2}
+  <path d={d} fill="none" stroke={accent ? FLAME : '#4a4a4d'} strokeWidth={accent ? 1.8 : 1.2}
     strokeDasharray={dashed ? '5 4' : undefined} strokeLinecap="round" strokeLinejoin="round" />
 );
 
@@ -80,7 +86,7 @@ const Head: React.FC<{ x: number; y: number; dir: 'r' | 'l' | 'u' | 'd'; accent?
       u: `M${x - 4.5},${y + 8} L${x},${y} L${x + 4.5},${y + 8}`,
       d: `M${x - 4.5},${y - 8} L${x},${y} L${x + 4.5},${y - 8}`,
     };
-    return <path d={m[dir]} fill="none" stroke={accent ? FLAME : '#a89f92'}
+    return <path d={m[dir]} fill="none" stroke={accent ? FLAME : '#4a4a4d'}
       strokeWidth={accent ? 1.8 : 1.2} strokeLinecap="round" strokeLinejoin="round" />;
   };
 
@@ -114,7 +120,7 @@ export const Diagram: React.FC = () => {
         <Zone x={716} y={140} w={908} h={662} label="One host" note="nothing here listens on a public port" />
 
         {/* the tunnel between the two zones */}
-        <rect x={634} y={560} width={68} height={118} rx={6} fill={PAPER} stroke={HAIR} strokeDasharray="5 4" />
+        <rect x={634} y={560} width={68} height={118} rx={8} fill={CARD} stroke={HAIR} strokeDasharray="5 4" />
         <T x={668} y={594} size={11.5} weight={700} anchor="middle" fill={MUTE} ls="0.06em">WG</T>
         <T x={668} y={616} size={11} anchor="middle" m fill={MUTE}>wg0</T>
         <T x={668} y={634} size={11} anchor="middle" m fill={MUTE}>10.77</T>
@@ -203,10 +209,10 @@ export const Diagram: React.FC = () => {
         </T>
 
         {/* legend */}
-        <rect x={1316} y={884} width={12} height={12} rx={2} fill={PAPER} stroke="#b5ac9e" strokeWidth={1.5} />
+        <rect x={1316} y={884} width={12} height={12} rx={3} fill={CARD} stroke="#3d3d40" />
         <rect x={1316} y={884} width={12} height={3} rx={1.5} fill={FLAME} />
         <T x={1338} y={894} size={12.5} fill={MUTE}>built here</T>
-        <rect x={1316} y={912} width={12} height={12} rx={2} fill={PAPER} stroke={HAIR} />
+        <rect x={1316} y={912} width={12} height={12} rx={3} fill={CARD} stroke={HAIR} />
         <T x={1338} y={922} size={12.5} fill={MUTE}>software we run</T>
         <T x={1624} y={952} size={12.5} anchor="end" fill={MUTE}>netlinks.dev/docs</T>
       </svg>
