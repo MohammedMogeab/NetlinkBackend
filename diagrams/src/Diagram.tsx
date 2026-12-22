@@ -2,220 +2,362 @@ import React from 'react';
 import { AbsoluteFill } from 'remotion';
 
 /**
- * A technical figure, not a slide.
+ * NetLink, documented.
  *
- * Rules it follows, which are why it does not look like a template:
- *   - paper, not a dark gradient. It prints, and it reads at thumbnail size.
- *   - every hop carries its real protocol and port. Specifics are what make a
- *     diagram look drawn by somebody who runs the thing.
- *   - trust boundaries are drawn, because they are the part that matters: what
- *     sits at the hotspot, what crosses the tunnel, what never leaves the host.
- *   - one accent colour, used only for the path a login takes.
- *   - no icon chips, no glow, no sheen.
+ * The visual language follows network documentation rather than architecture
+ * marketing: titled cards with a tab, small-caps section headers, nested
+ * detail cards, monospace addresses in their own colour, a flow table and a
+ * line-type key down the side, and dashed regions for the places a packet
+ * physically is.
+ *
+ * Every address, port and attribute in here is read from the repository, not
+ * invented. That is the whole point of a figure like this.
  */
 
-export const W = 1680;
-export const H = 1016;
+export const W = 2200;
+export const H = 1500;
 
-// Straight from web/src/styles/theme.css, so the figure and the product are
-// the same object. True black, not a warm near-black: the muddy brown-black
-// with a glow over it is the thing that reads as generated.
-const INK   = '#ffffff';   // --color-ink
-const BODY  = '#c9c9c9';
-const MUTE  = '#9e9e9e';   // --color-ink-muted
-const FAINT = '#6b6b6b';   // --color-ink-faint
-const HAIR  = '#2a2a2c';
-const PAPER = '#000000';   // --color-base
-const CARD  = '#121212';   // --color-surface
-const ZONE  = '#0b0b0b';
-const FLAME = '#ff6b2c';   // --color-flame
-const GOLD  = '#ffb627';   // --color-gold
+/* ── palette ──────────────────────────────────────────────────────────── */
+
+const BG      = '#0b0f14';
+const PANEL   = '#111820';
+const CARD    = '#151d26';
+const INNER   = '#1a232e';
+const EDGE    = '#243140';
+const EDGE_HI = '#35475c';
+
+const INK     = '#eef2f6';
+const BODY    = '#b9c4d0';
+const MUTE    = '#7d8da0';
+const FAINT   = '#5b6b7d';
+
+const FLAME   = '#ff6b2c';   // --color-flame   the login path
+const GOLD    = '#ffb627';   // --color-gold    addresses
+const EMBER   = '#f0400e';
+const CYAN    = '#4aa8d8';   // hostnames
+const GREEN   = '#3fb950';   // accept
+const VIOLET  = '#a371f7';   // management
+const RED     = '#f85149';   // reject
 
 const mono = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const sans = 'Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif';
 
-/* ── primitives ────────────────────────────────────────────────────────── */
+/* ── primitives ───────────────────────────────────────────────────────── */
 
-const T: React.FC<{
-  x: number; y: number; children: React.ReactNode; size?: number; fill?: string;
-  weight?: number; anchor?: 'start' | 'middle' | 'end'; m?: boolean; ls?: string;
-}> = ({ x, y, children, size = 14, fill = BODY, weight = 400, anchor = 'start', m, ls }) => (
-  <text x={x} y={y} fontSize={size} fill={fill} fontWeight={weight} textAnchor={anchor}
+type TProps = {
+  x: number; y: number; children: React.ReactNode; s?: number; f?: string;
+  w?: number; a?: 'start' | 'middle' | 'end'; m?: boolean; ls?: string;
+};
+const T: React.FC<TProps> = ({ x, y, children, s = 13, f = BODY, w = 400, a = 'start', m, ls }) => (
+  <text x={x} y={y} fontSize={s} fill={f} fontWeight={w} textAnchor={a}
     fontFamily={m ? mono : sans} letterSpacing={ls}>{children}</text>
 );
 
-/** A component box: name, what it is, and its real address. */
-const Box: React.FC<{
-  x: number; y: number; w: number; h: number; name: string; role: string;
-  addr?: string; ours?: boolean; lines?: string[];
-}> = ({ x, y, w, h, name, role, addr, ours, lines = [] }) => (
+/** Small-caps section header, as the reference uses for HARDWARE / SERVICES. */
+const Section: React.FC<{ x: number; y: number; label: string }> = ({ x, y, label }) => (
+  <T x={x} y={y} s={10.5} f={FAINT} w={700} ls="0.14em">{label.toUpperCase()}</T>
+);
+
+/** A card with a tab label sitting on its top-left border. */
+const Card: React.FC<React.PropsWithChildren<{
+  x: number; y: number; w: number; h: number; name: string; kind: string;
+  ours?: boolean; accent?: string;
+}>> = ({ x, y, w, h, name, kind, ours, accent, children }) => {
+  const tabW = name.length * 10.2 + kind.length * 6.6 + 42;
+  const col = accent ?? (ours ? FLAME : EDGE_HI);
+  return (
+    <g>
+      <rect x={x} y={y} width={w} height={h} rx={10} fill={CARD} stroke={ours ? '#3a4a5e' : EDGE} />
+      <rect x={x + 14} y={y - 13} width={tabW} height={26} rx={7} fill={PANEL} stroke={ours ? '#3a4a5e' : EDGE} />
+      <rect x={x + 14} y={y - 13} width={3} height={26} rx={1.5} fill={col} />
+      <T x={x + 26} y={y + 5} s={14.5} f={INK} w={680}>{name}</T>
+      <T x={x + 26 + name.length * 9.4 + 8} y={y + 5} s={12} f={FAINT}>· {kind}</T>
+      {children}
+    </g>
+  );
+};
+
+/** A nested detail row: icon slot, bold name, grey note, optional right value. */
+const Row: React.FC<{
+  x: number; y: number; w: number; name: string; note?: string; right?: string;
+  rightColour?: string; dot?: string;
+}> = ({ x, y, w, name, note, right, rightColour = GOLD, dot }) => (
   <g>
-    <rect x={x} y={y} width={w} height={h} rx={8} fill={CARD}
-      stroke={ours ? '#3d3d40' : HAIR} strokeWidth={1} />
-    {ours && <rect x={x} y={y} width={w} height={3} rx={1.5} fill={FLAME} />}
-    <T x={x + 18} y={y + 33} size={18} weight={640} fill={INK}>{name}</T>
-    <T x={x + 18} y={y + 55} size={13.5} fill={MUTE}>{role}</T>
-    {addr && <T x={x + 18} y={y + 80} size={12.5} m fill={GOLD}>{addr}</T>}
-    {lines.map((l, i) => (
-      <T key={i} x={x + 18} y={y + (addr ? 102 : 80) + i * 19} size={12.5} m fill={FAINT}>{l}</T>
-    ))}
+    <rect x={x} y={y} width={w} height={note ? 40 : 28} rx={6} fill={INNER} stroke={EDGE} />
+    {dot && <rect x={x} y={y + 6} width={3} height={(note ? 40 : 28) - 12} rx={1.5} fill={dot} />}
+    <T x={x + 14} y={y + (note ? 17 : 18.5)} s={12.5} f={INK} w={600}>{name}</T>
+    {note && <T x={x + 14} y={y + 32} s={11} f={MUTE}>{note}</T>}
+    {right && <T x={x + w - 12} y={y + (note ? 17 : 18.5)} s={11.5} f={rightColour} a="end" m>{right}</T>}
   </g>
 );
 
-/** A dashed trust boundary with a tab label. */
-const Zone: React.FC<{ x: number; y: number; w: number; h: number; label: string; note?: string }> =
+/** A dashed region: where a packet physically is. */
+const Region: React.FC<{ x: number; y: number; w: number; h: number; label: string; note: string }> =
   ({ x, y, w, h, label, note }) => (
     <g>
-      <rect x={x} y={y} width={w} height={h} rx={12} fill={ZONE} stroke={HAIR}
-        strokeWidth={1} strokeDasharray="7 5" />
-      <T x={x + 18} y={y + 26} size={12} weight={700} fill={MUTE} ls="0.12em">{label.toUpperCase()}</T>
-      {note && <T x={x + w - 18} y={y + 26} size={12} anchor="end" m fill={FAINT}>{note}</T>}
+      <rect x={x} y={y} width={w} height={h} rx={14} fill="#0d131a" stroke={EDGE} strokeDasharray="6 6" />
+      <T x={x + 20} y={y + 26} s={13} f={BODY} w={700}>{label}</T>
+      <T x={x + 20} y={y + 44} s={11.5} f={FAINT}>{note}</T>
     </g>
   );
 
-const Line: React.FC<{ d: string; accent?: boolean; dashed?: boolean }> = ({ d, accent, dashed }) => (
-  <path d={d} fill="none" stroke={accent ? FLAME : '#4a4a4d'} strokeWidth={accent ? 1.8 : 1.2}
-    strokeDasharray={dashed ? '5 4' : undefined} strokeLinecap="round" strokeLinejoin="round" />
-);
+const Path: React.FC<{ d: string; c?: string; w?: number; dash?: string }> =
+  ({ d, c = EDGE_HI, w = 1.6, dash }) => (
+    <path d={d} fill="none" stroke={c} strokeWidth={w} strokeDasharray={dash}
+      strokeLinecap="round" strokeLinejoin="round" />
+  );
 
-const Head: React.FC<{ x: number; y: number; dir: 'r' | 'l' | 'u' | 'd'; accent?: boolean }> =
-  ({ x, y, dir, accent }) => {
-    const m: Record<string, string> = {
-      r: `M${x - 8},${y - 4.5} L${x},${y} L${x - 8},${y + 4.5}`,
-      l: `M${x + 8},${y - 4.5} L${x},${y} L${x + 8},${y + 4.5}`,
-      u: `M${x - 4.5},${y + 8} L${x},${y} L${x + 4.5},${y + 8}`,
-      d: `M${x - 4.5},${y - 8} L${x},${y} L${x + 4.5},${y - 8}`,
+const Tip: React.FC<{ x: number; y: number; dir: 'r' | 'l' | 'u' | 'd'; c?: string; w?: number }> =
+  ({ x, y, dir, c = EDGE_HI, w = 1.6 }) => {
+    const p: Record<string, string> = {
+      r: `M${x - 9},${y - 5} L${x},${y} L${x - 9},${y + 5}`,
+      l: `M${x + 9},${y - 5} L${x},${y} L${x + 9},${y + 5}`,
+      u: `M${x - 5},${y + 9} L${x},${y} L${x + 5},${y + 9}`,
+      d: `M${x - 5},${y - 9} L${x},${y} L${x + 5},${y - 9}`,
     };
-    return <path d={m[dir]} fill="none" stroke={accent ? FLAME : '#4a4a4d'}
-      strokeWidth={accent ? 1.8 : 1.2} strokeLinecap="round" strokeLinejoin="round" />;
+    return <path d={p[dir]} fill="none" stroke={c} strokeWidth={w} strokeLinecap="round" strokeLinejoin="round" />;
   };
 
-/** A numbered marker, so the figure can be read in order. */
-const Step: React.FC<{ x: number; y: number; n: number }> = ({ x, y, n }) => (
+const Step: React.FC<{ x: number; y: number; n: string; c?: string }> = ({ x, y, n, c = FLAME }) => (
   <g>
-    <circle cx={x} cy={y} r={10.5} fill={FLAME} />
-    <T x={x} y={y + 4.5} size={12} weight={700} fill="#fff" anchor="middle">{String(n)}</T>
+    <circle cx={x} cy={y} r={11} fill={c} stroke={BG} strokeWidth={2.5} />
+    <T x={x} y={y + 4.5} s={12} f="#0b0f14" w={800} a="middle">{n}</T>
   </g>
 );
 
-/* ── the figure ────────────────────────────────────────────────────────── */
+/* ── the figure ───────────────────────────────────────────────────────── */
 
-export const Diagram: React.FC = () => {
-  const ctrlY = 190;
-  const dataY = 586;
+export const Diagram: React.FC = () => (
+  <AbsoluteFill style={{ backgroundColor: BG, fontFamily: sans }}>
+    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`}>
+      <defs>
+        <pattern id="dots" width="26" height="26" patternUnits="userSpaceOnUse">
+          <circle cx="1.5" cy="1.5" r="1" fill="#ffffff" fillOpacity="0.05" />
+        </pattern>
+      </defs>
+      <rect width={W} height={H} fill="url(#dots)" />
 
-  return (
-    <AbsoluteFill style={{ backgroundColor: PAPER, fontFamily: sans }}>
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`}>
+      {/* ── title ── */}
+      <T x={44} y={62} s={38} f={INK} w={760} ls="-0.02em">NetLink</T>
+      <T x={44} y={88} s={14} f={MUTE}>One prepaid code, any hotspot, one balance</T>
 
-        <T x={56} y={60} size={31} weight={720} fill={INK} ls="-0.02em">
-          The protocol is off the shelf.
-          <tspan fill={FLAME}> Every decision is ours.</tspan>
-        </T>
-        <T x={56} y={92} size={15.5} fill={MUTE}>
-          FreeRADIUS reads the packets and decides nothing. It asks netlink-aaa over HTTP on loopback, and applies the answer.
-        </T>
+      {/* ══ SIDEBAR ══ */}
+      <rect x={44} y={122} width={408} height={498} rx={12} fill={PANEL} stroke={EDGE} />
+      <T x={66} y={152} s={15} f={INK} w={700}>What crosses each hop</T>
+      {[
+        [GOLD,   'code@nl',          'PAP, over the hotspot page',       'typed'],
+        [FLAME,  'Access-Request',   'UDP 1812, inside the tunnel',      '1812'],
+        [FLAME,  'POST /authorize',  'rlm_rest, loopback only',          '8090'],
+        [GREEN,  'Access-Accept',    'Session-Timeout, Total-Limit',     '200'],
+        [RED,    'Access-Reject',    'no body, no reason to the router', '401'],
+        [CYAN,   'Interim-Update',   'UDP 1813, every 300 s',            '1813'],
+        [EMBER,  'Disconnect / CoA', 'server to router, port 3799',      '3799'],
+        [VIOLET, 'Provisioning',     'SSH and the RouterOS API',         'mgmt'],
+      ].map(([c, name, note, right], i) => (
+        <Row key={name as string} x={66} y={170 + i * 50} w={364}
+          name={name as string} note={note as string} right={right as string}
+          rightColour={c as string} dot={c as string} />
+      ))}
 
-        <Zone x={56}  y={514} w={566} h={288} label="At the hotspot" note="operator-owned hardware" />
-        <Zone x={716} y={140} w={908} h={662} label="One host" note="nothing here listens on a public port" />
+      {/* line key */}
+      <rect x={44} y={640} width={408} height={212} rx={12} fill={PANEL} stroke={EDGE} />
+      <Section x={66} y={668} label="Reading the lines" />
+      {[
+        ['the path a login takes', FLAME, 2.6, undefined],
+        ['the answer coming back', GREEN, 2.2, '7 5'],
+        ['app and dashboard traffic', CYAN, 1.8, undefined],
+        ['out-of-band management', VIOLET, 1.8, '3 5'],
+        ['anything else', EDGE_HI, 1.4, undefined],
+      ].map(([label, c, w, dash], i) => (
+        <g key={label as string}>
+          <Path d={`M66,${694 + i * 30} L128,${694 + i * 30}`} c={c as string}
+            w={w as number} dash={dash as string} />
+          <T x={142} y={698 + i * 30} s={12} f={MUTE}>{label as string}</T>
+        </g>
+      ))}
 
-        {/* the tunnel between the two zones */}
-        <rect x={634} y={560} width={68} height={118} rx={8} fill={CARD} stroke={HAIR} strokeDasharray="5 4" />
-        <T x={668} y={594} size={11.5} weight={700} anchor="middle" fill={MUTE} ls="0.06em">WG</T>
-        <T x={668} y={616} size={11} anchor="middle" m fill={MUTE}>wg0</T>
-        <T x={668} y={634} size={11} anchor="middle" m fill={MUTE}>10.77</T>
-        <T x={668} y={652} size={11} anchor="middle" m fill={MUTE}>.0.0/24</T>
-        <T x={668} y={702} size={12} anchor="middle" m fill={MUTE}>UDP 51820</T>
-        <T x={668} y={720} size={11.5} anchor="middle" fill={MUTE}>WireGuard</T>
+      {/* what is ours */}
+      <rect x={44} y={872} width={408} height={104} rx={12} fill={PANEL} stroke={EDGE} />
+      <Section x={66} y={900} label="Who wrote it" />
+      <rect x={66} y={914} width={14} height={14} rx={4} fill={CARD} stroke="#3a4a5e" />
+      <rect x={66} y={914} width={3} height={14} rx={1.5} fill={FLAME} />
+      <T x={90} y={925} s={12.5} f={BODY}>built here — these repositories</T>
+      <rect x={66} y={942} width={14} height={14} rx={4} fill={CARD} stroke={EDGE} />
+      <T x={90} y={953} s={12.5} f={MUTE}>software we run, configured not written</T>
 
-        {/* control plane */}
-        <Box x={56}   y={ctrlY}       w={236} h={92}  name="Customer app" role="React Native · 10 languages" ours />
-        <Box x={56}   y={ctrlY + 116} w={236} h={92}  name="Dashboards"   role="staff · operators" ours />
-        <Box x={1002} y={ctrlY}       w={248} h={126} name="netlink-api"  role="the app and the dashboards"
-             addr="127.0.0.1:4000" lines={['behind nginx, TLS']} ours />
-        <Box x={1002} y={ctrlY + 162} w={248} h={104} name="netlink-jobs" role="reaper · statements"
-             addr="127.0.0.1:4001" ours />
+      {/* the rule */}
+      <rect x={44} y={996} width={408} height={160} rx={12} fill={PANEL} stroke={EDGE} />
+      <Section x={66} y={1024} label="The seam" />
+      <T x={66} y={1048} s={12.5} f={BODY}>FreeRADIUS decides nothing. It asks</T>
+      <T x={66} y={1068} s={12.5} f={BODY}>netlink-aaa and applies the answer,</T>
+      <T x={66} y={1088} s={12.5} f={BODY}>which is one HTTP status code:</T>
+      <T x={66} y={1114} s={12} f={GREEN} m>200 → Access-Accept + attributes</T>
+      <T x={66} y={1132} s={12} f={RED} m>401 → Access-Reject</T>
+      <T x={66} y={1150} s={12} f={MUTE} m>204 → nothing to add</T>
 
-        {/* data plane */}
-        <Box x={84}   y={dataY + 16} w={208} h={92}  name="Any device" role="phone, laptop, anything" />
-        <Box x={342}  y={dataY - 26} w={248} h={176} name="MikroTik"   role="RouterOS hotspot"
-             lines={['hotspot + walled garden', 'PAP, split-user-domain', 'NAS-Id identifies the site']} />
-        <Box x={744}  y={dataY - 26} w={226} h={176} name="FreeRADIUS" role="wire protocol only"
-             lines={['1812  authentication', '1813  accounting', '3799  CoA / disconnect']} />
-        <Box x={1002} y={dataY - 26} w={248} h={176} name="netlink-aaa" role="every decision"
-             addr="127.0.0.1:8090" lines={['reached by rlm_rest', '200 accept · 401 reject']} ours />
+      {/* ══ REGIONS ══ */}
+      <Region x={500} y={690} w={700}  h={590} label="At the hotspot" note="hardware the operator owns and we do not" />
+      <Region x={1246} y={122} w={912} h={1158} label="One host" note="nothing inside listens on a public interface" />
 
-        <Box x={1316} y={370} w={244} h={252} name="PostgreSQL" role="+ TimescaleDB"
-             lines={['codes kept as HMAC', 'usage in hypertables', 'audit log, hash-chained']} />
+      {/* ══ CLIENTS ══ */}
+      <Card x={500} y={168} w={330} h={176} name="Customer app" kind="React Native" ours>
+        <Section x={520} y={46 + 168} label="What it does" />
+        <Row x={520} y={168 + 56} w={290} name="Buy a code" note="one balance, any hotspot" />
+        <Row x={520} y={168 + 104} w={290} name="See what is left" note="in ten languages, RTL first" />
+      </Card>
 
-        {/* control-plane wiring */}
-        <Line d={`M292,${ctrlY + 46} L1002,${ctrlY + 46}`} />
-        <Head x={1002} y={ctrlY + 46} dir="r" />
-        <T x={647} y={ctrlY + 36} size={12.5} anchor="middle" m fill={MUTE}>HTTPS · TLS 443</T>
-        <Line d={`M292,${ctrlY + 162} L344,${ctrlY + 162} L344,${ctrlY + 46}`} />
+      <Card x={500} y={404} w={330} h={176} name="Dashboards" kind="React + Vite" ours>
+        <Section x={520} y={404 + 46} label="Two audiences" />
+        <Row x={520} y={404 + 56} w={290} name="Staff console" note="operators, cards, finance, audit" />
+        <Row x={520} y={404 + 104} w={290} name="Operator portal" note="their routers and their earnings" />
+      </Card>
 
-        {/* into the database */}
-        <Line d={`M1250,${ctrlY + 63} L1283,${ctrlY + 63} L1283,432 L1316,432`} />
-        <Head x={1316} y={432} dir="r" />
-        <Line d={`M1250,${ctrlY + 214} L1283,${ctrlY + 214} L1283,496 L1316,496`} />
-        <Head x={1316} y={496} dir="r" />
-        <Line d={`M1250,${dataY + 62} L1283,${dataY + 62} L1283,560 L1316,560`} />
-        <Head x={1316} y={560} dir="r" />
+      {/* ══ HOTSPOT ══ */}
+      <Card x={530} y={766} w={290} h={132} name="Any device" kind="customer">
+        <Row x={550} y={766 + 44} w={250} name="Joins the SSID" note="phone, laptop, anything" />
+        <Row x={550} y={766 + 92} w={250} name="Types the code" note="on the hotspot page" />
+      </Card>
 
-        {/* the login path */}
-        <Line d={`M292,${dataY + 62} L342,${dataY + 62}`} accent />
-        <Head x={342} y={dataY + 62} dir="r" accent />
-        <Step x={317} y={dataY + 22} n={1} />
+      <Card x={880} y={766} w={290} h={330} name="MikroTik" kind="RouterOS">
+        <Section x={900} y={766 + 44} label="Hotspot" />
+        <Row x={900} y={766 + 54} w={250} name="Walled garden" note="checked daily by provision" />
+        <Row x={900} y={766 + 102} w={250} name="PAP only" note="split-user-domain = yes" />
+        <Section x={900} y={766 + 172} label="Identity" />
+        <Row x={900} y={766 + 182} w={250} name="NAS-Identifier" note="decides which operator is paid" />
+        <Row x={900} y={766 + 230} w={250} name="RADIUS client" note="its own shared secret" right="1 of n" rightColour={MUTE} />
+      </Card>
 
-        <Line d={`M590,${dataY + 62} L634,${dataY + 62}`} accent />
-        <Line d={`M702,${dataY + 62} L744,${dataY + 62}`} accent />
-        <Head x={744} y={dataY + 62} dir="r" accent />
-        <Step x={612} y={dataY + 22} n={2} />
+      {/* ══ TUNNEL ══ */}
+      <rect x={1198} y={840} width={60} height={150} rx={9} fill={PANEL} stroke={EDGE} strokeDasharray="5 5" />
+      <T x={1228} y={876} s={11} f={VIOLET} w={700} a="middle" ls="0.08em">WG</T>
+      <T x={1228} y={900} s={10.5} f={MUTE} a="middle" m>wg0</T>
+      <T x={1228} y={918} s={10.5} f={MUTE} a="middle" m>10.77</T>
+      <T x={1228} y={934} s={10.5} f={MUTE} a="middle" m>.0.0/24</T>
+      <T x={1228} y={960} s={10.5} f={FAINT} a="middle" m>51820</T>
+      <T x={1228} y={1012} s={11} f={MUTE} a="middle">WireGuard</T>
 
-        <Line d={`M970,${dataY + 62} L1002,${dataY + 62}`} accent />
-        <Head x={1002} y={dataY + 62} dir="r" accent />
-        <Step x={986} y={dataY + 22} n={3} />
+      {/* ══ HOST ══ */}
+      <Card x={1290} y={766} w={320} h={330} name="FreeRADIUS" kind="wire protocol">
+        <Section x={1310} y={766 + 44} label="Listens" />
+        <Row x={1310} y={766 + 54} w={280} name="Authentication" right="udp/1812" />
+        <Row x={1310} y={766 + 92} w={280} name="Accounting" right="udp/1813" />
+        <Row x={1310} y={766 + 130} w={280} name="CoA · Disconnect" right="udp/3799" />
+        <Section x={1310} y={766 + 200} label="Decides" />
+        <Row x={1310} y={766 + 210} w={280} name="Nothing" note="rlm_rest asks netlink-aaa" />
+        <Row x={1310} y={766 + 258} w={280} name="Checks the secret" note="per router, then forwards" />
+      </Card>
 
-        {/* the answer, returning underneath */}
-        <Line d={`M1002,${dataY + 122} L986,${dataY + 122} L986,${dataY + 178} L604,${dataY + 178} L604,${dataY + 122} L590,${dataY + 122}`} accent dashed />
-        <Head x={590} y={dataY + 122} dir="l" accent />
-        <Step x={700} y={dataY + 178} n={4} />
+      <Card x={1670} y={766} w={330} h={330} name="netlink-aaa" kind="Go service" ours>
+        <Row x={1690} y={766 + 36} w={290} name="Listening on" right="127.0.0.1:8090" />
+        <Section x={1690} y={766 + 108} label="Every decision" />
+        <Row x={1690} y={766 + 118} w={290} name="Is the code real?" note="HMAC lookup, no plaintext stored" />
+        <Row x={1690} y={766 + 166} w={290} name="Is it free?" note="the lease, which expires by itself" />
+        <Row x={1690} y={766 + 214} w={290} name="What does it cost?" note="bytes × that operator's weight" />
+        <Row x={1690} y={766 + 262} w={290} name="How much is left?" note="entitlements, newest first" />
+      </Card>
 
-        {/* the key — the names that do not fit in a 45px gap */}
-        {[
-          ['1', 'code@nl', 'typed into the hotspot page, PAP'],
-          ['2', 'Access-Request', 'UDP 1812, through the tunnel'],
-          ['3', 'POST /radius/authorize', 'rlm_rest, loopback only'],
-          ['4', 'Access-Accept', 'Session-Timeout · Mikrotik-Total-Limit'],
-        ].map(([n, name, note], i) => {
-          const x = 56 + i * 318;
-          return (
-            <g key={n}>
-              <circle cx={x + 10} cy={842} r={10.5} fill={FLAME} />
-              <T x={x + 10} y={846.5} size={12} weight={700} fill="#fff" anchor="middle">{n}</T>
-              <T x={x + 30} y={839} size={13} m weight={500} fill={INK}>{name}</T>
-              <T x={x + 30} y={857} size={12.5} fill={MUTE}>{note}</T>
-            </g>
-          );
-        })}
+      <Card x={1290} y={200} w={320} h={210} name="netlink-api" kind="Go service" ours>
+        <Row x={1310} y={236} w={280} name="Listening on" right="127.0.0.1:4000" />
+        <Row x={1310} y={276} w={280} name="Reached through" right="nginx · TLS" rightColour={CYAN} />
+        <Section x={1310} y={340} label="Serves" />
+        <Row x={1310} y={350} w={280} name="The app and both dashboards" />
+      </Card>
 
-        {/* footnote */}
-        <T x={56} y={910} size={13.5} weight={700} fill={INK}>Then, every 300 seconds</T>
-        <T x={56} y={932} size={13.5} fill={MUTE}>
-          the router sends Interim-Update on 1813. netlink-aaa converts bytes to cost at that operator&apos;s weight, decrements
-        </T>
-        <T x={56} y={952} size={13.5} fill={MUTE}>
-          the balance, and extends the lease — so a router that loses power cannot lock a customer out of their own card.
-        </T>
+      <Card x={1290} y={470} w={320} h={210} name="netlink-jobs" kind="Go service" ours>
+        <Row x={1310} y={506} w={280} name="Metrics on" right="127.0.0.1:4001" />
+        <Section x={1310} y={570} label="On a timer" />
+        <Row x={1310} y={580} w={280} name="Reaps dead sessions" note="when a router never sent a stop" />
+        <Row x={1310} y={628} w={280} name="Builds statements" note="what each operator is owed" />
+      </Card>
 
-        {/* legend */}
-        <rect x={1316} y={884} width={12} height={12} rx={3} fill={CARD} stroke="#3d3d40" />
-        <rect x={1316} y={884} width={12} height={3} rx={1.5} fill={FLAME} />
-        <T x={1338} y={894} size={12.5} fill={MUTE}>built here</T>
-        <rect x={1316} y={912} width={12} height={12} rx={3} fill={CARD} stroke={HAIR} />
-        <T x={1338} y={922} size={12.5} fill={MUTE}>software we run</T>
-        <T x={1624} y={952} size={12.5} anchor="end" fill={MUTE}>netlinks.dev/docs</T>
-      </svg>
-    </AbsoluteFill>
-  );
-};
+      <Card x={1670} y={200} w={330} h={480} name="PostgreSQL" kind="+ TimescaleDB">
+        <Section x={1690} y={236} label="How a code is kept" />
+        <Row x={1690} y={246} w={290} name="code_lookup" note="HMAC, indexed — finds the card" />
+        <Row x={1690} y={294} w={290} name="code_mac" note="HMAC, verified on every login" />
+        <Row x={1690} y={342} w={290} name="code_encrypted" note="only so it can be reprinted" />
+        <T x={1690} y={404} s={11.5} f={FAINT}>The key lives outside the database. A</T>
+        <T x={1690} y={422} s={11.5} f={FAINT}>stolen dump yields no usable codes.</T>
+        <Section x={1690} y={460} label="And" />
+        <Row x={1690} y={470} w={290} name="Usage" note="hypertables, 15-minute rollups" />
+        <Row x={1690} y={518} w={290} name="Audit log" note="each row hashes the one before it" />
+        <Row x={1690} y={566} w={290} name="Money" note="integer minor units, never float" />
+      </Card>
+
+      <Card x={1290} y={1136} w={710} h={122} name="netlink-provision" kind="Go CLI" ours accent={VIOLET}>
+        <Row x={1310} y={1172} w={330} name="Enrols a router" note="one line pasted into RouterOS" />
+        <Row x={1660} y={1172} w={330} name="Tests the walled garden" note="every day, against the real list" />
+      </Card>
+
+      {/* the signature piece of arithmetic */}
+      <Card x={880} y={380} w={300} h={290} name="Cost weighting" kind="why one balance works">
+        <T x={900} y={424} s={11.5} f={BODY}>Routers cost different amounts per GB,</T>
+        <T x={900} y={442} s={11.5} f={BODY}>so a balance cannot be counted in bytes.</T>
+        <Section x={900} y={474} label="The conversion" />
+        <rect x={900} y={484} width={260} height={38} rx={6} fill={INNER} stroke={EDGE} />
+        <T x={914} y={508} s={12} f={GOLD} m>weight = rate × 10000 / standard</T>
+        <Section x={900} y={556} label="Worked" />
+        <Row x={900} y={566} w={260} name="Standard rate" right="150.00" />
+        <Row x={900} y={604} w={260} name="This operator" right="142.00" />
+        <Row x={900} y={642} w={260} name="Weight" right="9466 bps" rightColour={FLAME} />
+      </Card>
+
+      {/* ══ WIRING ══ */}
+      {/* clients → api */}
+      <Path d="M830,256 L1060,256 L1060,305 L1290,305" c={CYAN} w={1.8} />
+      <Tip x={1290} y={305} dir="r" c={CYAN} w={1.8} />
+      <T x={1060} y={240} s={11.5} f={CYAN} a="middle" m>HTTPS · 443</T>
+      <Path d="M830,492 L858,492 L858,305 L1060,305" c={CYAN} w={1.8} />
+
+      {/* the login path */}
+      <Path d="M820,832 L880,832" c={FLAME} w={2.6} />
+      <Tip x={880} y={832} dir="r" c={FLAME} w={2.6} />
+      <Step x={850} y={790} n="1" />
+
+      <Path d="M1170,880 L1198,880" c={FLAME} w={2.6} />
+      <Path d="M1258,880 L1290,880" c={FLAME} w={2.6} />
+      <Tip x={1290} y={880} dir="r" c={FLAME} w={2.6} />
+      <Step x={1184} y={838} n="2" />
+
+      <Path d="M1610,880 L1670,880" c={FLAME} w={2.6} />
+      <Tip x={1670} y={880} dir="r" c={FLAME} w={2.6} />
+      <Step x={1640} y={838} n="3" />
+
+      {/* aaa → database */}
+      <Path d="M1835,766 L1835,680" c={EDGE_HI} w={1.6} />
+      <Tip x={1835} y={680} dir="u" c={EDGE_HI} />
+      <T x={1848} y={726} s={11} f={FAINT} m>reads · writes</T>
+
+      {/* api / jobs → database */}
+      <Path d="M1610,305 L1640,305 L1640,360 L1670,360" c={EDGE_HI} w={1.4} />
+      <Tip x={1670} y={360} dir="r" c={EDGE_HI} w={1.4} />
+      <Path d="M1610,575 L1640,575 L1640,520 L1670,520" c={EDGE_HI} w={1.4} />
+      <Tip x={1670} y={520} dir="r" c={EDGE_HI} w={1.4} />
+
+      {/* the answer coming back */}
+      <Path d="M1670,1060 L1642,1060 L1642,1108 L905,1108 L905,1096" c={GREEN} w={2.2} dash="7 5" />
+      <Tip x={905} y={1096} dir="u" c={GREEN} w={2.2} />
+      <Step x={1178} y={1108} n="4" c={GREEN} />
+      <T x={980} y={1130} s={11.5} f={GREEN} m>Access-Accept</T>
+      <T x={980} y={1147} s={11} f={MUTE} m>Session-Timeout · Mikrotik-Total-Limit</T>
+
+      {/* provisioning, out of band */}
+      <Path d="M1290,1197 L1230,1197 L1230,1210 L1025,1210 L1025,1096" c={VIOLET} w={1.8} dash="3 5" />
+      <Tip x={1025} y={1096} dir="u" c={VIOLET} w={1.8} />
+      <Tip x={1290} y={1197} dir="l" c={VIOLET} w={1.8} />
+      <T x={1120} y={1232} s={11.5} f={VIOLET} a="middle" m>SSH + RouterOS API</T>
+
+      {/* ══ FOOTER ══ */}
+      <rect x={500} y={1320} width={1658} height={104} rx={12} fill={PANEL} stroke={EDGE} />
+      <Section x={524} y={1350} label="Then, every 300 seconds" />
+      <T x={524} y={1376} s={13} f={BODY}>
+        The router sends Interim-Update on 1813. netlink-aaa converts the bytes to cost at that operator&apos;s weight,
+        decrements the balance and extends the lease.
+      </T>
+      <T x={524} y={1398} s={13} f={MUTE}>
+        The lease expiring on its own is what stops a router that lost power from locking a customer out of their own card.
+      </T>
+
+      <T x={44} y={1398} s={11.5} f={FAINT} m>netlinks.dev/docs</T>
+    </svg>
+  </AbsoluteFill>
+);
