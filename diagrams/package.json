@@ -4,8 +4,7 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "still": "remotion still architecture-still out/architecture.png --image-format=png",
-    "gif": "remotion render architecture out/architecture.gif --codec=gif --scale=0.68 --every-nth-frame=2",
+    "still": "remotion still architecture out/architecture.png --image-format=png",
     "studio": "remotion studio"
   },
   "dependencies": {

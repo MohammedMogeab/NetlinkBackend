@@ -36,28 +36,15 @@ sentences being true at the same time.
 
 ## The idea in one picture
 
-<div align="center">
-  <img src=".github/assets/architecture.gif" alt="NetLink architecture: a login travelling from a device through the router and RADIUS layer into the Go services and PostgreSQL" width="100%">
-</div>
-
-<div align="center"><sub>
-
-The orange path is a real login, in order. Lit cards are code in these
-repositories; dim cards are software we run.
-[High‑resolution still](.github/assets/architecture.png) ·
-[source](diagrams/) — `npm run still`, `npm run gif` ·
-[Excalidraw version](docs/public/diagrams/architecture.excalidraw)
-
-</sub></div>
+![NetLink architecture: a login travelling from a device at the hotspot, through the WireGuard tunnel and FreeRADIUS, into netlink-aaa and PostgreSQL](.github/assets/architecture.png)
 
 RADIUS is a wire format, and FreeRADIUS is very good at speaking it: reading
 packets, checking each router's shared secret, handling retransmits. It is kept
-for exactly that and nothing else — it is configured, not written, and it
-decides nothing.
+for exactly that. It is configured, not written, and it decides nothing.
 
 Every accept, reject, quota, cost and disconnect comes from `netlink-aaa`,
-which FreeRADIUS reaches over HTTP on localhost through `rlm_rest`. The seam is
-one HTTP status code:
+which FreeRADIUS reaches over HTTP on loopback through `rlm_rest`. The whole
+seam is one status code:
 
 ```
 200 → Access-Accept, with the attributes we returned
@@ -65,9 +52,12 @@ one HTTP status code:
 204 → nothing to add
 ```
 
-That boundary is the whole design. The business rules live in Go where they can
-be read, tested and changed on a branch, instead of in stored procedures that
-run on every packet and cannot be run twice.
+That boundary is the design. The business rules live in Go, where they can be
+read, tested and changed on a branch — instead of in stored procedures that run
+on every packet and cannot be run twice.
+
+The figure is generated, not drawn: the source is in [`diagrams/`](diagrams/),
+and `npm run still` rebuilds it.
 
 ## What it looks like
 
