@@ -65,6 +65,19 @@ go.sum text eol=lf
 # differ for no benefit.
 *.ps1 text eol=lf
 
+# ─── Legal text, where the bytes are the point ───────────────────────────
+#
+# A licence is quoted, diffed against the canonical text, and checked by
+# hash. Left at text=auto it becomes CRLF on a Windows checkout, which makes
+# every one of those comparisons fail for a reason nobody looks for.
+#
+# LICENSE here is the canonical Apache 2.0: 11,358 bytes, 202 lines, LF,
+# sha256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.
+# Pinned so it stays that file.
+
+LICENSE text eol=lf
+NOTICE  text eol=lf
+
 # ─── Never touched ───────────────────────────────────────────────────────
 
 *.png binary
