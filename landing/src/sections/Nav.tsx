@@ -52,6 +52,19 @@ export function Nav() {
     { to: '/distributors', label: lang === 'ar' ? 'للموزّعين' : 'Distributors', page: true },
     { to: '/coverage', label: t('nav.coverage'), page: true },
     { to: '/help', label: lang === 'ar' ? 'المساعدة' : 'Help', page: true },
+
+    // Deliberately NOT `page: true`.
+    //
+    // /docs is not a route in this app. It is a separate static site — the
+    // Fumadocs build — dropped under the same web root, exactly as the
+    // operator portal is at /operator. A <Link> would hand the path to React
+    // Router, which has no such route and would render the 404 page without
+    // ever asking the server for it.
+    //
+    // The trailing slash matters for the same reason it does in nginx: the
+    // export writes a directory per page, so /docs/ resolves to its
+    // index.html and /docs would need a redirect first.
+    { to: '/docs/', label: lang === 'ar' ? 'التوثيق' : 'Docs' },
   ];
 
   return (

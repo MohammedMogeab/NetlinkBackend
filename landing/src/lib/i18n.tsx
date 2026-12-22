@@ -163,6 +163,30 @@ const en = {
   'faq.6.a':
     'Your monthly statement breaks down to the day. You can compare it against your own router and tell us which day you disagree with.',
 
+  // "Built in the open." Rendered only when SOURCE_IS_PUBLIC is true — see
+  // src/sections/OpenSource.tsx for why that gate exists.
+  'oss.eyebrow': 'For engineers',
+  'oss.title': 'Built in the open',
+  'oss.body':
+    'The billing engine, the RADIUS service and the router provisioning are ' +
+    'open source. The documentation explains the parts that are unusual — why ' +
+    'a card’s balance is money rather than bytes, and what happens in the two ' +
+    'seconds after somebody types a code.',
+  'oss.docs': 'Read the documentation',
+  'oss.source': 'View the source',
+  'oss.c1.title': 'The whole engine',
+  'oss.c1.body':
+    'Go, PostgreSQL and a RADIUS service written as a product rather than a ' +
+    'configuration file. Run it on a laptop with one command.',
+  'oss.c2.title': 'Documented, not dumped',
+  'oss.c2.body':
+    'Concepts, architecture, the data model and the RADIUS contract — ' +
+    'including the parts that do not work yet, named as such.',
+  'oss.c3.title': 'Yours to build on',
+  'oss.c3.body':
+    'A permissive licence. Fork it, run your own network, or take the parts ' +
+    'that are useful.',
+
   'cta.title': 'Bring NetLink to your shop',
   'cta.body':
     'If you own a hotspot anywhere in Yemen, you can be on the network this week. Tell us where you are and we will take it from there.',
@@ -401,6 +425,27 @@ const ar: Record<Key, string> = {
   'faq.6.q': 'كيف أتأكد أن الغيغابايتات المحتسبة عليّ حقيقية؟',
   'faq.6.a':
     'كشفك الشهري مفصّل حتى مستوى اليوم. قارنه براوترك وأخبرنا باليوم الذي تختلف عليه.',
+
+  // المصدر المفتوح — لا يُعرَض إلا عندما يصبح المستودع عامًا فعلًا.
+  'oss.eyebrow': 'للمطوّرين',
+  'oss.title': 'مبنيّة في العلن',
+  'oss.body':
+    'محرّك الفوترة، وخدمة RADIUS، وتهيئة الراوترات — كلها مفتوحة المصدر. ' +
+    'التوثيق يشرح الأجزاء غير المألوفة: لماذا رصيد البطاقة مالٌ وليس بايتات، ' +
+    'وماذا يحدث في الثانيتين اللتين تليان كتابة الرمز.',
+  'oss.docs': 'اقرأ التوثيق',
+  'oss.source': 'اطّلع على المصدر',
+  'oss.c1.title': 'المحرّك كاملًا',
+  'oss.c1.body':
+    'Go وPostgreSQL وخدمة RADIUS مكتوبة كمُنتَج لا كملف إعدادات. ' +
+    'شغّلها على جهازك بأمر واحد.',
+  'oss.c2.title': 'موثّقة، لا مُلقاة',
+  'oss.c2.body':
+    'المفاهيم والبنية ونموذج البيانات وعقد RADIUS — ' +
+    'بما في ذلك ما لا يعمل بعد، مذكورًا باسمه.',
+  'oss.c3.title': 'لك أن تبني عليها',
+  'oss.c3.body':
+    'رخصة متسامحة. انسخها، أو شغّل شبكتك الخاصة، أو خذ ما يفيدك منها.',
 
   'cta.title': 'انضم بشبكتك إلى نت لينك',
   'cta.body':
