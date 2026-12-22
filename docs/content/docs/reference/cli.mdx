@@ -1,0 +1,109 @@
+---
+title: Command line
+description: netlinkctl for everything a team member does, and the two tools that stay on the server because they cannot be anything else.
+---
+
+## `netlinkctl`
+
+The team's tool. It talks to the HTTP API, so it runs anywhere and needs
+nothing but itself — deliberately stdlib-only, cross-compiled for five
+platforms, because it lands on laptops that have never had Go installed.
+
+```bash
+netlinkctl login -phone +967771234567 -password …
+```
+
+### Operators and pricing
+
+```bash
+netlinkctl operator add   -name "Al-Noor Internet" [-rate-minor-per-gb 15000]
+netlinkctl operator list
+netlinkctl operator set   -id <id> [-status active] [-name …]
+netlinkctl operator rate  -id <id> -minor-per-gb 15000 [-from 2026-10-01]
+netlinkctl operator rates -id <id>
+```
+
+`-minor-per-gb` is minor units per 10⁹ bytes. 150 YER/GB is `15000`, not `150`.
+
+### Sites and routers
+
+```bash
+netlinkctl site add       -operator <id> -name "Main branch" -city Sanaa
+netlinkctl site list      [-operator <id>]
+
+netlinkctl router add     -site <id> -name Counter -nas nl-sanaa-01 …
+netlinkctl router confirm -id <id> -key <public key>
+netlinkctl router golive  -id <id>
+netlinkctl router list    [-operator <id>] [-site <id>] [-status live]
+netlinkctl router show    -id <id>
+```
+
+The order is fixed: **operator → site → router → script → key → live.** See
+[Router provisioning](/docs/architecture/provisioning).
+
+### Packages
+
+```bash
+netlinkctl package add    -name-ar "١ غيغا" [-name-en "1 GB"] -price 150000 \
+                          -days 30 [-data-gb 1] [-hours 5] \
+                          [-up-mbps 2] [-down-mbps 4] [-idle-minutes 30]
+netlinkctl package list   [-all]
+netlinkctl package retire -id <id>
+```
+
+`-price` is minor units. Omit a limit to make it unlimited — do not pass zero.
+
+### Statements
+
+```bash
+netlinkctl statement preview -operator <id> [-period 2026-09] [-lines]
+netlinkctl statement issue   -operator <id> [-period 2026-09] [-note …]
+netlinkctl statement list    [-operator <id>]
+netlinkctl statement show    -id <id>
+netlinkctl statement status  -id <id> -status paid
+netlinkctl statement claim   -id <id> -gb 1483.22 -amount-minor 22248300
+```
+
+<Callout type="info">
+Do not run a statement on the 1st. Late packets are still arriving for the
+month that just ended; the 2nd or 3rd gives a settled number.
+</Callout>
+
+`claim` records what the operator says they are owed, so a disagreement has both
+figures side by side rather than one.
+
+### Staff and audit
+
+```bash
+netlinkctl staff add  -phone +967… -name "…" -password … [-role admin]
+
+netlinkctl audit tail   [-target <id>] [-action router.enrolled] [-limit 50]
+netlinkctl audit verify
+```
+
+`audit verify` walks the hash chain. Worth running after any restore from
+backup — see [The audit log](/docs/architecture/audit-log).
+
+## The two that stay on the server
+
+**`netlink-provision sync`** runs there, on a timer, because it writes
+`/etc/wireguard/wg-netlink.conf` and `clients.conf` and reloads two services —
+none of which an API process can or should be able to do.
+
+**`netlink-admin`** creates the first admin login, because creating a login
+through the API requires a login. It is the bootstrap, and nothing else.
+
+Everything else belongs in `netlinkctl`.
+
+## A note on `--confirm`
+
+Anything that changes routers is a **dry run by default**. `--confirm` is
+always required, and bulk operations take a batch size:
+
+```bash
+netlinkctl router apply R3 --confirm
+netlinkctl router apply --all --confirm --batch-size 10
+```
+
+So you never change five hundred routers by accident, and a bad config reaches
+ten of them rather than the fleet.

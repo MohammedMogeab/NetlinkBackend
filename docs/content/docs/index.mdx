@@ -1,0 +1,80 @@
+---
+title: Documentation
+description: One prepaid code that works at every hotspot in the network, on one shared balance — and the billing system that makes that possible when every hotspot costs a different amount to serve.
+---
+
+NetLink joins independent Wi-Fi hotspots into one network. The idea fits in a
+sentence:
+
+> A customer buys **one code**. It works at **any hotspot** in the network, on
+> **one shared balance**.
+
+The hotspots are not owned by NetLink. They belong to small operators — a shop,
+a tower, a neighbourhood ISP — who sell NetLink bandwidth and are paid for what
+their routers serve. Each one charges a different wholesale price.
+
+That last fact is why this system exists in the shape it does, and it is the
+thing to understand before anything else.
+
+## The problem nobody else's billing system solves
+
+A prepaid card says **1 GB**. If one operator charges you 142 rials per
+gigabyte and another charges 340, then "1 GB" cannot mean a thousand megabytes
+of traffic. At the expensive operator it would cost you more to serve than the
+customer paid.
+
+So in NetLink a card's balance is **money, not bytes**:
+
+```
+standard                   150 YER/GB   →  a 1 GB card serves 1000 MB
+a cheap operator           142 YER/GB   →  a 1 GB card serves 1056 MB
+an expensive operator      340 YER/GB   →  a 1 GB card serves  441 MB
+```
+
+The customer is never shown a confusing number. They bought 150 rials of
+internet and that is what they get, wherever they stand. The arithmetic that
+makes this work is one small file and is documented in
+[Cost weighting](/docs/concepts/cost-weighting) — start there if you only read
+one page.
+
+## What is in the box
+
+<Cards>
+  <Card title="Concepts" href="/docs/concepts" description="Cards, packages, operators, entitlements, sessions — the domain, and the words this project uses for it." />
+  <Card title="How it works" href="/docs/architecture" description="The services, what happens in the two seconds after a code is typed, and how a router is enrolled." />
+  <Card title="Guides" href="/docs/guides/running-locally" description="Run the whole thing on your laptop with one command." />
+  <Card title="Reference" href="/docs/reference/data-model" description="Tables, RADIUS attributes, the CLI and the HTTP API." />
+</Cards>
+
+## The pieces
+
+| Piece | What it is |
+|---|---|
+| `netlink-aaa` | The brain FreeRADIUS asks. Decides every login, counts every byte. |
+| `netlink-api` | The HTTP server the phone app and the dashboards talk to. |
+| `netlink-jobs` | Everything on a timer: expiring cards, reaping dead sessions, router liveness. |
+| `netlink-provision` | Enrols routers, generates their RouterOS config, writes the server's WireGuard side. |
+| `netlinkctl` / `netlink-admin` | The command line for the team. |
+| Admin dashboard | React. Operators, sites, routers, packages, orders, the audit log. |
+| Operator portal | What an operator sees about their own routers and earnings. |
+| Phone app | React Native. Buy a code, see the balance, see which hotspot is serving you. |
+
+PostgreSQL with TimescaleDB underneath, FreeRADIUS in front of `netlink-aaa`,
+and WireGuard between the server and every router.
+
+## Where it runs
+
+Routers are MikroTik, running RouterOS 7, in shops with unreliable power and
+worse uplinks. Customers are in Yemen. Payment is cash through local agents,
+not cards.
+
+Almost every assumption in a Western RADIUS tutorial is wrong here, and most of
+the design decisions in these docs are a response to that rather than to
+anything in a textbook. Where a decision looks strange, the page usually
+explains what broke before it was made that way.
+
+## Status
+
+Pre-launch. The server side runs on a staging environment, the phone app is in
+closed testing, and routers are test units rather than shops. Pages that
+describe something not yet proven in production say so.

@@ -1,0 +1,136 @@
+---
+title: RADIUS attributes
+description: Exactly what NetLink reads from a request and sends in a reply, and the rule behind each one — including the three cases where sending zero would cut a customer off.
+---
+
+`netlink-aaa` speaks JSON to FreeRADIUS, which translates to and from RADIUS.
+This page is the contract.
+
+## Read from the request
+
+| Attribute | Used for |
+|---|---|
+| `User-Name` | The code. May carry the realm (`…@nl`). |
+| `User-Password` | The code again — PAP, no separate password |
+| `NAS-Identifier` | Which router |
+| `NAS-IP-Address` | Logged; not trusted for identity |
+| `Calling-Station-Id` | The device MAC |
+| `Called-Station-Id` | The SSID |
+
+<Callout type="info">
+With PAP the code arrives in `User-Password`. Some portals put it only in the
+username. Either works, because there is no separate password — the code *is*
+the credential.
+</Callout>
+
+The **realm** gets the request to the right RADIUS server and is then ignored.
+One code works at every hotspot, so nothing downstream selects on it.
+
+## Sent on accept
+
+```json
+{
+  "control:Auth-Type":            "Accept",
+  "reply:Session-Timeout":        14400,
+  "reply:Acct-Interim-Interval":  300,
+  "reply:Mikrotik-Rate-Limit":    "2M/4M",
+  "reply:Mikrotik-Total-Limit":   999999488
+}
+```
+
+### `Session-Timeout`
+
+**The smallest of everything that could end the session**, not the package's
+own setting.
+
+The router must come back to us before any limit is passed, so that we get the
+chance to say no. A card with 40 minutes of connected time left does not get a
+four-hour session.
+
+### `Acct-Interim-Interval`
+
+300 seconds. The heartbeat every other timeout is measured against — see
+[Accounting](/docs/architecture/accounting).
+
+### `Mikrotik-Rate-Limit`
+
+`"upload/download"`, e.g. `"2M/4M"`, from the card's balance snapshot.
+
+### `Idle-Timeout`
+
+**Only sent when the package asks for one.** Mainly the time-based packages,
+where a customer who walks away would otherwise drain their hours for nothing.
+
+### `Mikrotik-Total-Limit` and `-Gigawords`
+
+32-bit, so a quota above 4 GiB does not fit and is split across the two.
+
+<Callout type="warn">
+**Both halves are sent, or neither.** And neither is correct for an unlimited
+package — sending a zero would tell the router the customer has no data at all
+and cut them off instantly.
+
+The same rule applies to a zero data limit anywhere: absent means unlimited,
+zero means nothing.
+</Callout>
+
+<Callout type="error">
+This attribute currently carries the **unweighted** balance, so at an expensive
+operator the router is told the customer may use more real bytes than their
+balance covers. Known gap, quantified on the
+[Accounting](/docs/architecture/accounting#the-open-gap) page.
+</Callout>
+
+## Sent on reject
+
+An `Access-Reject`, with the reason in `X-NetLink-Reason` for the log:
+
+```
+unknown_code   card_disabled    card_replaced    card_expired
+no_data_left   no_time_left     validity_over    in_use_elsewhere
+package_inactive
+```
+
+The customer sees a message chosen by the portal; the reason is for support,
+so "why did my code stop working" has an answer rather than a guess.
+
+## Accounting
+
+| Attribute | Note |
+|---|---|
+| `Acct-Status-Type` | Start, Interim-Update, Stop |
+| `Acct-Session-Id` | Unique per session **per router** |
+| `Acct-Input-Octets` | Low 32 bits |
+| `Acct-Input-Gigawords` | How many times it wrapped |
+| `Acct-Output-Octets` | Low 32 bits |
+| `Acct-Output-Gigawords` | How many times it wrapped |
+| `Acct-Session-Time` | Seconds |
+| `Acct-Terminate-Cause` | Why it ended |
+
+<Callout type="warn">
+**Always read the Gigawords.** The true figure is
+`gigawords × 2³² + octets`. Reading only the octets undercounts every session
+over 4 GB, always in the customer's favour, and nothing looks broken until the
+month's numbers do not add up.
+</Callout>
+
+`Acct-Terminate-Cause` is stored as sent. An empty value in the database
+usually means the router sent none, not that the column is broken — worth
+checking before investigating further.
+
+### `Accounting-On` / `Accounting-Off`
+
+A router announcing that it has restarted. **Currently ignored**, which means
+its orphaned sessions are closed by the reaper on a timer rather than
+immediately. Open item.
+
+## Disconnect (CoA)
+
+`internal/coa` sends Disconnect-Request over the WireGuard tunnel, drained on a
+timer, with the attempt and result recorded on the session row.
+
+<Callout type="error">
+This has **never once succeeded** in this deployment. Of the few ever
+requested, one was attempted and returned `unreachable`. Treat any claim that
+the server can cut off a live session as unproven.
+</Callout>

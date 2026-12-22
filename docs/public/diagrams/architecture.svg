@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 520" width="880" height="520" font-family="Inter, system-ui, sans-serif" role="img" aria-labelledby="arch-title arch-desc">
+  <style>
+    @media (prefers-color-scheme: light) {
+      :root {
+        --d-base:    #ffffff;
+        --d-surface: #ffffff;
+        --d-raised:  #faf9f8;
+        --d-border:  #00000022;
+        --d-ink:     #121212;
+        --d-muted:   #5b5b5b;
+        --d-faint:   #8a8a8a;
+        --d-line:    #9a9a9a;
+      }
+    }
+  </style>
+
+  <title id="arch-title">NetLink system architecture</title>
+  <desc id="arch-desc">A customer device connects to a MikroTik router, which asks FreeRADIUS, which asks netlink-aaa. The phone app and dashboards talk to netlink-api. netlink-jobs runs scheduled work. All three read one PostgreSQL database. netlink-provision writes router configuration over WireGuard.</desc>
+
+  <style>
+    .box   { fill: var(--d-surface, #121212); stroke: var(--d-border, #ffffff29); stroke-width: 1.5; rx: 10; }
+    .core  { fill: var(--d-raised, #1c1c1e); stroke: #ff6b2c; stroke-width: 2; }
+    .db    { fill: var(--d-raised, #1c1c1e); stroke: #ffb627; stroke-width: 2; }
+    .edge  { fill: var(--d-base, #0000001a); stroke: var(--d-border, #ffffff29); stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .t     { fill: var(--d-ink, #ffffff); font-size: 13px; font-weight: 600; }
+    .s     { fill: var(--d-muted, #9e9e9e); font-size: 11px; }
+    .lbl   { fill: var(--d-muted, #9e9e9e); font-size: 10.5px; }
+    .ln    { stroke: var(--d-line, #6b6b6b); stroke-width: 1.6; fill: none; }
+    .ln-hot{ stroke: #ff6b2c; stroke-width: 2.2; fill: none; }
+    .grp   { fill: none; stroke: var(--d-border, #ffffff1a); stroke-width: 1; stroke-dasharray: 3 4; rx: 12; }
+    .grpt  { fill: var(--d-faint, #6b6b6b); font-size: 10px; letter-spacing: .08em; }
+  </style>
+
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--d-line, #6b6b6b)"/>
+    </marker>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#ff6b2c"/>
+    </marker>
+  </defs>
+
+  <!-- ── in the shop ───────────────────────────────────────────── -->
+  <rect class="grp" x="16" y="40" width="200" height="200"/>
+  <text class="grpt" x="30" y="60">IN THE SHOP</text>
+
+  <rect class="box" x="40" y="76" width="152" height="52" rx="10"/>
+  <text class="t" x="56" y="98">Customer device</text>
+  <text class="s" x="56" y="115">phone, laptop</text>
+
+  <rect class="box" x="40" y="164" width="152" height="52" rx="10"/>
+  <text class="t" x="56" y="186">MikroTik router</text>
+  <text class="s" x="56" y="203">RouterOS 7, hotspot</text>
+
+  <line class="ln" x1="116" y1="128" x2="116" y2="160" marker-end="url(#a)"/>
+  <text class="lbl" x="124" y="149">captive portal</text>
+
+  <!-- ── the server ────────────────────────────────────────────── -->
+  <rect class="grp" x="248" y="40" width="384" height="416"/>
+  <text class="grpt" x="262" y="60">THE SERVER</text>
+
+  <rect class="box" x="272" y="76" width="150" height="48" rx="10"/>
+  <text class="t" x="288" y="98">FreeRADIUS</text>
+  <text class="s" x="288" y="114">protocol only</text>
+
+  <rect class="core" x="272" y="152" width="150" height="56" rx="10"/>
+  <text class="t" x="288" y="176">netlink-aaa</text>
+  <text class="s" x="288" y="193">every login decision</text>
+
+  <rect class="box" x="458" y="152" width="150" height="56" rx="10"/>
+  <text class="t" x="474" y="176">netlink-api</text>
+  <text class="s" x="474" y="193">app + dashboards</text>
+
+  <rect class="box" x="458" y="76" width="150" height="48" rx="10"/>
+  <text class="t" x="474" y="98">netlink-jobs</text>
+  <text class="s" x="474" y="114">timers, retries</text>
+
+  <rect class="box" x="272" y="240" width="150" height="48" rx="10"/>
+  <text class="t" x="288" y="262">netlink-provision</text>
+  <text class="s" x="288" y="278">router config</text>
+
+  <rect class="db" x="334" y="340" width="212" height="72" rx="10"/>
+  <text class="t" x="354" y="366">PostgreSQL + TimescaleDB</text>
+  <text class="s" x="354" y="384">one database, one transaction</text>
+  <text class="s" x="354" y="399">boundary — the audit log needs it</text>
+
+  <!-- shop → server -->
+  <line class="ln" x1="192" y1="190" x2="268" y2="110" marker-end="url(#a)"/>
+  <text class="lbl" x="196" y="140">RADIUS</text>
+
+  <!-- freeradius → aaa -->
+  <line class="ln-hot" x1="347" y1="124" x2="347" y2="148" marker-end="url(#ah)"/>
+  <text class="lbl" x="355" y="141">HTTP</text>
+
+  <!-- services → db -->
+  <path class="ln-hot" d="M347 208 L347 300 Q347 340 400 340" marker-end="url(#ah)"/>
+  <path class="ln" d="M533 208 L533 300 Q533 340 480 340" marker-end="url(#a)"/>
+  <path class="ln" d="M608 100 Q640 100 640 300 Q640 376 550 376" marker-end="url(#a)"/>
+  <path class="ln" d="M347 288 L347 330" marker-end="url(#a)" opacity="0"/>
+
+  <!-- provision → router, over wireguard -->
+  <path class="ln" d="M268 258 Q224 250 200 228" marker-end="url(#a)"/>
+  <text class="lbl" x="206" y="276">WireGuard</text>
+
+  <!-- ── clients ───────────────────────────────────────────────── -->
+  <rect class="grp" x="664" y="40" width="200" height="200"/>
+  <text class="grpt" x="678" y="60">CLIENTS</text>
+
+  <rect class="box" x="688" y="76" width="152" height="46" rx="10"/>
+  <text class="t" x="704" y="96">Phone app</text>
+  <text class="s" x="704" y="112">React Native</text>
+
+  <rect class="box" x="688" y="136" width="152" height="46" rx="10"/>
+  <text class="t" x="704" y="156">Admin dashboard</text>
+  <text class="s" x="704" y="172">the team</text>
+
+  <rect class="box" x="688" y="196" width="152" height="40" rx="10"/>
+  <text class="t" x="704" y="221">Operator portal</text>
+
+  <line class="ln" x1="684" y1="99" x2="616" y2="170" marker-end="url(#a)"/>
+  <line class="ln" x1="684" y1="159" x2="616" y2="178" marker-end="url(#a)"/>
+  <line class="ln" x1="684" y1="214" x2="616" y2="190" marker-end="url(#a)"/>
+
+  <!-- legend -->
+  <line class="ln-hot" x1="40" y1="480" x2="76" y2="480"/>
+  <text class="s" x="84" y="484">the hot path — runs on every login</text>
+  <line class="ln" x1="330" y1="480" x2="366" y2="480"/>
+  <text class="s" x="374" y="484">everything else</text>
+</svg>

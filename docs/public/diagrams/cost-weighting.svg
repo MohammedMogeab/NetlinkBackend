@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 420" width="860" height="420" font-family="Inter, system-ui, sans-serif" role="img" aria-labelledby="cw-title cw-desc">
+  <style>
+    @media (prefers-color-scheme: light) {
+      :root {
+        --d-base:    #ffffff;
+        --d-surface: #ffffff;
+        --d-raised:  #faf9f8;
+        --d-border:  #00000022;
+        --d-ink:     #121212;
+        --d-muted:   #5b5b5b;
+        --d-faint:   #8a8a8a;
+        --d-line:    #9a9a9a;
+      }
+    }
+  </style>
+
+  <title id="cw-title">How one balance becomes different amounts of data</title>
+  <desc id="cw-desc">A card holding 150 rials of balance is converted into real megabytes by dividing by each operator's cost weight. At 142 rials per gigabyte the weight is 0.9466 and the card serves 1056 megabytes. At 150 the weight is 1.0 and it serves 1000. At 340 the weight is 2.2666 and it serves 441.</desc>
+
+  <style>
+    .card  { fill: var(--d-raised, #1c1c1e); stroke: #ffb627; stroke-width: 2; }
+    .op    { fill: var(--d-surface, #121212); stroke: var(--d-border, #ffffff29); stroke-width: 1.5; }
+    .t     { fill: var(--d-ink, #ffffff); font-size: 13px; font-weight: 600; }
+    .big   { fill: var(--d-ink, #ffffff); font-size: 22px; font-weight: 700; }
+    .s     { fill: var(--d-muted, #9e9e9e); font-size: 11.5px; }
+    .lbl   { fill: var(--d-muted, #9e9e9e); font-size: 11px; }
+    .ln    { stroke: var(--d-line, #6b6b6b); stroke-width: 1.6; fill: none; }
+    .mono  { font-family: ui-monospace, "Cascadia Code", monospace; font-size: 12px; fill: var(--d-muted, #9e9e9e); }
+  </style>
+
+  <defs>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--d-line, #6b6b6b)"/>
+    </marker>
+    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffb627"/>
+      <stop offset="50%" stop-color="#ff6b2c"/>
+      <stop offset="100%" stop-color="#f0400e"/>
+    </linearGradient>
+  </defs>
+
+  <!-- the card -->
+  <rect class="card" x="28" y="150" width="190" height="104" rx="14"/>
+  <text class="s" x="48" y="178">ONE CARD, ONE BALANCE</text>
+  <text class="big" x="48" y="212" fill="url(#brand)">150.00 YER</text>
+  <text class="s" x="48" y="234">not "1 GB" — money</text>
+
+  <!-- the divider -->
+  <text class="mono" x="248" y="196">real bytes =</text>
+  <text class="mono" x="248" y="214">balance ÷ weight</text>
+  <line class="ln" x1="222" y1="202" x2="242" y2="202"/>
+
+  <!-- three operators -->
+  <g>
+    <rect class="op" x="400" y="48" width="430" height="86" rx="12"/>
+    <text class="t" x="422" y="76">Mujeeb Net</text>
+    <text class="s" x="422" y="95">142 YER per GB — cheaper than standard</text>
+    <text class="mono" x="422" y="118">weight 9466  (0.9466)</text>
+    <text class="big" x="690" y="98" fill="#22c55e">1056 MB</text>
+    <line class="ln" x1="378" y1="190" x2="396" y2="104" marker-end="url(#b)"/>
+  </g>
+
+  <g>
+    <rect class="op" x="400" y="152" width="430" height="86" rx="12"/>
+    <text class="t" x="422" y="180">Standard</text>
+    <text class="s" x="422" y="199">150 YER per GB — what the balance is measured in</text>
+    <text class="mono" x="422" y="222">weight 10000 (1.0)</text>
+    <text class="big" x="690" y="202">1000 MB</text>
+    <line class="ln" x1="378" y1="200" x2="396" y2="200" marker-end="url(#b)"/>
+  </g>
+
+  <g>
+    <rect class="op" x="400" y="256" width="430" height="86" rx="12"/>
+    <text class="t" x="422" y="284">Mansour Net</text>
+    <text class="s" x="422" y="303">340 YER per GB — expensive coverage</text>
+    <text class="mono" x="422" y="326">weight 22666 (2.2666)</text>
+    <text class="big" x="704" y="306" fill="#f59e0b">441 MB</text>
+    <line class="ln" x1="378" y1="212" x2="396" y2="300" marker-end="url(#b)"/>
+  </g>
+
+  <text class="lbl" x="28" y="300">The customer bought 150 rials of internet.</text>
+  <text class="lbl" x="28" y="320">That is what they get, wherever they stand —</text>
+  <text class="lbl" x="28" y="340">it simply stretches further in a cheaper shop.</text>
+
+  <text class="s" x="400" y="372">Operator names are invented. Weights are basis points, where 10000 is 1.0.</text>
+</svg>

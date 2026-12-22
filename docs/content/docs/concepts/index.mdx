@@ -1,0 +1,82 @@
+---
+title: The domain
+description: The eight words this project uses, what each one means, and which of them is the source of truth when two disagree.
+---
+
+Most confusion in this codebase comes from two words that sound like synonyms
+and are not. This page is the glossary; each entry links to the page that goes
+deeper.
+
+## The eight words
+
+| Word | What it is |
+|---|---|
+| **Operator** | A business that owns hotspots and sells NetLink bandwidth. Carries a rate and a cost weight. |
+| **Site** | One physical location belonging to an operator. |
+| **Router** | One MikroTik box at a site. Has a NAS identifier and a WireGuard peer. |
+| **Package** | What is on sale: a price, limits, speeds, validity. |
+| **Card** | What a customer bought. Carries a code, a status and dates. |
+| **Code** | The fifteen characters the customer types. Sealed; never stored in the clear. |
+| **Entitlement** | What was granted to a card, per purchase. The record of the deal. |
+| **Balance** | What is left, right now. One row, updated as bytes arrive. |
+
+## Card, balance, entitlement — the three that get confused
+
+This is worth getting straight, because every billing bug so far has lived in
+the gap between them.
+
+```
+packages            what is on sale today         — may be edited, may be retired
+  ↓ (bought)
+card_entitlements   what this customer bought     — append-only, the deal
+  ↓ (snapshotted)
+card_balances       what is left of it            — one row, hot path
+  ↓ (counted)
+sessions            what the routers reported
+```
+
+**A package is not what a customer holds.** Editing a package must not change
+cards already sold — their data, time, speeds and timeouts were copied onto
+`card_balances` at purchase, and the login reads the copy. A customer keeps
+exactly what they paid for, which is the only behaviour that survives being
+explained to them.
+
+**An entitlement is the truth about the deal.** When a customer buys a custom
+package — their own size and their own number of days — there is no package row
+describing it. Every custom card points at one shared placeholder package, and
+what was actually bought lives in `card_entitlements`. Reading the placeholder
+instead of the entitlement is precisely how
+[a card sold with seven days was activated with one](/docs/concepts/entitlements).
+
+**A balance is a cache with a job.** It exists so that login is O(1) instead of
+getting slower every month. Reconstructing it by summing `usage_events` is
+possible and is what the reconciliation script does, but nothing on the hot
+path does it.
+
+## Where each one is decided
+
+| Question | Answered by | Not by |
+|---|---|---|
+| What may I buy? | `packages` | — |
+| What did I buy? | `card_entitlements` | `packages` |
+| What is left? | `card_balances` | summing sessions |
+| How long does it live? | `expires_at`, else the entitlement, else the package | the package alone |
+| What does a byte cost here? | `operators.cost_weight_bps` | the rate table, on the hot path |
+| Who changed this? | `audit_log` | a log file |
+
+## Money
+
+All money is stored in **minor units** — integers, hundredths of a Yemeni
+rial. There are no floats anywhere near a price. A gigabyte means
+**1,000,000,000 bytes**, not 2³⁰, because that is what the operator agreements
+say; the 7.4% difference between the two is real money and is reckoned in the
+direction the contract uses.
+
+<Cards>
+  <Card title="Cards and codes" href="/docs/concepts/cards-and-codes" description="Status, sealing, realms, and why a code is a credential." />
+  <Card title="Packages" href="/docs/concepts/packages" description="Limits, validity, speeds, and what editing one does not change." />
+  <Card title="Operators and rates" href="/docs/concepts/operators-and-rates" description="Effective-dated wholesale pricing." />
+  <Card title="Cost weighting" href="/docs/concepts/cost-weighting" description="Why the balance is money. Start here." />
+  <Card title="Entitlements" href="/docs/concepts/entitlements" description="Custom packages, top-ups, and the record of the deal." />
+  <Card title="Sessions and leases" href="/docs/concepts/sessions-and-leases" description="One card, one place at a time." />
+</Cards>

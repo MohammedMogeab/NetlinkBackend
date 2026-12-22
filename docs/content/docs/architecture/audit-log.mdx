@@ -1,0 +1,97 @@
+---
+title: The audit log
+description: Every change the team makes, written in the same transaction as the change itself, in a hash chain that detects a deleted or edited row.
+---
+
+Every change a team member makes is recorded: who, what, when, why — and the
+value before as well as after.
+
+```sql
+audit_log (
+  id, actor_id, actor_type, action,
+  target_type, target_id,
+  before jsonb, after jsonb, reason,
+  at, prev_hash bytea, hash bytea NOT NULL
+)
+```
+
+## Written in the same transaction
+
+This is the property that makes it worth having. The audit entry and the change
+it describes commit together or neither does.
+
+There is no change without a record, and no record of a change that did not
+happen. A log file written after a successful commit cannot promise either.
+
+It is also why there is one database rather than one per service: the
+transaction boundary has to contain both.
+
+## The hash chain
+
+Each row carries `prev_hash` and `hash`. `hash` is computed over the row's own
+contents plus the previous row's hash, so the rows form a chain.
+
+Deleting a row, or editing one, breaks it. `Verify` walks the chain and reports
+the first break and what kind:
+
+```
+prev_hash does not match the row before it
+hash does not follow from this row's contents
+```
+
+<Callout type="info">
+This does not make the log tamper-**proof** — somebody with database access
+could recompute the whole chain. It makes it tamper-**evident**, which is the
+achievable property, and the one that matters when the question is "did
+somebody quietly change a price last March".
+</Callout>
+
+## Why one row per change, not two
+
+`audit.Log` cannot safely write two rows in one transaction, and the reason is
+worth knowing before you try.
+
+`at` comes from `now()`, which in PostgreSQL is the **transaction's** start
+time and therefore identical for both rows. The chain orders by `(at, id)`, and
+`id` is a random UUIDv4 — so insertion order and verification order disagree at
+random, and `Verify` reports the chain as broken.
+
+So an operation that both creates something and sets a price records **one**
+row describing both. That is also the more honest record: the price was part of
+creating this operator, not a separate decision. A later change to it is its own
+row, in its own transaction.
+
+## The reason field
+
+Most admin writes accept an `X-Reason` header, stored alongside. It is how a
+number gets an explanation attached:
+
+> *"Mistyped rate corrected: 150 minor (1.50 YER/GB) was entered where 150
+> YER/GB was meant. No router and no traffic ever at this operator."*
+
+A number without that sentence is a mystery in six months.
+
+## What is recorded
+
+Operators, sites, routers, packages, prices, the billing policy, staff roles
+and logins, order settlement, card suspension and rotation, and retirement.
+
+Reads are not recorded. It is a log of changes, not an access log.
+
+## Verifying it
+
+```bash
+netlinkctl audit verify
+```
+
+Worth running after any restore from backup, and after anything that touched the
+database directly. A chain that verifies is evidence; a chain nobody ever checks
+is decoration.
+
+<Callout type="warn">
+Never write an audit row by hand in SQL. A hand-written row will not have a
+valid `hash`, and `Verify` will report a break at that point forever. If a
+correction has to be made directly in the database, make it **without** an
+audit row and record the fact elsewhere — a missing entry is a gap, a forged
+one destroys the chain's only guarantee.
+</Callout>

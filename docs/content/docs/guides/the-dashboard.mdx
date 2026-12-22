@@ -1,0 +1,154 @@
+---
+title: The system, running
+description: What NetLink looks like once it is up — the team dashboard on a seeded database, and how these screenshots were produced so you can reproduce them.
+---
+
+Everything on this page is a real screenshot of this repository running on a
+laptop, against a database seeded by `internal/devseed`. No mock-ups, and no
+customer data — the seed invents its own operators, sites and cards.
+
+<Callout type="info">
+The dashboard is **Arabic-first**, so it reads right to left. That is not a
+localisation layer bolted on top; it is the default, and a layout that only
+works left to right is treated as a bug.
+</Callout>
+
+## Signing in
+
+<Figure
+  src="screenshots/dash-login.png"
+  alt="The NetLink dashboard sign-in screen, dark with the brand gradient on the wordmark, asking for a phone number and password."
+/>
+
+Staff sign in with a phone number. The token minted here carries the
+`console` **audience**, which is what lets it reach `/v1/admin/` at all — a
+token from the phone app never can, whatever role is on it. See
+[HTTP API](/docs/reference/http-api#audience-is-not-role).
+
+## Overview
+
+<Figure
+  src="screenshots/dash-overview.png"
+  alt="The overview screen: four tiles showing live routers, pending registrations, operators and packages, above a list of recent audit entries such as operator.rate_set and operator.statement_issued."
+/>
+
+Built to answer one question: **is there anything that needs a person today?**
+Four numbers, then the list of things to act on. The activity list underneath
+is the [audit log](/docs/architecture/audit-log) — every entry is a change
+somebody made, with who and when.
+
+## Operators
+
+<Figure
+  src="screenshots/dash-operators.png"
+  alt="The operators table showing one operator with its cost per gigabyte, status, and counts of sites and routers, with actions to edit, set the cost per GB, and open its portal account."
+/>
+
+The businesses that own the hotspots, each with the wholesale price agreed
+with them. **Cost per GB is the number that drives everything else** — change
+it and every customer's balance at that operator starts draining at a
+different rate, which is why it has its own dialog, its own audit entry and a
+guard against agreeing a rate above what any package sells a gigabyte for.
+
+See [Operators and rates](/docs/concepts/operators-and-rates) and
+[Cost weighting](/docs/concepts/cost-weighting).
+
+## Packages
+
+<Figure
+  src="screenshots/dash-packages.png"
+  alt="The packages screen, listing what is on sale with price, limits and validity, and the per-operator table showing what a megabyte costs at each operator."
+/>
+
+What is on sale. The screen also carries the **standard rate** — what a
+gigabyte is reckoned to cost — because that single number decides every
+operator's weight. Typing it here recomputes all of them, in one transaction.
+
+## Routers
+
+<Figure
+  src="screenshots/dash-routers.png"
+  alt="The routers list showing each router's name, NAS identifier, site, status and when it was last seen."
+/>
+
+Every box in every shop, with its NAS identifier and when it was last heard
+from. `last_seen_at` is **measured**, not asserted — for a long time two
+liveness columns existed and nothing ever wrote to them, so the dashboard
+showed "live" because somebody had typed it.
+
+## Finance
+
+<Figure
+  src="screenshots/dash-finance.png"
+  alt="The finance screen showing monthly totals, cost by operator and margin per package."
+/>
+
+What was served, what it cost, and what it sold for. A package whose cost per
+gigabyte is above its price loses money every time somebody uses it, and this
+screen says so in words rather than leaving it to be noticed.
+
+## The audit log
+
+<Figure
+  src="screenshots/dash-audit.png"
+  alt="The audit log, newest first, each row showing the action, the actor, the time and the before and after values."
+/>
+
+Admin only. Every change, with who, what, when, why — and the value before as
+well as after. Written in the **same transaction** as the change it describes,
+and hash-chained so a deleted or edited row is detectable.
+
+## Reproducing all of this
+
+```bash
+# 1 · a database
+docker run -d --name netlink-db \
+  -e POSTGRES_PASSWORD=devonly -e POSTGRES_DB=netlink \
+  -p 127.0.0.1:5432:5432 timescale/timescaledb:latest-pg17
+
+# 2 · schema and realistic data. The seed is a test, so it runs as one.
+export TEST_DATABASE_URL='postgres://postgres:devonly@localhost:5432/netlink?sslmode=disable'
+DEV_SEED=1 go test ./internal/devseed/ -run TestDevSeed -count=1 -v
+```
+
+The seed prints the logins it created. It also writes about 7,000 usage events
+and three monthly statements, so the finance screens have something real to
+show rather than empty states.
+
+```bash
+# 3 · the API
+K=0000000000000000000000000000000000000000000000000000000000000000
+DATABASE_URL='postgres://postgres:devonly@localhost:5432/netlink?sslmode=disable' \
+CODE_KEY=$K CODE_VAULT_KEY=$K TOKEN_KEY=$K OTP_KEY=$K CODE_HMAC_KEY=$K \
+LISTEN=127.0.0.1:4000 ENV=dev DEFAULT_REALM=nl \
+go run ./cmd/netlink-api
+
+# 4 · the dashboard, proxying /v1 to it
+cd web && NETLINK_API=http://127.0.0.1:4000 npm run dev
+```
+
+<Callout type="warn">
+Those are all-zero development keys. They are fine on a laptop and must never
+appear anywhere else — in production every one of them comes from an encrypted
+store and is never written to the database or to a log line.
+
+Note also that `netlink-api` refuses to start if `PROVISION_VAULT_KEY` is set
+without `WG_SERVER_PUBLIC_KEY`. Leave both unset locally unless you are
+working on router provisioning.
+</Callout>
+
+## A login, without a router
+
+The point of a local setup is being able to get a **real** decision:
+
+```bash
+curl -s -X POST http://127.0.0.1:8090/radius/authorize \
+  -H 'Content-Type: application/json' \
+  -d '{"User-Name":"NLAHMED00000000","User-Password":"NLAHMED00000000",
+       "NAS-Identifier":"nl-local-1","NAS-IP-Address":"10.77.0.9",
+       "Calling-Station-Id":"AA:BB:CC:DD:EE:01","Called-Station-Id":"netlink"}'
+```
+
+And when you want a real router too, there is
+[a RouterOS box in Docker](/docs/guides/first-router) with a working captive
+portal.

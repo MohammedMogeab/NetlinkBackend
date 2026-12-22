@@ -1,0 +1,125 @@
+---
+title: Contributing
+description: What this project asks of a change — including the two conventions that look like style and are not, and the kind of commit message it expects.
+---
+
+## Before anything else
+
+```bash
+make check      # vet + race + tests. What CI runs.
+```
+
+If that passes and you have read this page, open the pull request.
+
+## The two conventions that are not style
+
+**Money is integers.** Minor units — hundredths of a rial — everywhere inside
+the system. Convert at the edge, once, and never put a float near a price. A
+patch with a `float64` in a billing path will be asked to change regardless of
+how well it is tested.
+
+**A gigabyte is 10⁹ bytes**, not 2³⁰, because that is what the operator
+agreements say. The 7.4% between the two is real money and the direction is
+not ours to choose.
+
+## Where logic belongs
+
+```
+internal/domain     rules. No database, no network, no clock.
+internal/store      every SQL statement in the system
+internal/api        parse, authorise, call, render
+cmd/                wiring only
+```
+
+A rule that needs a database read is usually two things: a read, and a rule. Put
+the read in `store`, pass the result in, and keep the decision pure — that is
+what makes the policy unit-testable rather than needing a live Postgres.
+
+## Tests
+
+Integration tests need a database:
+
+```bash
+export TEST_DATABASE_URL='postgres://postgres:devonly@localhost:5432/netlink?sslmode=disable'
+make test
+```
+
+<Callout type="warn">
+`make test` runs `go test -p 1 ./...`, one package at a time. That is a
+correctness setting: the store and provisioning tests share one database and
+each truncates the tables it uses. Bare `go test ./...` produces deadlocks and
+*"operator does not exist"* that look like real bugs and are not.
+</Callout>
+
+### What a good test looks like here
+
+A test that fails before the fix and passes after, and whose failure message
+says what it costs:
+
+```
+validity = 86400 seconds (1 days), want 604800 (7 days) — this is what
+ActivateCard is about to write as the expiry, so 86400 means six of the
+seven days paid for are gone
+```
+
+Not `want 604800, got 86400`. The reader of that failure, six months from now,
+should not have to open the file to understand whether it matters.
+
+**Prove the test catches the bug.** Revert the fix, watch it fail, restore the
+fix. A regression test that was never seen to fail is a guess.
+
+## Commit messages
+
+This project's history is part of its documentation — 207 commits carrying
+about 7,700 lines of explanation. The convention:
+
+> **A card sold with seven days was activated with one**
+>
+> Every custom card points at a single placeholder package whose
+> `validity_seconds` is one fixed value, 86400. What the customer actually
+> bought is on the card, in `card_entitlements`. The login query fell straight
+> through to the package.
+>
+> This value is not only displayed. It is what `ActivateCard` turns into
+> `expires_at` on the card's first login, so reading it from the wrong row did
+> not show a wrong number, it **wrote** one…
+
+The subject says what was wrong from the user's point of view, not what the
+patch does. The body explains how it came to be wrong, because that is the part
+nobody can reconstruct later.
+
+`git log` in this repository is worth reading as a worked example.
+
+## Comments
+
+Comments explain **why**, and especially why not the obvious thing. A comment
+restating the code will be asked to go; a comment recording the failure that
+forced a strange decision is the most valuable line in the file.
+
+Where a comment describes a scheme, make sure something **runs** against it.
+A comment in the release workflow described a tag format that the version
+script rejected, and because the two were never exercised together the only tag
+that could reach closed testing was the only tag the build refused.
+
+## Documentation
+
+If a change alters behaviour described in these docs, change the page in the
+same pull request. `docs/content/docs/**` is MDX; `npm run build` in `docs/`
+validates it.
+
+If a change alters the HTTP surface, change `openapi.yaml` in the same commit.
+
+## Security
+
+Do not open a public issue for a vulnerability. See `SECURITY.md` for the
+contact and the expected response time.
+
+## What is not accepted
+
+- Code that reaches a third-party service from `netlink-aaa`. That process
+  answers logins and must not block on anything slow.
+- A new money field that takes major units. Every one of them converts at the
+  edge; the single field that did not stored a price a hundred times too low.
+- Raw SQL outside `internal/store`.
+- A hand-written row in `audit_log`. It will not have a valid hash and the
+  chain will report a break at that point forever.

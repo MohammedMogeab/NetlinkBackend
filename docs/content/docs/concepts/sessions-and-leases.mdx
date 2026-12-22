@@ -1,0 +1,127 @@
+---
+title: Sessions and leases
+description: How one card is kept to one place at a time across routers that cannot see each other, and why the lease has an expiry and a fencing token.
+---
+
+One code, one shared balance, any hotspot — but **not two hotspots at once**.
+Otherwise a code gets shared around a neighbourhood and one card serves twenty
+people.
+
+The routers cannot see each other. They are in different shops, on different
+uplinks, behind different power cuts. So the exclusion has to be central, and
+it has to survive a router simply vanishing.
+
+## The lease
+
+```sql
+card_leases (
+  card_id, router_id, operator_id,
+  fencing_token bigint NOT NULL,
+  expires_at,
+  ...
+)
+```
+
+A login takes the lease. A second login elsewhere, while it is held, is
+refused with `in_use_elsewhere`.
+
+### Why it expires
+
+A router that loses power does not send anything. It does not say goodbye, it
+does not release the lease — it is simply gone, and in a shop with unreliable
+mains that is a daily event, not an edge case.
+
+A lease without an expiry would lock the customer out of the entire network
+until somebody noticed. So the lease has a TTL, and an **expired lease counts
+as free**: `AcquireLease` treats it as available, so a customer is never
+blocked by a router that is no longer there.
+
+A background job also deletes expired rows, but that is housekeeping to keep
+the table small, not the mechanism. The mechanism is that nothing trusts a
+lease past its expiry.
+
+### Why the fencing token
+
+A lease is renewed while the session runs, and released at the end. Those
+messages arrive over an unreliable network and can arrive **late** — after the
+lease has already expired and been granted to somebody else.
+
+Without a token, a release from the old holder would free a lease that now
+belongs to a different customer, and the new customer would be silently
+evictable by a stale packet from a router in another city.
+
+```sql
+DELETE FROM card_leases WHERE card_id = $1 AND fencing_token = $2
+```
+
+The token says *which* grant you are releasing. A late release from an older
+holder matches nothing and does nothing.
+
+## The allowance
+
+A lease carries an allowance — a bound on how much this lease may spend before
+it must be renewed. It is the smaller of:
+
+- a configured chunk (`AllowanceBytes`), and
+- what is left of the balance, converted into the real bytes it covers at this
+  operator (see [Cost weighting](/docs/concepts/cost-weighting)).
+
+The allowance is **not** the number sent to the router as
+`Mikrotik-Total-Limit`. That is a known gap, documented on the
+[Accounting](/docs/architecture/accounting) page.
+
+## Sessions
+
+A session is what the routers reported.
+
+```sql
+sessions (
+  id, card_id, router_id, operator_id, acct_session_id,
+  framed_ip, nas_port_id,
+  started_at, last_seen_at, ended_at,
+  input_bytes, output_bytes, duration_seconds, terminate_cause,
+  fencing_token,
+  disconnect_requested_at, disconnect_reason, disconnect_sent_at,
+  disconnect_result, disconnect_attempts,
+  pending_in_bytes, pending_out_bytes, pending_seconds, pending_since
+)
+```
+
+Idempotent on `(router_id, acct_session_id)`. Routers repeat Accounting-Start,
+and without that constraint a repeat would open a second session and charge the
+customer twice.
+
+The `pending_*` columns exist because accounting arrives in bursts and a
+counter can go backwards when a router reboots mid-session. They hold what has
+been reported but not yet reconciled.
+
+## The reaper, and the number that nearly broke it
+
+Sessions whose routers stopped reporting are closed by a background job.
+
+The interval matters more than it looks. Routers report every five minutes
+(`Acct-Interim-Interval = 300`), and the reaper once gave up after three — so
+it closed live sessions belonging to customers who were still online, every
+time a report was slightly late.
+
+<Callout type="warn">
+Any timeout that reacts to router reports must be longer than the interim
+interval, with room for a late packet. Three minutes against a five-minute
+report is not a tight setting, it is a wrong one.
+</Callout>
+
+The way to test it is to plant **two** rows — one that must survive and one
+that must be reaped — and check both. One row alone cannot distinguish a
+working window from a disabled job.
+
+## Cutting someone off mid-session
+
+That needs RADIUS CoA / Disconnect, and the machinery exists
+(`internal/coa`, drained on a timer). It has never once succeeded in this
+deployment: of the handful ever requested, one was attempted and the result was
+`unreachable`.
+
+Until that works, a session ends when the router decides — at
+`Session-Timeout`, at `Idle-Timeout`, when `Mikrotik-Total-Limit` is reached,
+or when the customer leaves. The server can refuse the *next* login
+immediately; it cannot yet end the current one.

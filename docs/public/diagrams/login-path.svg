@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 470" width="880" height="470" font-family="Inter, system-ui, sans-serif" role="img" aria-labelledby="lp-title lp-desc">
+  <style>
+    @media (prefers-color-scheme: light) {
+      :root {
+        --d-base:    #ffffff;
+        --d-surface: #ffffff;
+        --d-raised:  #faf9f8;
+        --d-border:  #00000022;
+        --d-ink:     #121212;
+        --d-muted:   #5b5b5b;
+        --d-faint:   #8a8a8a;
+        --d-line:    #9a9a9a;
+      }
+    }
+  </style>
+
+  <title id="lp-title">The nine steps of a login decision</title>
+  <desc id="lp-desc">In order: shape, rate limits, which router, find the card, check the code, the rules, record why a limit ran out, take the lease, and activate. The cheap checks that need no database come first; the database is only touched at step three.</desc>
+
+  <style>
+    .step  { fill: var(--d-surface, #121212); stroke: var(--d-border, #ffffff29); stroke-width: 1.5; }
+    .free  { fill: var(--d-surface, #121212); stroke: #22c55e; stroke-width: 1.8; }
+    .dbs   { fill: var(--d-surface, #121212); stroke: #ffb627; stroke-width: 1.8; }
+    .pure  { fill: var(--d-surface, #121212); stroke: #3b82f6; stroke-width: 1.8; }
+    .n     { fill: var(--d-faint, #6b6b6b); font-size: 11px; font-weight: 700; }
+    .t     { fill: var(--d-ink, #ffffff); font-size: 12.5px; font-weight: 600; }
+    .s     { fill: var(--d-muted, #9e9e9e); font-size: 10.5px; }
+    .ln    { stroke: var(--d-line, #6b6b6b); stroke-width: 1.6; fill: none; }
+    .rej   { stroke: #ef4444; stroke-width: 1.4; fill: none; stroke-dasharray: 4 3; }
+    .lbl   { fill: var(--d-faint, #6b6b6b); font-size: 10px; letter-spacing: .06em; }
+  </style>
+
+  <defs>
+    <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--d-line, #6b6b6b)"/>
+    </marker>
+    <marker id="cr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#ef4444"/>
+    </marker>
+  </defs>
+
+  <text class="lbl" x="28" y="30">NO DATABASE</text>
+  <text class="lbl" x="300" y="30">THE DATABASE</text>
+  <text class="lbl" x="580" y="30">PURE RULES</text>
+  <text class="lbl" x="760" y="30">WRITES</text>
+
+  <!-- 1 -->
+  <rect class="free" x="28" y="48" width="200" height="56" rx="10"/>
+  <text class="n" x="44" y="70">1</text><text class="t" x="62" y="70">Shape</text>
+  <text class="s" x="44" y="90">prefix, length, alphabet — free</text>
+
+  <!-- 2 -->
+  <rect class="free" x="28" y="124" width="200" height="56" rx="10"/>
+  <text class="n" x="44" y="146">2</text><text class="t" x="62" y="146">Rate limits</text>
+  <text class="s" x="44" y="166">300 failures/hour per router</text>
+
+  <!-- 3 -->
+  <rect class="dbs" x="296" y="48" width="220" height="56" rx="10"/>
+  <text class="n" x="312" y="70">3</text><text class="t" x="330" y="70">Which router?</text>
+  <text class="s" x="312" y="90">by NAS-Identifier; brings the weight</text>
+
+  <!-- 4 -->
+  <rect class="dbs" x="296" y="124" width="220" height="56" rx="10"/>
+  <text class="n" x="312" y="146">4</text><text class="t" x="330" y="146">Find the card</text>
+  <text class="s" x="312" y="166">one indexed read: card + balance + lease</text>
+
+  <!-- 5 -->
+  <rect class="step" x="296" y="200" width="220" height="56" rx="10"/>
+  <text class="n" x="312" y="222">5</text><text class="t" x="330" y="222">Check the code</text>
+  <text class="s" x="312" y="242">constant time, against code_mac</text>
+
+  <!-- 6 -->
+  <rect class="pure" x="580" y="48" width="180" height="76" rx="10"/>
+  <text class="n" x="596" y="70">6</text><text class="t" x="614" y="70">The rules</text>
+  <text class="s" x="596" y="90">validity · data · time</text>
+  <text class="s" x="596" y="106">no DB, no clock, no network</text>
+
+  <!-- 7 -->
+  <rect class="step" x="580" y="144" width="180" height="56" rx="10"/>
+  <text class="n" x="596" y="166">7</text><text class="t" x="614" y="166">Record why</text>
+  <text class="s" x="596" y="186">which limit ended it</text>
+
+  <!-- 8 -->
+  <rect class="step" x="580" y="220" width="180" height="56" rx="10"/>
+  <text class="n" x="596" y="242">8</text><text class="t" x="614" y="242">Take the lease</text>
+  <text class="s" x="596" y="262">one card, one place</text>
+
+  <!-- 9 -->
+  <rect class="step" x="580" y="296" width="180" height="56" rx="10"/>
+  <text class="n" x="596" y="318">9</text><text class="t" x="614" y="318">Activate</text>
+  <text class="s" x="596" y="338">first login starts the clock</text>
+
+  <!-- accept -->
+  <rect class="step" x="296" y="296" width="220" height="68" rx="10" stroke="#ff6b2c" stroke-width="2"/>
+  <text class="t" x="312" y="322" fill="#ff6b2c">Access-Accept</text>
+  <text class="s" x="312" y="341">Session-Timeout · Rate-Limit</text>
+  <text class="s" x="312" y="356">Total-Limit · Interim-Interval</text>
+
+  <!-- flow -->
+  <line class="ln" x1="128" y1="104" x2="128" y2="120" marker-end="url(#c)"/>
+  <path class="ln" d="M228 152 Q262 152 262 76 L292 76" marker-end="url(#c)"/>
+  <line class="ln" x1="406" y1="104" x2="406" y2="120" marker-end="url(#c)"/>
+  <line class="ln" x1="406" y1="180" x2="406" y2="196" marker-end="url(#c)"/>
+  <path class="ln" d="M516 228 Q552 228 552 86 L576 86" marker-end="url(#c)"/>
+  <line class="ln" x1="670" y1="124" x2="670" y2="140" marker-end="url(#c)"/>
+  <line class="ln" x1="670" y1="200" x2="670" y2="216" marker-end="url(#c)"/>
+  <line class="ln" x1="670" y1="276" x2="670" y2="292" marker-end="url(#c)"/>
+  <path class="ln" d="M576 330 L520 330" marker-end="url(#c)"/>
+
+  <!-- rejections -->
+  <path class="rej" d="M128 76 L60 76 L60 400 L292 400" marker-end="url(#cr)"/>
+  <path class="rej" d="M670 174 Q700 174 700 400 L520 400" marker-end="url(#cr)"/>
+  <rect x="296" y="378" width="220" height="44" rx="10" fill="var(--d-surface, #121212)" stroke="#ef4444" stroke-width="1.6"/>
+  <text class="t" x="312" y="398" fill="#ef4444">Access-Reject</text>
+  <text class="s" x="312" y="414">with a reason support can read</text>
+
+  <text class="s" x="28" y="446">Green: costs nothing, throws away most nonsense.  Amber: touches the database.  Blue: pure functions — unit-tested.</text>
+</svg>

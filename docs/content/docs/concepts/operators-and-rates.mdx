@@ -1,0 +1,87 @@
+---
+title: Operators and rates
+description: The businesses that own the hotspots, how their wholesale price is recorded so a past month keeps the price it was billed at, and the two guards on agreeing one.
+---
+
+An **operator** is a business that owns hotspots and sells NetLink bandwidth.
+Below it sit **sites** (locations) and **routers** (boxes).
+
+```
+operator ──→ site ──→ router
+```
+
+The order is fixed and cannot be shortened. A router cannot exist without a
+site, and a site cannot exist without an operator, because the operator is who
+gets paid and "which business does this traffic belong to" must never be a
+guess.
+
+## Rates are effective-dated, never overwritten
+
+```sql
+operator_rates (
+  id, operator_id, minor_per_gb, currency,
+  effective_from date, note, created_by, created_at,
+  UNIQUE (operator_id, effective_from)
+)
+```
+
+A price applies **from a date**, and older rows are kept. So a past month keeps
+the price it was actually billed at, and changing today's rate does not rewrite
+last month's invoice.
+
+The read that matters is "the rate in force **today**", not "the newest row":
+
+```sql
+SELECT minor_per_gb FROM operator_rates
+ WHERE operator_id = $1 AND effective_from <= $2::date
+ ORDER BY effective_from DESC LIMIT 1
+```
+
+A rate agreed now but effective next month must not change what a byte costs
+this afternoon.
+
+<Callout type="warn">
+Dates are in **Aden time**, not UTC. A rate set late in the UTC evening lands
+on tomorrow's date, which is correct and surprises everyone once.
+</Callout>
+
+## Two guards
+
+**You cannot rewrite a past rate.** Setting a rate for a date that already has
+one, in the past, is refused: *"a rate from 2026-11-23 is already in the past
+and may have been billed at; add a new rate from a later date instead."*
+
+**Agreeing to pay more than you charge needs a signature.** If the rate is above
+what the cheapest active package sells a gigabyte for, the write is refused
+until it is explicitly acknowledged — and the acknowledgement is recorded in
+the audit chain next to the number, because "who agreed to pay above what we
+sell for" is a question somebody asks after a bad month and it needs an answer
+with a name on it.
+
+The refusal carries both numbers, not just a complaint: *"340 against a ceiling
+of 150 set by '1 giga' at 200 YER"* tells the reader which of the two to change.
+"Too high" would send them to read the source.
+
+Unlimited packages are excluded from that ceiling: a package with no data limit
+has no price per gigabyte, and dividing by a NULL limit would invent one.
+
+## The weight moves with the rate, in the same transaction
+
+Every write that sets a rate recomputes `operators.cost_weight_bps` in the same
+transaction. A weight written separately is a weight that can disagree with its
+rate, and the window where it does is a window where every customer at that
+operator is charged against a price nobody agreed.
+
+This had a real hole in it: creating an operator *with* a price inserted the
+rate and never computed the weight, so operators created correctly, first time,
+were billed wrong. See
+[Cost weighting](/docs/concepts/cost-weighting#the-weight-that-was-never-computed).
+
+## Units
+
+`minor_per_gb` is **minor units per 10⁹ bytes**. 150 YER/GB is `15000`.
+
+Every money field in the dashboard takes rials and converts; if you are adding
+a new one, convert at the edge and keep minor units everywhere inside. The one
+field that did not follow this rule stored a price a hundred times too low, and
+at that price a 1 GB card hands out 100 GB.

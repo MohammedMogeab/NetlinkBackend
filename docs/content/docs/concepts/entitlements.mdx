@@ -1,0 +1,106 @@
+---
+title: Entitlements
+description: The append-only record of what a customer actually bought — and why reading the package instead cost a customer six of the seven days they paid for.
+---
+
+`card_entitlements` is one row per grant. It is the record of the deal.
+
+```sql
+card_entitlements (
+  id, card_id, source_order_id, granted_at,
+  data_bytes, time_seconds, validity_seconds, note
+)
+```
+
+It exists because two things are true that a single `packages` row cannot
+express.
+
+## 1 · A custom package has no package row
+
+Customers can buy their own size and their own number of days — pick 25 GB and
+7 days on a slider, get a price. There is no catalogue entry for that
+combination and there never will be, because the combinations are unbounded.
+
+So **every custom card points at one shared placeholder package**, whose
+`validity_seconds` is a single fixed value. What was actually bought lives in
+the entitlement.
+
+<Callout type="error">
+This is a trap, and it caught us. A card sold as **25 GB for 7 days**, for
+6,986 rials, was activated with **one day** on it — the placeholder's value —
+and the other six were silently gone. It had 7.5 MB of its 25 GB used when it
+was found, with hours left.
+</Callout>
+
+The value is not merely displayed. It is what `ActivateCard` turns into
+`expires_at` on the card's first login, so reading the wrong row does not show
+a wrong number — it **writes** one.
+
+## 2 · A card can be topped up
+
+A grant is per purchase, so a top-up adds a row rather than editing one. The
+index is `(card_id, granted_at)` for exactly that reason.
+
+## Resolving validity: the order is the whole thing
+
+```sql
+COALESCE(
+  EXTRACT(EPOCH FROM (c.expires_at - c.activated_at))::bigint,  -- 1
+  ent.validity_seconds,                                          -- 2
+  pk.validity_seconds,                                           -- 3
+  0
+) AS validity_seconds
+```
+
+| | Source | When it applies |
+|---|---|---|
+| 1 | The card's own dates | Already activated. The clock started; nothing may move it. |
+| 2 | The entitlement | Unused, and something specific was bought. |
+| 3 | The package | Unused, ordinary card, no per-card validity. |
+
+Term 2 was missing. Each of the other two is right for its case, which is why
+the bug was invisible: ordinary cards worked, activated cards worked, and only
+an unused custom card — on its very first login, once — took the placeholder's
+one day.
+
+### Why each term has to stay
+
+**Term 1 must win.** Otherwise editing a package would retroactively change
+what a customer already holds.
+
+**Term 3 must stay.** Most cards have no per-card validity at all. A "fix" that
+read only the entitlement would give every ordinary card a validity of zero.
+
+## Reading it safely: LATERAL, not a join
+
+```sql
+LEFT JOIN LATERAL (
+  SELECT e.validity_seconds
+    FROM card_entitlements e
+   WHERE e.card_id = c.id AND e.validity_seconds IS NOT NULL
+   ORDER BY e.granted_at
+   LIMIT 1
+) ent ON true
+```
+
+A plain join would return two rows once a card has had a top-up. On the login
+query that means the validity depends on which row the planner handed back
+first; on the app's card list it means one card appearing twice.
+
+**Earliest wins**, so the original purchase sets the clock. A later grant that
+adds data must not be able to shorten a card that was sold with longer
+validity.
+
+## Proving it, on a real card
+
+The fix was verified on the live server with two real custom cards, the same
+router and the same RADIUS endpoint, one before the deploy and one after:
+
+```
+card A   old code   7 days bought   →  1.000 day given
+card B   new code   7 days bought   →  7.000 days given
+```
+
+That before-and-after is the test worth copying when you touch this: a unit
+test proves the SQL, but only a real activation proves the value reaches
+`expires_at`.

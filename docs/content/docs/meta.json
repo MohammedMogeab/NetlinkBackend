@@ -1,0 +1,11 @@
+{
+  "title": "NetLink",
+  "pages": [
+    "index",
+    "concepts",
+    "architecture",
+    "guides",
+    "reference",
+    "contributing"
+  ]
+}

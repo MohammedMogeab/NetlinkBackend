@@ -1,0 +1,187 @@
+@import 'tailwindcss';
+/* neutral.css pulls in lib/default-colors.css, which defines tokens beyond the
+ * eighteen overridden below — the diff-highlight colours among them. Dropping
+ * it breaks preset.css with "unknown utility class bg-fd-diff-remove", so it
+ * stays, and the NetLink values are layered over it. */
+@import 'fumadocs-ui/css/neutral.css';
+@import 'fumadocs-ui/css/preset.css';
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * NetLink docs theme.
+ *
+ * The values below are not chosen here. They come from the project's own
+ * design tokens in web/src/styles/theme.css, which in turn were copied from
+ * the phone app's src/theme/colors.ts — so the docs, the dashboards and the
+ * app are one brand rather than three.
+ *
+ * That file carries a rule worth keeping: never use a raw hex in a component,
+ * reference a token. The hexes appear once, here, and nowhere else.
+ *
+ * ─── On light mode ──────────────────────────────────────────────────────
+ *
+ * The product has no light mode. It is dark-first and deliberately not a dark
+ * variant of a light theme — depth comes from four surface steps, not from
+ * borders.
+ *
+ * Documentation is read in different conditions than a dashboard, so a light
+ * mode exists here. It is derived from the same tokens rather than invented:
+ * the surfaces invert, and the brand accent moves from flame to ember because
+ * flame does not carry enough contrast on white.
+ * ───────────────────────────────────────────────────────────────────────── */
+
+@theme {
+  /* Brand — gold to flame to ember, in that order. */
+  --color-gold: #ffb627;
+  --color-flame: #ff6b2c;
+  --color-ember: #f0400e;
+
+  /* Surfaces, dark-first. */
+  --color-base: #000000;
+  --color-surface: #121212;
+  --color-raised: #1c1c1e;
+  --color-elevated: #242426;
+
+  /* Text. */
+  --color-ink: #ffffff;
+  --color-ink-muted: #9e9e9e;
+  --color-ink-faint: #6b6b6b;
+
+  /* The two faces the app loads. The Arabic face sits second in the Latin
+   * stack so a mixed Arabic/Latin sentence never falls back mid-word. */
+  --font-sans: var(--font-inter), 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --font-arabic: 'IBM Plex Sans Arabic', var(--font-inter), system-ui, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Code', 'Source Code Pro', monospace;
+}
+
+/* ─── Light ─────────────────────────────────────────────────────────────── */
+:root {
+  --color-fd-background: #ffffff;
+  --color-fd-foreground: #121212;
+
+  --color-fd-card: #ffffff;
+  --color-fd-card-foreground: #121212;
+  --color-fd-popover: #ffffff;
+  --color-fd-popover-foreground: #121212;
+
+  --color-fd-muted: #f6f6f7;
+  --color-fd-muted-foreground: #6b6b6b;
+  --color-fd-secondary: #f6f6f7;
+  --color-fd-secondary-foreground: #121212;
+  --color-fd-accent: #f1f1f2;
+  --color-fd-accent-foreground: #121212;
+
+  --color-fd-border: rgb(0 0 0 / 0.1);
+
+  /* Ember rather than flame: flame on white fails contrast for small text. */
+  --color-fd-primary: #f0400e;
+  --color-fd-primary-foreground: #ffffff;
+  --color-fd-ring: #f0400e;
+
+  --gradient-brand: linear-gradient(
+    135deg,
+    var(--color-gold) 0%,
+    var(--color-flame) 50%,
+    var(--color-ember) 100%
+  );
+}
+
+/* ─── Dark — the real theme ─────────────────────────────────────────────── */
+.dark {
+  --color-fd-background: var(--color-base);
+  --color-fd-foreground: var(--color-ink);
+
+  /* The four surface steps, in the order the design system defines them. */
+  --color-fd-card: var(--color-surface);
+  --color-fd-card-foreground: var(--color-ink);
+  --color-fd-popover: var(--color-raised);
+  --color-fd-popover-foreground: var(--color-ink);
+
+  --color-fd-muted: var(--color-raised);
+  --color-fd-muted-foreground: var(--color-ink-muted);
+  --color-fd-secondary: var(--color-raised);
+  --color-fd-secondary-foreground: var(--color-ink);
+  --color-fd-accent: var(--color-elevated);
+  --color-fd-accent-foreground: var(--color-ink);
+
+  /* border-subtle. Depth comes from the surface steps, so the border is
+   * barely there on purpose. */
+  --color-fd-border: rgb(255 255 255 / 0.08);
+
+  --color-fd-primary: var(--color-flame);
+  --color-fd-primary-foreground: #000000;
+  --color-fd-ring: var(--color-flame);
+}
+
+/* Status colours, both themes — the project's four, not the preset's. */
+@theme static {
+  --color-fd-success: #22c55e;
+  --color-fd-warning: #f59e0b;
+  --color-fd-error: #ef4444;
+  --color-fd-info: #3b82f6;
+}
+
+@layer base {
+  html {
+    scrollbar-gutter: stable;
+    /* No light default: the product is dark and the docs open the same way. */
+    color-scheme: dark light;
+  }
+
+  body {
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Arabic first when the document is RTL, matching the dashboards. */
+  [dir='rtl'] body {
+    font-family: var(--font-arabic);
+  }
+
+  /* Tabular figures wherever a number must not jitter: codes, prices, basis
+   * points, byte counts. Every table in these docs is full of them.
+   *
+   * The app sets the same, for the same reason. */
+  table,
+  code,
+  pre,
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+html > body[data-scroll-locked] {
+  margin-right: 0px !important;
+  --removed-body-scroll-bar-size: 0px !important;
+}
+
+/* ─── Brand details ─────────────────────────────────────────────────────── */
+
+/* The wordmark in the header carries the gradient, because the gradient IS
+ * the brand — it is the logo mark, the primary button and the balance card in
+ * the app. One place, not sprinkled. */
+.netlink-wordmark {
+  background: var(--gradient-brand, linear-gradient(135deg, #ffb627, #ff6b2c 50%, #f0400e));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.dark .netlink-wordmark {
+  background: linear-gradient(135deg, #ffb627 0%, #ff6b2c 50%, #f0400e 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+/* "Dark theme has no grey shadows." Depth on black comes from the brand glow.
+ * Applied to the one element per page that should lift off the background. */
+.dark .netlink-glow {
+  box-shadow: 0 0 32px rgb(255 107 44 / 0.24);
+}
+
+/* Rounder than the Fumadocs default, matching the product's 12–24px scale. */
+@layer base {
+  :root {
+    --radius: 0.75rem;
+  }
+}

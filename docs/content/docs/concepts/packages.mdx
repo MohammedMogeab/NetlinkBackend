@@ -1,0 +1,97 @@
+---
+title: Packages
+description: What is on sale — price, limits, speeds, validity — and the strict rule about what editing one does and does not change.
+---
+
+A package is the offer. Price, what you get, how fast, how long.
+
+```sql
+packages (
+  id, name jsonb, price_minor, currency, region,
+  data_limit_bytes, time_limit_seconds, validity_seconds,
+  upload_bps, download_bps,
+  session_timeout_seconds, idle_timeout_seconds,
+  is_active, sort_order, created_at
+)
+```
+
+`name` is JSONB keyed by language — `{"ar": "١ غيغا", "en": "1 GB"}` — because
+the app is Arabic-first and ships in nine languages. Reading `name->>'ar'` with
+no fallback is how every card in the app once showed its package name in
+Arabic, including in the English list.
+
+## NULL means unlimited; zero means broken
+
+Four columns are nullable, and `NULL` means *no limit*:
+
+| Column | `NULL` means |
+|---|---|
+| `data_limit_bytes` | No data cap |
+| `time_limit_seconds` | No connected-time cap |
+| `session_timeout_seconds` | No forced re-login; use the server default |
+| `idle_timeout_seconds` | No idle cut-off |
+
+**Zero is not unlimited and is refused.** A package with a zero data limit
+sells, and then lets nobody online. The database has a CHECK; the API refuses
+it too, so the person typing gets "a data limit of zero is not unlimited; send
+null for unlimited" rather than a constraint name.
+
+This distinction is why editing uses an explicit "was this field present"
+wrapper rather than a plain pointer — one pointer cannot say both *"leave this
+alone"* and *"set it to unlimited"*, and guessing between those two is how a
+package quietly becomes unlimited.
+
+## Three different limits
+
+A card can die of any of the three, and they are not interchangeable:
+
+```
+data      1 GB            how much traffic
+time      4 hours         how long connected, cumulatively
+validity  7 days          wall-clock life, from first login
+```
+
+A customer who connects for ten minutes a day for a week uses 70 minutes of
+`time` and 7 days of `validity`.
+
+## Editing does not touch cards already sold
+
+<Callout type="info">
+A customer keeps exactly what they paid for. This is the only behaviour that
+survives being explained to them.
+</Callout>
+
+Data, time, speeds and timeouts were copied onto `card_balances` at purchase,
+and the login reads the copy. Changing the package changes what is *on sale*,
+not what is *held*.
+
+One exception, and it is deliberate: `validity_seconds` is read live for a card
+that has **not been activated yet**, as the fallback when there is no
+`expires_at` to count from. So shortening validity does shorten unactivated
+cards. Cards already in use are unaffected.
+
+## Price is not editable here
+
+Price has its own endpoint, because it has its own rule: a price at or below
+what a gigabyte costs to serve has to be acknowledged explicitly. Burying that
+inside a general edit is how it would happen by accident.
+
+`is_active` is not editable here either — that is retiring, which is its own
+operation with its own audit entry.
+
+## Why editing exists at all
+
+For six weeks a package created on 7 October carried a ten-minute re-login
+interval. Every customer on it retyped a fifteen-character code six times an
+hour, and the only way to correct it was an `UPDATE` run by hand against
+production, because a package could be created and retired and nothing else.
+
+That is the cost of a missing edit path, and it is why the audit entry for an
+edit records the *before* value as well as the after: "somebody changed the
+validity" is a far worse answer in six months than "somebody changed it from 30
+days to 1".
+
+## Retiring
+
+Retiring stops a package being sold. It must not cancel cards already bought
+from it — which it once did, contradicting the comment in its own function.

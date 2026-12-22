@@ -1,0 +1,189 @@
+---
+title: Cost weighting
+description: Why a card's balance is money rather than bytes, how one number per operator makes that work, and the two bugs that proved it was worth getting right.
+---
+
+This is the idea the rest of the billing model hangs from. If you read one
+page, read this one.
+
+## The problem
+
+NetLink does not own the hotspots. It buys bandwidth wholesale from many small
+operators, and they do not all charge the same:
+
+| Operator | Wholesale price |
+|---|---|
+| Mujeeb Net | 150 YER per GB |
+| Al-Shaif Net | 200 YER per GB |
+| Mansour Net | 340 YER per GB |
+
+<Callout type="info">
+Operator names on this page are invented, and written in Latin script because
+Arabic inside a left-to-right code block renders in a jumbled order. Real
+partner rates are commercially confidential.
+</Callout>
+
+A card sold as **1 GB** for 225 rials is profitable at the first operator and
+loses money at the third. Selling the same card everywhere and serving a
+thousand megabytes everywhere is not a pricing strategy, it is a way to lose
+money in exactly the places you have least control over.
+
+## The answer: the balance is money
+
+A card's balance is denominated at a **standard rate** — what a gigabyte is
+reckoned to cost. Everything else is relative to that.
+
+```
+billing_policy.standard_minor_per_gb = 15000     # 150.00 YER
+```
+
+Each operator carries one number, `cost_weight_bps`, saying what their byte
+costs relative to standard, in basis points where `10000` is 1.0:
+
+```
+weight = rate_minor_per_gb × 10000 / standard_minor_per_gb
+```
+
+| Operator rate | Weight | A 1 GB card serves |
+|---|---|---|
+| 142 YER/GB | `9466` | 1056 MB |
+| 150 YER/GB | `10000` | 1000 MB |
+| 200 YER/GB | `13333` | 750 MB |
+| 340 YER/GB | `22666` | 441 MB |
+
+The customer bought 150 rials of internet. At a cheap operator that stretches
+further; at an expensive one it does not. They are never shown a weight — they
+see a balance in megabytes that moves at different speeds in different shops,
+and the app's **Connect** tab says so in words when the shop they are standing
+in costs more.
+
+<Figure
+  src="diagrams/cost-weighting.svg"
+  alt="One card holding 150 rials of balance, divided by each operator's weight: at 142 rials per gigabyte the weight is 0.9466 and the card serves 1056 MB; at the 150 standard the weight is 1.0 and it serves 1000 MB; at 340 the weight is 2.2666 and it serves 441 MB."
+/>
+
+## Why it is a stored column
+
+The weight is read on the two hottest paths in the system: every accounting
+packet deducts from a balance, and every login computes an allowance. Deriving
+it from `operator_rates` on each of those would be a join per packet, to answer
+a question whose answer changes a few times a year.
+
+So it is a column on `operators`, recomputed **inside the same transaction** as
+the rate that determines it. Nothing can change one without the other, so the
+two cannot disagree.
+
+```go title="internal/store/weights.go"
+func weightFor(rateMinorPerGB int64, policy BillingPolicy) int {
+	if !policy.Enabled() || rateMinorPerGB <= 0 {
+		return WeightUnit
+	}
+
+	w := rateMinorPerGB * WeightUnit / *policy.StandardMinorPerGB
+	if w < 1 {
+		return 1
+	}
+	if w > maxWeight {
+		return maxWeight
+	}
+	return int(w)
+}
+```
+
+## Off by default
+
+A `NULL` standard rate means every weight is `10000` — one byte spends one
+byte, exactly as before any of this existed.
+
+That is deliberate. A release that silently made everyone's data drain faster
+would be the worst possible way to introduce this, so turning it on is an
+explicit act by an admin and it is audited. Turning it off returns every
+operator to 1.0, and that undo has to work: it is the one setting that changes
+what every customer in the country receives for their money.
+
+## The two directions it is used in
+
+Weighting appears twice, and the two round in opposite directions on purpose.
+
+**Deducting** — `weighDelta` converts bytes served into balance spent, and
+rounds **up**:
+
+```go
+return (bytes*int64(weight) + WeightUnit - 1) / WeightUnit, nil
+```
+
+A packet of a few hundred bytes at weight 1.5 would otherwise round down to the
+same few hundred. Fifteen packets a minute, per session, across a fleet, all in
+the customer's favour, is a real amount of bandwidth nobody pays for.
+
+**Granting** — `allowanceFor` converts a balance into the real bytes it covers,
+and rounds **down**:
+
+```go
+if weightBps > 0 && weightBps != weightUnit {
+	left = left * weightUnit / int64(weightBps)
+}
+```
+
+Never hand out more than the balance covers; never deduct less than was served.
+Both errors are at most one byte, and both are in the right direction.
+
+## Guard rails
+
+| Rail | Why |
+|---|---|
+| `maxWeight = 1000000` (100×) | A hundred times standard is not a price, it is a typo. Refuse it rather than issue cards that empty in seconds. |
+| Floor of `1` basis point, not 1.0 | A weight of zero is a card that never empties — free internet, served silently, for as long as nobody notices. |
+| A rate above what any package sells a GB for must be acknowledged | Agreeing to pay more than you charge is a decision, not a typo, and it is recorded with a name against it. |
+| The rate **in force today**, not the newest row | A rate agreed now but effective next month must not change what a byte costs this afternoon. |
+
+## Two bugs this got wrong, and what they cost
+
+Both were found in production in November 2026 and both are now covered by
+tests. They are worth knowing because they show the two ways this model fails.
+
+### The weight that was never computed
+
+`CreateOperator` inserted the initial rate and stopped. The weight was only
+ever recomputed when a price **changed**, so an operator created with the right
+price, first time, kept the default 1.0 — "this one costs exactly the
+standard" — whatever price was typed.
+
+Getting it right first time was the one way to be billed wrong:
+
+```
+created at 200/GB, weight 1.0   served 1000 MB where it should serve 750
+                                 → paid 200, charged 150, 50 lost per card
+created at 142/GB, weight 1.0   served 1000 MB where it should serve 1056
+                                 → the customer short 56 MB they paid for
+```
+
+The stored data could not distinguish "computed and floored" from "never
+computed", because both leave `10000`. Only running the real function on the
+real numbers told them apart: 142 against a 150 standard returns `9466`, so
+nothing had ever asked.
+
+### The unit that was not the unit
+
+Every money field in the dashboard takes rials and multiplies by 100. The
+operator rate field took minor units raw. The hint said so, and `150` was still
+typed meaning 150 rials — stored as **1.50 YER/GB**.
+
+At 1.50 a gigabyte, a 1 GB card hands out **100 GB**. Nothing refuses it,
+because a hundredth of the intended price is a perfectly valid price.
+
+The lesson was not "write a better hint". A field where a hundredfold error
+reads as valid input is the bug, and the only money box that behaves
+differently from every other one is the one that will be typed wrong.
+
+## Known gap
+
+`Mikrotik-Total-Limit` in the login reply currently carries the **unweighted**
+balance. The router is therefore told a customer may use more real bytes than
+their balance covers at an expensive operator — 1 GB where the balance covers
+441 MB. `allowanceFor` computes the right figure, but it is used for the lease
+rather than for the reply.
+
+It is bounded by the five-minute interim accounting interval and the
+four-hour session timeout rather than unbounded, because the server
+re-decides. It is still open. See [Accounting](/docs/architecture/accounting).

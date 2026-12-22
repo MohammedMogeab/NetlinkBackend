@@ -1,0 +1,174 @@
+---
+title: The login path
+description: The nine steps between a customer typing a code and a router letting them online, in the order they run and with the reason each one is where it is.
+---
+
+This is the hot path. It runs on every login attempt across the whole network,
+including every failed one, so the order is not arbitrary: the cheap checks
+that throw away nonsense come before anything that touches the database.
+
+## The journey
+
+```
+phone/laptop → MikroTik hotspot → FreeRADIUS → netlink-aaa → PostgreSQL
+                                      ↑                ↓
+                                 Access-Accept    Access-Reject
+```
+
+FreeRADIUS does the RADIUS protocol. It makes no decisions — it asks
+`netlink-aaa` over HTTP and turns the answer into RADIUS attributes. The whole
+policy lives in Go, which is why it is testable.
+
+## The nine steps
+
+<Figure
+  src="diagrams/login-path.svg"
+  alt="The nine steps in order: shape and rate limits cost nothing and need no database; which router and find the card touch the database; the rules are pure functions; then record why, take the lease and activate. A rejection can leave from any step and carries a reason."
+/>
+
+```go title="internal/aaa/service.go"
+// 1. Shape. Free, and it throws away most nonsense.
+// 2. Rate limits, before any query.
+// 3. Which router is this?
+// 4. Find the card. The realm is not used: one code works everywhere.
+// 5. Check the code itself, in constant time.
+// 6. The rules. No database, no network — see internal/domain.
+// 7. A limit ran out. Record it so the customer and support can see why.
+// 8. Take the lease. This is what makes one session per card true.
+// 9. First successful login of an unused card starts its validity.
+```
+
+### 1 · Shape
+
+Is this even a code? Prefix, length, alphabet. No database, no crypto. It
+rejects most of what a scanner throws at a captive portal for free.
+
+### 2 · Rate limits
+
+Before any query, because a rate limiter that runs after the database is a
+rate limiter that lets an attacker exhaust the database. 300 failures per hour
+per router — the number the [code length](/docs/concepts/cards-and-codes)
+arithmetic assumes.
+
+### 3 · Which router is this?
+
+By `NAS-Identifier`. This read also returns `operator_id` and the operator's
+`cost_weight_bps`, so the allowance arithmetic later needs no second query.
+
+```sql
+SELECT r.id, r.operator_id, r.nas_identifier, r.status = 'live',
+       COALESCE(o.cost_weight_bps, 10000)
+FROM routers r
+LEFT JOIN operators o ON o.id = r.operator_id
+WHERE r.nas_identifier = $1 AND r.status <> 'removed'
+```
+
+The `COALESCE` is deliberate: a router whose operator row is missing still
+authenticates, at weight 1.0. A customer refused because of a dangling foreign
+key would be the wrong way to discover one.
+
+### 4 · Find the card
+
+One indexed read on `code_lookup`, which also brings back the balance and any
+lease in the same row. This is what makes login O(1) rather than getting slower
+every month — it reads one row from `card_balances` instead of summing
+accounting history.
+
+**The realm is not used here.** `@nl` gets the request to the right RADIUS
+server; it does not select anything afterwards. One code works everywhere.
+
+### 5 · Check the code
+
+In constant time, against `code_mac`. Step 4 found *a* card; this proves it is
+*the* card.
+
+### 6 · The rules
+
+`internal/domain` — no database, no network, no clock except the one passed in.
+Pure functions over a struct, which is why the whole policy has unit tests
+rather than integration tests.
+
+The order inside is itself meaningful:
+
+```go title="internal/domain/policy.go"
+// 1. Does the code exist at all?
+// 2. Card states that are a flat no.
+// 4. Validity — wall-clock life, counted from first login.
+// 5. Data.
+// 6. Cumulative connected time. Not the same as validity.
+// 7. Is another router already using this card?
+```
+
+Validity, data and time are three different limits and a card can die of any of
+them. "Cumulative connected time" is not validity: a 7-day card with a 4-hour
+time limit dies of whichever arrives first.
+
+### 7 · Record why
+
+A limit ran out, so write down which one. `expire_reason` is set here rather
+than inferred later, because "why did my code stop working" is a support call
+and the answer must not be a guess.
+
+| Reason | Means |
+|---|---|
+| `unknown_code` | No such card |
+| `card_disabled` | Suspended by the team |
+| `card_replaced` | Rotated; the new code is the live one |
+| `card_expired` | Already finished |
+| `package_inactive` | The package was retired |
+| `no_data_left` | Data limit reached |
+| `no_time_left` | Connected-time limit reached |
+| `validity_over` | Past `expires_at` |
+| `in_use_elsewhere` | Another router holds the lease |
+
+### 8 · Take the lease
+
+This is what makes "one session per card" true across a whole country of
+routers that cannot see each other. See
+[Sessions and leases](/docs/concepts/sessions-and-leases).
+
+The allowance handed to the lease is weighted here — a balance converted into
+the real bytes it covers at *this* operator.
+
+### 9 · Activate
+
+First successful login of an unused card starts its validity clock. If this
+write fails the customer is **still let online**, because losing the activation
+is better than refusing someone who has already been granted access — and the
+next login will activate it anyway.
+
+## What comes back
+
+A real accept, from a live test at a lab router:
+
+```json
+{
+  "control:Auth-Type":            { "value": ["Accept"] },
+  "reply:Acct-Interim-Interval":  { "value": [300] },
+  "reply:Mikrotik-Rate-Limit":    { "value": ["2M/4M"] },
+  "reply:Mikrotik-Total-Limit":   { "value": [999999488] },
+  "reply:Session-Timeout":        { "value": [14400] }
+}
+```
+
+Each one is explained in [RADIUS attributes](/docs/reference/radius-attributes),
+including why `Session-Timeout` is the smallest of everything that could end
+the session rather than the package's own setting.
+
+## Testing a decision without a router
+
+`netlink-aaa` answers HTTP, so a login can be tested with `curl`:
+
+```bash
+curl -s -X POST http://127.0.0.1:8090/radius/authorize \
+  -H 'Content-Type: application/json' \
+  -d '{"User-Name":"NLAHMED00000000",
+       "User-Password":"NLAHMED00000000",
+       "NAS-Identifier":"nl-docker-lab-1",
+       "NAS-IP-Address":"10.77.0.9",
+       "Calling-Station-Id":"AA:BB:CC:DD:EE:01",
+       "Called-Station-Id":"netlink"}'
+```
+
+`200` with attributes is an accept. `401` is a reject, and the reason is in the
+service log.

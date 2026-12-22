@@ -1,0 +1,131 @@
+---
+title: Data model
+description: Twenty-nine tables grouped by what they are for, which ones are on the hot path, and which one is the source of truth when two disagree.
+---
+
+PostgreSQL with TimescaleDB. 35 migrations in `migrations/`, applied in
+filename order.
+
+## By group
+
+### Identity
+
+| Table | What it holds |
+|---|---|
+| `users` | Customers and staff. Role lives here. |
+| `refresh_tokens` | Sessions, with the audience that minted them |
+| `otp_challenges` | Phone verification |
+| `devices` | Push tokens, per device |
+| `user_avatars` | Profile photos |
+
+A token's **audience** is what separates the dashboard from the app: a token
+minted with `console` can reach `/v1/admin/`, one minted in the phone app never
+can, whatever role is on it.
+
+### The catalogue and what was sold
+
+| Table | What it holds |
+|---|---|
+| `packages` | What is on sale |
+| `package_quotes` | A promised price for a custom size, before it is bought |
+| `cards` | What a customer owns: code columns, status, dates |
+| `card_balances` | What is left. **Hot path.** One row per card. |
+| `card_entitlements` | What was bought, per grant. **The truth about the deal.** |
+| `card_leases` | One card, one place at a time |
+
+The relationship between those last four is the thing to understand, and it has
+its own page: [The domain](/docs/concepts).
+
+### Network
+
+| Table | What it holds |
+|---|---|
+| `operators` | The businesses. Carries `cost_weight_bps`. |
+| `operator_rates` | Effective-dated wholesale prices, append-only |
+| `sites` | Locations |
+| `routers` | Boxes. NAS identifier, status, liveness. |
+| `radius_clients` | Per-router RADIUS secrets |
+| `wg_peers` | WireGuard peers |
+| `wg_address_quarantine` | Addresses not to reissue yet |
+| `config_revisions` | What config each router was given, and when |
+| `garden_checks` | Walled-garden reachability probes |
+
+`wg_address_quarantine` exists because reissuing a tunnel address immediately
+after a router is removed gives the next router traffic meant for the last one.
+
+### Usage
+
+| Table | What it holds |
+|---|---|
+| `sessions` | What routers reported, one row per accounting session |
+| `usage_events` | **Hypertable.** The history, with continuous aggregates and compression. |
+
+The hot path never reads `usage_events`. That is what `card_balances` is for.
+
+### Commerce
+
+| Table | What it holds |
+|---|---|
+| `orders` | A purchase |
+| `payments` | How it was paid |
+| `wallets`, `wallet_entries` | Supplier and operator balances |
+| `distributions` | What is owed to whom |
+
+### Platform
+
+| Table | What it holds |
+|---|---|
+| `audit_log` | Every change, hash-chained |
+| `jobs` | Scheduled and retryable work |
+| `idempotency_keys` | So a repeated request is not a second purchase |
+| `billing_policy` | One row. The standard rate. |
+
+`billing_policy` holds **one row**, and a missing row is treated as "weighting
+off" rather than as an error — the safe reading of a missing policy is the
+behaviour that existed before there was one.
+
+## The hot path
+
+Exactly two reads matter for latency, because they run on every login across
+the network:
+
+```sql
+-- which router
+SELECT r.id, r.operator_id, r.nas_identifier, r.status = 'live',
+       COALESCE(o.cost_weight_bps, 10000)
+  FROM routers r LEFT JOIN operators o ON o.id = r.operator_id
+ WHERE r.nas_identifier = $1 AND r.status <> 'removed';
+
+-- which card, its balance and any lease, in one row
+SELECT … FROM cards c
+  JOIN card_balances b ON b.card_id = c.id
+  LEFT JOIN packages   pk ON pk.id = c.package_id
+  LEFT JOIN card_leases l ON l.card_id = c.id
+ WHERE c.code_lookup = $1;
+```
+
+Both are single indexed reads. Anything added to them is paid for on every
+login attempt in the country, including the failed ones.
+
+## Conventions
+
+| Convention | Rule |
+|---|---|
+| **Money** | Integer minor units. No floats, ever. |
+| **A gigabyte** | 10⁹ bytes, matching the operator agreements |
+| **Weights** | Basis points; `10000` is 1.0 |
+| **Dates for billing** | Aden time, not UTC |
+| **Names** | JSONB keyed by language |
+| **NULL** | Means unlimited in limit columns. Zero is refused. |
+| **IDs** | UUID. v7 in tests for ordering, v4 in `audit_log`. |
+
+## Reading the schema
+
+The migrations carry `COMMENT ON TABLE` and `COMMENT ON COLUMN` for the parts
+that are not obvious, so:
+
+```sql
+\d+ card_leases
+```
+
+tells you why `fencing_token` exists without leaving psql.

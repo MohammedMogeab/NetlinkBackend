@@ -1,0 +1,129 @@
+---
+title: Running it locally
+description: From a clone to a working NetLink with a seeded database and a RADIUS decision you can curl, in about five minutes.
+---
+
+## What you need
+
+| | |
+|---|---|
+| Go | 1.24+ |
+| Docker | for PostgreSQL + TimescaleDB |
+| Node | 22+, for the dashboards |
+
+<Callout type="warn">
+TimescaleDB is **not optional**. The migrations create a hypertable and
+continuous aggregates, so plain `postgres:17` fails on migration `0001` with
+*"extension timescaledb is not available"*. Use `timescale/timescaledb`.
+</Callout>
+
+## The database
+
+```bash
+make db-up      # timescale/timescaledb:latest-pg17 on 127.0.0.1:5432
+make migrate    # applies migrations/*.sql in filename order
+```
+
+`make db-down` stops it and deletes the volume.
+
+If port 5432 is already taken, run your own container on another port and set
+`TEST_DATABASE_URL` and `DATABASE_URL` accordingly — nothing in the code
+hardcodes the port.
+
+## The tests
+
+```bash
+make test       # go test -p 1 ./...
+make check      # vet + race + tests, which is what CI runs
+```
+
+<Callout type="info">
+`-p 1` is not a performance setting, it is a correctness one. The store and
+provisioning tests share one database and each truncates the tables it uses.
+Run in parallel, one package wipes another's rows mid-test and you get failures
+that look random — typically deadlocks and "operator does not exist".
+
+If you see those, check you are not running bare `go test ./...`.
+</Callout>
+
+Store tests skip entirely unless `TEST_DATABASE_URL` is set:
+
+```bash
+export TEST_DATABASE_URL='postgres://postgres:devonly@localhost:5432/netlink?sslmode=disable'
+```
+
+The suite migrates the database itself and keeps a ledger, so point it at an
+**empty** database. Applying the migrations by hand first and then running the
+tests gives you *"this database has a schema but no migration ledger"*.
+
+## The services
+
+```bash
+docker compose up        # db + netlink-aaa on 127.0.0.1:8090
+```
+
+Or run a binary directly:
+
+```bash
+go run ./cmd/netlink-aaa
+go run ./cmd/netlink-api
+go run ./cmd/netlink-jobs
+```
+
+Every address comes from the environment, never from the code — moving the
+database to its own machine later is one variable.
+
+## Seed some data
+
+`internal/devseed` fills a local database with realistic operators, sites,
+packages and cards. Without it you have a correct schema and nothing to look
+at.
+
+## Ask it a question
+
+The point of a local setup is being able to get a real decision without a
+router:
+
+```bash
+curl -s -X POST http://127.0.0.1:8090/radius/authorize \
+  -H 'Content-Type: application/json' \
+  -d '{"User-Name":"NLAHMED00000000",
+       "User-Password":"NLAHMED00000000",
+       "NAS-Identifier":"nl-local-1",
+       "NAS-IP-Address":"10.77.0.9",
+       "Calling-Station-Id":"AA:BB:CC:DD:EE:01",
+       "Called-Station-Id":"netlink"}'
+```
+
+`200` with attributes is an accept. `401` is a reject, and the reason is in the
+log.
+
+## The dashboards
+
+```bash
+cd web     && npm ci && npm run dev    # the team dashboard
+cd portal  && npm ci && npm run dev    # the operator portal
+cd landing && npm ci && npm run dev    # the public site
+cd docs    && npm ci && npm run dev    # these docs
+```
+
+They expect the API at its configured base URL; check each one's `.env.example`.
+
+## Gotchas
+
+**Arabic is the first language, not a translation.** The dashboard is
+right-to-left by default. A layout that only works left-to-right is a bug, not
+a preference.
+
+**Money is integers.** Minor units — hundredths of a rial — everywhere inside.
+Convert at the edge. A float near a price will be rejected in review.
+
+**A gigabyte is 10⁹ bytes**, not 2³⁰, because that is what the operator
+agreements say. The 7.4% difference is real money.
+
+## Next
+
+<Cards>
+  <Card title="Your first router" href="/docs/guides/first-router" description="A real RouterOS box in Docker, with a working captive portal." />
+  <Card title="The login path" href="/docs/architecture/login-path" description="What those nine steps actually do." />
+</Cards>

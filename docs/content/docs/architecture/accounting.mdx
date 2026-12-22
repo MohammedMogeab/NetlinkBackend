@@ -1,0 +1,113 @@
+---
+title: Accounting
+description: How bytes reported by a router become money deducted from a card — the 4 GB counter trap, why deduction rounds up, and the one gap still open.
+---
+
+Accounting is where a card's balance actually moves. It arrives as RADIUS
+Accounting packets, which `netlink-aaa` turns into a deduction and a row of
+history.
+
+```
+Accounting-Start    → open a session
+Accounting-Interim  → every 300s: update counters, deduct, renew the lease
+Accounting-Stop     → close the session, final deduction, release the lease
+```
+
+## Start is idempotent
+
+Unique on `(router_id, acct_session_id)`. Routers repeat Accounting-Start —
+after a brief uplink drop, after a reboot — and without that constraint a
+repeat opens a second session and charges the customer twice for one.
+
+## The 4 GB trap
+
+RADIUS byte counters are **32-bit**. A session that passes 4 GiB wraps, and the
+true figure is carried in a second attribute:
+
+```
+Acct-Input-Octets        the low 32 bits
+Acct-Input-Gigawords     how many times it wrapped
+```
+
+The real number is `gigawords × 2³² + octets`. Reading only the octets means
+every session over 4 GB is counted wrong — and always in the customer's favour,
+so nothing looks broken until the month's numbers do not add up.
+
+<Callout type="warn">
+The same trap exists in the other direction. `Mikrotik-Total-Limit` is also
+32-bit, so a quota above 4 GiB has to be **split** across
+`Mikrotik-Total-Limit` and `Mikrotik-Total-Limit-Gigawords` when it is sent.
+Both are sent, or neither.
+</Callout>
+
+## Counters go backwards
+
+A router that reboots mid-session starts counting from zero again. Treating the
+new, smaller number as cumulative would credit the customer with the difference.
+
+The `pending_*` columns on `sessions` hold what has been reported but not yet
+reconciled, so a counter that moves backwards is detected rather than silently
+subtracted.
+
+## Deduction, and why it rounds up
+
+Bytes served are converted into balance spent at the operator's weight:
+
+```go title="internal/store/weights.go"
+return (bytes*int64(weight) + WeightUnit - 1) / WeightUnit, nil
+```
+
+Rounded **up**. A packet of a few hundred bytes at weight 1.5 would otherwise
+round down to the same few hundred; fifteen packets a minute, per session,
+across a fleet, all in the customer's favour, is a real amount of bandwidth
+nobody pays for. Rounding up costs at most one byte per packet.
+
+An operator row that cannot be read weighs 1.0 and the error is returned to the
+caller. Charging a customer double because a `SELECT` failed would be the wrong
+way to find out about a database problem.
+
+## Interim interval
+
+`Acct-Interim-Interval = 300` — five minutes. It is the heartbeat everything
+else is measured against:
+
+- the reaper must wait **longer** than this before closing a session;
+- `Session-Timeout` must be short enough that the server gets to re-decide;
+- the overshoot on any limit the server enforces is bounded by one interval.
+
+Verified in a real login reply, which it had not been before November 2026 —
+it was assumed from the configuration rather than observed on the wire.
+
+## The open gap
+
+`Mikrotik-Total-Limit` carries the **unweighted** remaining balance.
+
+`allowanceFor` computes the weighted figure correctly, and the comment above it
+says this is the number the attribute has to carry — but that result goes to
+the lease, while the reply takes `decision.DataLimit`, which is the raw
+remainder. The operator's weight never reaches the decision.
+
+Measured on a live 1 GB card:
+
+| Operator weight | Router is told | Balance covers | Gap |
+|---|---|---|---|
+| 0.9466 | 999,999,488 | 1,056,411,882 | +56 MB |
+| 1.3333 | 999,999,488 | 750,018,366 | −250 MB |
+| 2.2666 | 999,999,488 | 441,172,000 | −559 MB |
+
+Negative means the customer may use more than they paid for. At an expensive
+operator the router is told 1 GB when the balance covers 441 MB.
+
+It is **bounded**, not unbounded: interim accounting is every five minutes and
+`Session-Timeout` is four hours, so the server re-decides. But ending a *live*
+session needs CoA, which has never succeeded here — so the overshoot can last
+until the session timeout rather than until the next interim.
+
+## Reconciliation
+
+`deploy/scripts/reconcile.sql` rebuilds balances from `usage_events` and
+compares. `card_balances` is a cache with a job; this is how you find out
+whether the cache is right.
+
+Run it after any change to the deduction path, and after any incident where
+packets were dropped or replayed.

@@ -1,0 +1,146 @@
+---
+title: Your first router
+description: A real RouterOS box in Docker with a working captive portal and a customer device behind it — plus the four traps that each cost an hour to find.
+---
+
+Unit tests did not find any of the five bugs a handful of real users found in
+one evening. Every one was something half-built, where the missing half is
+invisible until a real person walks into it.
+
+So this guide builds a real router. RouterOS 7 in Docker, a real hotspot, and a
+container acting as a customer device. It boots in about two minutes without
+KVM.
+
+## The router
+
+```bash
+docker network create --subnet 192.168.88.0/24 netlink-lan
+
+docker run -d --name netlink-ros \
+  -p 2222:22 -p 8728:8728 \
+  --cap-add NET_ADMIN --device /dev/net/tun \
+  evilfreelancer/docker-routeros:latest
+
+docker network connect netlink-lan netlink-ros
+docker restart netlink-ros
+```
+
+```bash
+ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o PreferredAuthentications=password -o PubkeyAuthentication=no \
+    -p 2222 admin@127.0.0.1
+```
+
+Empty password. The image downloads the CHR disk on first run.
+
+<Callout type="error">
+**That `docker restart` is not optional.** The entrypoint looks for `eth1` at
+startup, bridges it into QEMU, and that becomes `ether2`. Attach the network
+after boot and the router sees one interface — and you conclude, wrongly, that
+the image cannot do a LAN side at all.
+</Callout>
+
+<Callout type="error">
+**Unicast will not reach the router until you change the container's MAC.** The
+entrypoint copies the VM's MAC onto the container's own `eth1`, so the bridge
+treats that address as local and never forwards to `tap0`. DHCP works, because
+it is broadcast. Everything else silently does not.
+
+```bash
+docker exec netlink-ros ip link set dev eth1 address 02:aa:bb:cc:dd:01
+```
+
+Confirm with `bridge fdb show br qemubr1` — the VM's MAC must appear on `tap0`,
+not on `eth1`.
+</Callout>
+
+## The hotspot
+
+The LAN address must not be `192.168.88.1` — Docker's own bridge already holds
+it.
+
+```
+/ip address add address=192.168.88.254/24 interface=ether2 comment="LAB"
+/ip pool add name=hs-pool ranges=192.168.88.200-192.168.88.240
+/ip dhcp-server add name=hs-dhcp interface=ether2 address-pool=hs-pool disabled=no
+/ip dhcp-server network add address=192.168.88.0/24 gateway=192.168.88.254 dns-server=8.8.8.8
+/ip hotspot profile add name=hsprof1 hotspot-address=192.168.88.254 login-by=http-pap
+/ip hotspot add name=hs1 interface=ether2 address-pool=hs-pool profile=hsprof1 disabled=no
+/ip firewall nat add chain=srcnat out-interface=ether1 action=masquerade comment="LAB"
+```
+
+The profile must be called `hsprof1` — that is what the generated NetLink
+config looks for, and what `/ip hotspot setup` creates on a real router.
+
+## A customer behind it
+
+```bash
+docker run -d --name netlink-client --network netlink-lan --cap-add NET_ADMIN \
+  alpine:latest sleep 36000
+docker exec netlink-client sh -c 'apk add --no-cache curl'
+docker exec netlink-client sh -c 'ip addr flush dev eth0 && udhcpc -i eth0'
+```
+
+Then the portal behaves exactly as it does in a shop:
+
+```bash
+# any site is intercepted
+docker exec netlink-client curl -s -i --max-time 20 http://93.184.216.34/
+# → 302 Location: http://192.168.88.254/login?dst=...
+
+# the code, exactly as the app displays it — realm included
+docker exec netlink-client sh -c 'curl -s -X POST http://192.168.88.254/login \
+  --data-urlencode "username=NLAHMED00000000@nl" \
+  --data-urlencode "password=NLAHMED00000000@nl" \
+  --data-urlencode "dst=http://93.184.216.34/"'
+```
+
+## The four traps
+
+<Callout type="warn">
+**The realm is not optional.** A code without `@nl` produces *"RADIUS server is
+not responding"* — and **no request is sent at all**. The RADIUS client has
+`domain="nl"` and the hotspot has `split-user-domain=yes`, so a username with
+no domain matches no server. The server is fine; nothing was asked.
+</Callout>
+
+<Callout type="warn">
+**`udhcpc -n -q` does not renew.** The lease expires after 30 minutes and the
+hotspot logs the customer out with *"lost dhcp lease"*. For a long test, run
+`udhcpc` without `-n -q` so it stays resident.
+</Callout>
+
+<Callout type="warn">
+**Ping proves nothing.** The hotspot blocks ICMP for unauthenticated devices.
+Use HTTP.
+</Callout>
+
+<Callout type="warn">
+**RouterOS scripts must go through a file.** Shell quoting silently destroys
+them: `find comment="NetLink"` passed as an SSH argument loses the inner quotes
+and matches nothing, reporting zero peers while `print` shows one. Write a
+`.rsc`, copy it over, and `/import file-name=x.rsc`. Always.
+
+Related: each terminal line is its own script. A `:local` on one line is gone by
+the next. Wrap multi-line snippets in `{ }` or put them in a file.
+</Callout>
+
+On Windows with Git Bash, every one of these `docker` commands needs
+`export MSYS_NO_PATHCONV=1`, or `/dev/net/tun` becomes
+`C:/Program Files/Git/dev/net/tun` and `docker run` prints a usage error with no
+explanation.
+
+## Enrol it properly
+
+Do not hand-write the config — use the real flow, because that also tests
+enrolment. See [Router provisioning](/docs/architecture/provisioning).
+
+## Clean up
+
+```bash
+docker rm -f netlink-ros netlink-client
+docker network rm netlink-lan
+```
+
+And remove the test router, package, cards and sessions from the database. Test
+rows in a real database are somebody's confusion later.

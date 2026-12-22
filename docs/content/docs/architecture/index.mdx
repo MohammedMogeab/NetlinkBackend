@@ -1,0 +1,113 @@
+---
+title: The services
+description: Six binaries, three front ends, one database — what each one is responsible for and, more usefully, what each one is deliberately not allowed to do.
+---
+
+Six binaries share one database and one Go module. They are separate processes
+because they fail differently, not because of microservice fashion: the thing
+that answers logins must not be slowed down or taken down by the thing that
+sends SMS.
+
+<Figure
+  src="diagrams/architecture.svg"
+  alt="A customer device connects to a MikroTik router, which asks FreeRADIUS, which asks netlink-aaa over HTTP. The phone app, admin dashboard and operator portal talk to netlink-api. netlink-jobs runs scheduled work. All three read one PostgreSQL database. netlink-provision writes router configuration over WireGuard."
+/>
+
+## The binaries
+
+| Binary | Responsible for | Must never |
+|---|---|---|
+| `netlink-aaa` | Every login decision, every byte counted | Block on anything slow. No SMS, no push, no third party. |
+| `netlink-api` | HTTP for the app, dashboard and portal | Decide a login. It does not implement policy. |
+| `netlink-jobs` | Everything on a timer | Be required for a login to succeed |
+| `netlink-provision` | Router enrolment, RouterOS config, the server's WireGuard side | Be bypassed by editing a router by hand |
+| `netlinkctl` | The team's command line | — |
+| `netlink-admin` | Packages and the team's own logins | — |
+
+`coaprobe` is a seventh, a diagnostic for the disconnect path.
+
+## The layers inside
+
+```
+cmd/                 wiring, flags, config — no logic
+  ↓
+internal/api         HTTP handlers: parse, authorise, call, render
+internal/aaa         the RADIUS service: orchestration, I/O, logging
+  ↓
+internal/domain      THE RULES. No database. No network. No clock.
+  ↓
+internal/store       every SQL statement in the system
+  ↓
+PostgreSQL + TimescaleDB
+```
+
+<Callout type="info">
+`internal/domain` has no imports that touch the outside world. Every policy
+decision — is this card allowed, which limit ended it, what timeout to send —
+is a pure function over a struct. That is why the policy has unit tests instead
+of integration tests, and why a rule change is cheap to be confident about.
+</Callout>
+
+`internal/store` is the only package that writes SQL. Nothing above it builds a
+query, and the read interface it exposes to most callers deliberately **cannot
+write** — widening it would hand every reader an `Exec`.
+
+## The supporting packages
+
+| Package | What it does |
+|---|---|
+| `code` | Generating, sealing and verifying card codes |
+| `billing` | Money arithmetic and the gigabyte definition |
+| `audit` | The hash-chained change log |
+| `orders` | Purchase, quote and settlement |
+| `cards` | What the customer sees about their own cards |
+| `coa` | Change-of-Authorization / Disconnect to routers |
+| `jobs` | The scheduled work |
+| `provision` | Enrolment, IPAM, WireGuard peers, config generation |
+| `sms`, `push` | Notification delivery |
+| `metrics` | Prometheus |
+| `devseed` | Realistic data for a local database |
+
+## The front ends
+
+| Front end | Who for | Stack |
+|---|---|---|
+| `web/` | The NetLink team | React + Vite, Arabic-first |
+| `portal/` | Operators, about their own routers and earnings | React + Vite |
+| `landing/` | The public | React + Vite |
+| `netlink-app` | Customers | React Native / Expo, separate repository |
+
+## Around the edges
+
+**FreeRADIUS** speaks RADIUS to the routers and HTTP to `netlink-aaa`. It makes
+no decisions. Keeping the protocol and the policy apart is what makes the policy
+testable.
+
+**WireGuard** connects the server to every router. Routers are behind carrier
+NAT on consumer uplinks and have no reachable public address, so the tunnel is
+also the only way the server can ever reach *in* — which is what a disconnect
+needs.
+
+**TimescaleDB** for usage history: `usage_events` is a hypertable with
+continuous aggregates and compression. The hot path never touches it —
+`card_balances` is one row per card precisely so that login does not read
+history.
+
+## What is deliberately not here
+
+- **No message queue.** The work that needs retrying is in a table with a
+  `next_attempt_at`, drained by `netlink-jobs`. One fewer thing to operate.
+- **No cache layer.** The hot read is one indexed row. Redis would add a second
+  source of truth for a query that is already fast.
+- **No per-service database.** One database, one transaction boundary. The
+  audit entry and the change it describes must commit together.
+
+## What is not yet true
+
+Honest list, because these appear in the code as if they work:
+
+- **CoA has never succeeded** in this deployment.
+- **`Accounting-On` is ignored** — a router announcing it has restarted is
+  dropped rather than used to close its orphaned sessions.
+- **`Mikrotik-Total-Limit` is unweighted** — see
+  [Accounting](/docs/architecture/accounting).

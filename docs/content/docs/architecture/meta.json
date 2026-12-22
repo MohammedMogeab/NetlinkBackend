@@ -1,0 +1,10 @@
+{
+  "title": "How it works",
+  "pages": [
+    "index",
+    "login-path",
+    "accounting",
+    "provisioning",
+    "audit-log"
+  ]
+}

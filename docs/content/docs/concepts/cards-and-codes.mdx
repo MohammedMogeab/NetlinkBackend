@@ -1,0 +1,119 @@
+---
+title: Cards and codes
+description: The fifteen characters a customer types, why the alphabet has no letter O, why the random part is eight characters and not four, and the three columns a code is stored as.
+---
+
+A **card** is what a customer bought. A **code** is what they type. The card
+lives in the database; the code, in readable form, does not.
+
+## The code
+
+```
+NL  AHMED   00000000
+│   │       └── eight random characters, from the server
+│   └────────── up to six the customer may choose (optional)
+└────────────── the prefix, so it is recognisable in a support call
+```
+
+At login it is typed with a realm: `NLAHMED00000000@nl`. The realm is not
+decoration — the RADIUS client is configured with `domain="nl"` and the hotspot
+with `split-user-domain=yes`, so a code typed **without** it matches no server
+and the router answers *"RADIUS server is not responding"* having sent no
+request at all. A support call that starts with that message is nearly always a
+missing `@nl`.
+
+## The alphabet has 32 characters, not 36
+
+```
+ABCDEFGHJKLMNPQRSTUVWXYZ23456789
+```
+
+No `O` or `0`. No `I` or `1`. These codes get read aloud down a phone line by a
+supplier and typed into a captive portal on a cracked screen. Removing the
+pairs people confuse is worth more than the two extra symbols.
+
+## Why eight random characters
+
+The question is not "how long to guess one customer's code" — an attacker does
+not care whose code they find. It is **"how long to hit any valid code"**, and
+that gets easier the more you sell.
+
+At a target of 500,000 live cards, with the 300 failures per hour per router
+this service allows:
+
+| Random chars | Space | A guess hits | Time to first hit, from one router |
+|---|---|---|---|
+| 4 | 1.0 × 10⁶ | 1 in 2 | immediately |
+| 6 | 1.1 × 10⁹ | 1 in 2,147 | 7 hours |
+| 8 | 1.1 × 10¹² | 1 in 2,199,023 | 10 months |
+
+Six characters would give someone with access to a single shop router a working
+code before lunch tomorrow.
+
+Eight also fixes a second problem. Codes must be unique, so a clash at issue
+means a retry: among 500,000 codes, six characters produces about 116 clashes
+and eight produces 0.11.
+
+<Callout type="warn">
+The vanity part is **public**. It is printed, spoken and chosen by the
+customer. It is never treated as a secret and never counted towards the
+guessing arithmetic above.
+</Callout>
+
+## How a code is stored: three columns, no plaintext
+
+| Column | What it is | What it is for |
+|---|---|---|
+| `code_lookup` | A deterministic keyed hash | Finding the card in one indexed read at login |
+| `code_mac` | A message authentication code | Verifying the code is the one that belongs to this card |
+| `code_encrypted` | The sealed code | Showing the customer their own code in the app |
+
+The readable code is never a column. The lookup column exists because login has
+to find a card by code in one index hit, and you cannot index what you cannot
+compute deterministically. The encrypted column exists because the customer is
+entitled to see the code they bought — and only the customer, through their own
+authenticated session.
+
+A code is a credential. Signing out of the app clears it, which was not always
+true: it used to be left in local storage and the next account to sign in on
+that phone would see the previous customer's code.
+
+## Status
+
+```
+unused ──first successful login──→ active ──limit reached──→ expired
+```
+
+| Status | Meaning |
+|---|---|
+| `unused` | Sold, never logged in. The validity clock has not started. |
+| `active` | In use. `activated_at` and `expires_at` are set. |
+| `expired` | Finished. `expire_reason` says which of the three limits ended it. |
+
+**Activation is the interesting moment.** An unused card has no dates, so the
+first successful login is where `expires_at` is computed and written:
+
+```sql
+UPDATE cards
+SET status       = 'active',
+    activated_at = $2::timestamptz,
+    expires_at   = $2::timestamptz + make_interval(secs => $3)
+WHERE id = $1 AND status = 'unused'
+```
+
+The `WHERE` clause is what makes it safe. Only a card still marked unused is
+touched, so two logins arriving at the same moment cannot push the expiry date
+forward twice.
+
+Where `$3` comes from matters enormously and is the subject of
+[Entitlements](/docs/concepts/entitlements).
+
+## Validity starts at first use, not at purchase
+
+A card bought in January and first used in March gets its full validity from
+March. Customers buy codes for other people, and a gift that expired before it
+was opened would be indefensible.
+
+The consequence: shortening a package's validity **does** shorten unactivated
+cards, because for a card with no `expires_at` the validity is read live. Cards
+already running are unaffected — their clock started at their own activation.

@@ -1,0 +1,159 @@
+---
+title: A card sold with seven days was activated with one
+description: A customer paid 6,986 rials for 25 GB over a week and got a single day. The bug was one missing line in a COALESCE, and the reason nobody saw it is more interesting than the fix.
+date: '2026-11-30'
+author: Mohammed Mogeab
+role: Engineer
+tag: Engineering
+---
+
+A customer bought a custom package: **25 GB, seven days, 6,986 rials**. The
+card activated with **one day** on it. When we found it, 7.4 MB of the 25 GB
+had been used and it had hours left to live.
+
+This is what went wrong, and why four separate things had to be true before
+anybody could see it.
+
+## Custom packages have no package row
+
+NetLink sells from a catalogue — 1 GB, 5 GB, a month — and it also lets a
+customer build their own: drag a slider to 25 GB, drag another to seven days,
+get a price. There is no catalogue entry for that combination and there never
+will be, because the combinations are unbounded.
+
+So every custom card points at **one shared placeholder package**, whose
+`validity_seconds` is a single fixed value: 86400. One day. What the customer
+actually bought lives on the card, in `card_entitlements`.
+
+The login query did not know that.
+
+```sql
+COALESCE(
+  EXTRACT(EPOCH FROM (c.expires_at - c.activated_at))::bigint,
+  pk.validity_seconds,
+  0
+) AS validity_seconds
+```
+
+Three terms. The middle one should have been the entitlement.
+
+## It did not display a wrong number, it wrote one
+
+This is the part that turns a cosmetic bug into a refund.
+
+That value is read when a card is **unused** — no `activated_at`, no
+`expires_at`, so the first term is NULL and it falls through. And the moment
+it is read, it is used:
+
+```sql
+UPDATE cards
+SET status       = 'active',
+    activated_at = $2::timestamptz,
+    expires_at   = $2::timestamptz + make_interval(secs => $3)
+WHERE id = $1 AND status = 'unused'
+```
+
+`$3` is the number that just came out of the COALESCE. The first time the
+customer types their code in a shop, the placeholder's one day becomes a real
+`expires_at` on a real row, and the other six days stop existing.
+
+Nothing logs an error. Nothing looks wrong. The card works — for a day.
+
+## Why nobody saw it
+
+Four things had to line up, and each one on its own is unremarkable.
+
+**Ordinary cards were fine.** They have no per-card validity, so the package
+*is* the right answer for them. That is most cards, so most testing passes.
+
+**Activated cards were fine.** Once a card is running, the first term wins and
+the COALESCE never reaches the second. So a card that was already working
+stayed working, and re-reading it told you nothing.
+
+**It fires once.** Only on the very first login of an unused custom card. Open
+the card afterwards and you see a wrong expiry with no way to tell whether it
+was wrong when written or has been edited since.
+
+**The unit tests were right about everything they tested.** There was no test
+for an unused custom card, because the custom-package path and the activation
+path were written months apart and nobody owned the join between them.
+
+<Callout type="warn">
+A bug that only appears at the boundary between two correct subsystems is not
+found by testing either subsystem. It is found by someone walking the whole
+path as a customer would — which is what we had been avoiding because it is
+slow.
+</Callout>
+
+## The fix is one line, and two that must not move
+
+```sql
+COALESCE(
+  EXTRACT(EPOCH FROM (c.expires_at - c.activated_at))::bigint,  -- 1
+  ent.validity_seconds,                                          -- 2  ← added
+  pk.validity_seconds,                                           -- 3
+  0
+)
+```
+
+Term 2 was missing. Terms 1 and 3 both have to stay, and it is worth being
+explicit about why, because "simplify this" is the obvious next review comment:
+
+**Term 1 must win.** Otherwise editing a package would retroactively change
+the expiry of cards customers already hold.
+
+**Term 3 must stay.** Most cards have no entitlement row with a validity. A
+fix that read only term 2 would give every ordinary card a validity of zero —
+a far worse bug, shipped as the fix for this one.
+
+## Reading it needs LATERAL, not a join
+
+`card_entitlements` is one row per grant, so a top-up adds a second.
+
+```sql
+LEFT JOIN LATERAL (
+  SELECT e.validity_seconds
+    FROM card_entitlements e
+   WHERE e.card_id = c.id AND e.validity_seconds IS NOT NULL
+   ORDER BY e.granted_at
+   LIMIT 1
+) ent ON true
+```
+
+A plain join would hand two rows to a `QueryRow`, and the card's validity
+would depend on which one the planner returned first. On the customer's card
+list it would show the same card twice.
+
+**Earliest wins**, so the purchase sets the clock. A later grant that adds
+data must not be able to shorten a card that was sold with longer validity.
+
+## Proving it on a real card
+
+A unit test proves the SQL. It does not prove the value reaches `expires_at`,
+because that happens in a different function, on a different code path, in
+response to a RADIUS packet.
+
+So we made two real custom cards on the live staging system, 1 GB and seven
+days each, and activated them through the real RADIUS endpoint at the same
+router — one before deploying the fix, one after.
+
+```
+card A   old code   7 days bought   →   1.000 day given
+card B   new code   7 days bought   →   7.000 days given
+```
+
+The customer's own app agrees: card B reads *صالح حتى 6 Dec 2026*, seven days
+from activation.
+
+That before-and-after is the test worth copying. It costs ten minutes and it
+is the only thing that proves the number survived every layer between the
+query and the card.
+
+## What we changed besides the code
+
+The honest answer to "how did this ship" is that nobody walked the path. So
+the lab now exists: RouterOS in Docker with a working captive portal, a
+container acting as a customer device, the Android app on an emulator. The
+whole journey, locally, in about five minutes.
+
+The first thing it found was this.

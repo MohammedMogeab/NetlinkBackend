@@ -1,0 +1,98 @@
+---
+title: Router provisioning
+description: Enrol, confirm, go live, sync — how a router in a shop joins the network without anybody editing its configuration by hand, and why the router always calls us.
+---
+
+A router is a MikroTik box in a shop with a consumer uplink, carrier NAT and
+unreliable power. There is no reachable public address and no engineer on site.
+
+So provisioning has one rule above all others: **the router calls us. We never
+call it.** During enrolment it can sit behind any NAT, on any mobile
+connection, anywhere.
+
+## The four steps
+
+```
+enrol ──→ confirm ──→ golive ──→ sync
+```
+
+| Step | What happens |
+|---|---|
+| **enrol** | The server records the router and generates its RouterOS script. Nothing is live yet. |
+| **confirm** | The router's WireGuard public key is registered. Now the server can write its peer. |
+| **golive** | The router is marked `live`. It starts being sent logins and counted. |
+| **sync** | Ongoing: the server keeps the router's config in step with the database. |
+
+```bash
+netlinkctl router add -site <site-id> -name "shop 12" \
+  -nas nl-shop-12 -version 7.24.7 -board CHR -out /tmp/shop12.rsc \
+  -reason "new site, Taiz"
+
+# paste /tmp/shop12.rsc on the router, then:
+netlinkctl router confirm -id <id> -key <the router's wireguard public key>
+netlinkctl router golive -id <id>
+```
+
+The server writes the WireGuard peer within a minute, and the router can then
+reach `10.77.0.1`.
+
+## Who owns the configuration file
+
+`netlink-provision` does. Not a person.
+
+Before it existed, router configuration was a text file edited by hand and
+pasted over SSH. The consequences were not hypothetical: one shared RADIUS
+secret across every router, in plain text, in a script that claimed it was
+handling the secret carefully and did not.
+
+<Callout type="warn">
+A router edited by hand is a router whose configuration nobody can reproduce.
+If you find yourself about to paste a change into RouterOS, the change belongs
+in the generator instead.
+</Callout>
+
+## Safety rails
+
+| Rail | Why |
+|---|---|
+| **Dry run is the default**; `--confirm` is always required | You never change 500 routers by accident |
+| **Batch size** on bulk applies | A bad config reaches ten routers, not the fleet |
+| **A revert timer on the router** | RouterOS puts the old settings back if the server does not confirm within two minutes — so a config that breaks the tunnel undoes itself |
+| **Per-router secrets** | A leaked secret is one shop, not the network |
+
+The revert timer is the one that matters most. The failure mode it prevents is
+pushing a configuration that severs the very tunnel you would need to fix it.
+
+## The overlay
+
+```
+server (FreeRADIUS, API)   10.77.0.1
+router                     10.77.0.x/32
+```
+
+Each router gets a single address, allocated by the IPAM in
+`internal/provision`. `AllowedIPs` is a `/32`, so a router can reach the server
+and nothing else — not the other routers.
+
+The tunnel is also the only way the server can ever reach *in*, which is what a
+disconnect request needs. That path has never succeeded in this deployment; see
+[Sessions and leases](/docs/concepts/sessions-and-leases#cutting-someone-off-mid-session).
+
+## Liveness
+
+Two columns record whether a router is actually there, and a scheduled job
+writes them. Both were once present and never populated — the dashboard
+displayed "live" because somebody had typed it, not because anything had been
+measured.
+
+<Callout type="info">
+RouterOS's WireGuard `last-handshake` field is **frozen** when read through the
+API in some versions. A self-heal that watches it will never fire. Liveness is
+measured from what the router sends us, not from what it reports about itself.
+</Callout>
+
+## Testing without a shop
+
+RouterOS runs in Docker, and the whole captive-portal journey can be driven
+locally — a real router, a real hotspot, a real customer device behind it. See
+[Your first router](/docs/guides/first-router).
