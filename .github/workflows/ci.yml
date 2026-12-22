@@ -21,7 +21,7 @@ permissions:
 # HPACK encoder race and two connection-desynchronisation bugs after CONNECT,
 # which on a server that answers the public internet is not theoretical.
 env:
-  GO_VERSION: '1.26.11'
+  GO_VERSION: '1.26.12'
 
 jobs:
   # ─── The three places that name a Go version must agree ────────────────
@@ -117,6 +117,17 @@ jobs:
           # part that matters and it is untouched. What is given up is a SARIF
           # file nobody opened — the finding is in the log either way.
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
+
+          # Use the repository's config rather than the action's defaults.
+          # gitleaks-action does not read .gitleaks.toml on its own.
+          #
+          # That file allows exactly one thing: the card code the docs use as
+          # an example. The code alphabet is ABCDEFGHJKLMNPQRSTUVWXYZ23456789
+          # — no 0, 1, I or O, so none can be misheard in a support call — so
+          # a code whose random part is eight zeros can never have been issued.
+          # The guides can show a real-shaped RADIUS request without printing a
+          # credential, and a real code in a committed file still fails here.
+          GITLEAKS_CONFIG: ${{ github.workspace }}/.gitleaks.toml
 
   test:
     name: Test

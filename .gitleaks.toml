@@ -1,0 +1,53 @@
+# gitleaks configuration.
+#
+# ─── Why this file exists ────────────────────────────────────────────────
+#
+# A NetLink card code IS the password — there is no second factor — so the
+# scan that looks for leaked credentials is doing exactly the right thing
+# when it stops on a line like:
+#
+#     "User-Name":"NLAHMED00000000","User-Password":"NLAHMED00000000"
+#
+# Those lines are in the documentation, where a reader needs a real-shaped
+# request to copy. The answer is not to exempt the documentation — a real
+# code pasted into a guide is precisely the mistake worth catching — but to
+# make the documented codes provably fake, and allow only those.
+#
+# The code alphabet is ABCDEFGHJKLMNPQRSTUVWXYZ23456789. It has no 0, 1, I
+# or O, by design, so that none of them can be misread aloud in a support
+# call. A code whose random part is eight zeros therefore cannot have been
+# issued by this system, now or ever. That is what the examples use, and it
+# is the only thing allowed below.
+#
+# A real code in a committed file still fails this scan.
+
+[extend]
+useDefault = true
+
+[[rules]]
+  id = "netlink-card-code"
+  description = "A NetLink card code, which is also its password"
+  regex = '''NL[A-Z]{0,6}[A-HJ-NP-Z2-9]{8}'''
+  keywords = ["NL"]
+
+  [rules.allowlist]
+    description = "Documentation examples: eight zeros, which the alphabet forbids"
+    regexes = ['''NL[A-Z]{0,6}0{8}''']
+
+[allowlist]
+  description = "Global allowlist"
+  paths = [
+    # Build output. Generated from content that is itself scanned.
+    '''docs/\.next/''',
+    '''docs/out/''',
+  ]
+  regexes = [
+    # The documented placeholder, wherever it appears.
+    '''NL[A-Z]{0,6}0{8}''',
+    # Seeded development passwords. These name themselves, exist only in
+    # docker-compose and the seed script, and are rejected by the API
+    # outside ENV=dev.
+    '''seed-(admin|operator)-not-a-real-password''',
+    '''demo-(customer|account)-not-a-real-password''',
+    '''postgres:devonly@''',
+  ]
