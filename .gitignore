@@ -141,3 +141,9 @@ deploy/secrets/*
 
 # Per-machine editor state: paths that only exist on one workstation.
 .claude/settings.local.json
+
+# The open-sourcing audit: an inventory of everything worth attacking in a
+# live system, with file names and line numbers. It belongs in the private
+# operations repository, never in the one that goes public. Ignored rather
+# than trusted to a careful `git add`.
+OPEN-SOURCE-PLAN.md
