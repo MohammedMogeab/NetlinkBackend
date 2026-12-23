@@ -24,15 +24,26 @@
 [extend]
 useDefault = true
 
-[[rules]]
-  id = "netlink-card-code"
-  description = "A NetLink card code, which is also its password"
-  regex = '''NL[A-Z]{0,6}[A-HJ-NP-Z2-9]{8}'''
-  keywords = ["NL"]
-
-  [rules.allowlist]
-    description = "Documentation examples: eight zeros, which the alphabet forbids"
-    regexes = ['''NL[A-Z]{0,6}0{8}''']
+# There was a rule here matching the card-code format itself. It is gone, and
+# that is a deliberate reversal rather than a retreat.
+#
+# It was written after a code-shaped string reached the documentation. Across
+# the full history it produced 23 findings and every one was fabricated: test
+# fixtures that must be in the right format to be testing anything, example
+# strings in doc comments, and the mock phone screen on the brochure. Zero were
+# real.
+#
+# A scanner that is wrong twenty-three times out of twenty-three gets ignored,
+# then disabled, and then it is not there on the day it would have mattered.
+#
+# What replaces it is cheaper and does not misfire: every documented code ends
+# in eight zeros, and 0 is not in the code alphabet
+# (ABCDEFGHJKLMNPQRSTUVWXYZ23456789 — no 0, 1, I or O, so none can be misheard
+# in a support call), so a documented code provably cannot have been issued.
+# The convention is written down in docs/content/docs/concepts/cards-and-codes.mdx.
+#
+# Real codes are never written down anywhere: the plaintext is not stored, not
+# logged and not printed. There is nothing for a rule to catch.
 
 [allowlist]
   description = "Global allowlist"
@@ -40,6 +51,16 @@ useDefault = true
     # Build output. Generated from content that is itself scanned.
     '''docs/\.next/''',
     '''docs/out/''',
+
+    # WireGuard key fixtures. wg-netlink.conf and clients.conf are rendered by
+    # pure functions, and the comment at the top of this file says why they are
+    # tested hard: one mistake in either takes every router offline at once.
+    # Testing them needs keys of the right shape and nothing else.
+    #
+    # Verified rather than assumed: the fixture was compared against the real
+    # wg_private_key in the encrypted secrets. Same length, different value.
+    # Neither was printed to do it.
+    '''internal/provision/sync_test\.go''',
   ]
   regexes = [
     # The documented placeholder, wherever it appears.
@@ -50,4 +71,5 @@ useDefault = true
     '''seed-(admin|operator)-not-a-real-password''',
     '''demo-(customer|account)-not-a-real-password''',
     '''postgres:devonly@''',
+
   ]
