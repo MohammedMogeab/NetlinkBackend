@@ -9,7 +9,7 @@ go 1.26.0
 // which is most of what this server is. Naming the patch level here means the
 // build fails if the toolchain is older, instead of shipping quietly.
 //
-// deploy/Dockerfile and .github/workflows/ci.yml repeat this number because
+// Dockerfile and .github/workflows/ci.yml repeat this number because
 // neither can read it from here. The `versions` job in ci.yml fails if they
 // disagree.
 toolchain go1.26.12

@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 
-# Must match the `toolchain` line in go.mod and the ARG in deploy/Dockerfile.
+# Must match the `toolchain` line in go.mod and the ARG in Dockerfile.
 # The `versions` job below fails if they drift apart.
 #
 # 1.26.11, not 1.26: the patch level is the point. Everything before 1.26.11 has
@@ -49,7 +49,7 @@ jobs:
           set -euo pipefail
 
           mod=$(sed -n 's/^toolchain go//p' go.mod)
-          dockerfile=$(sed -n 's/^ARG GO_VERSION=//p' deploy/Dockerfile)
+          dockerfile=$(sed -n 's/^ARG GO_VERSION=//p' Dockerfile)
           workflow="${{ env.GO_VERSION }}"
 
           # release.yml pins its own GO_VERSION and was not checked here, so it
@@ -60,7 +60,7 @@ jobs:
 
           printf '%-24s %s\n' \
             'go.mod toolchain:'     "${mod:-(missing)}" \
-            'deploy/Dockerfile:'    "${dockerfile:-(missing)}" \
+            'Dockerfile:'    "${dockerfile:-(missing)}" \
             'ci.yml GO_VERSION:'    "$workflow" \
             'release.yml GO_VERSION:' "${release:-(missing)}"
 

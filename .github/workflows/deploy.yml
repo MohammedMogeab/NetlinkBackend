@@ -45,7 +45,7 @@ env:
 
 # There is deliberately no GO_VERSION here. This file had one, set to 1.25,
 # and nothing in it ever read the value — the image build takes its Go version
-# from the ARG in deploy/Dockerfile. A version declared in a file that does not
+# from the ARG in Dockerfile. A version declared in a file that does not
 # use it is worse than none: it looks authoritative and is ignored.
 
 jobs:
@@ -123,7 +123,7 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: .
-          file: deploy/Dockerfile
+          file: Dockerfile
           build-args: CMD=${{ matrix.service }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}

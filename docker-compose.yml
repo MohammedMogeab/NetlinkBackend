@@ -26,7 +26,7 @@ services:
   aaa:
     build:
       context: .
-      dockerfile: deploy/Dockerfile
+      dockerfile: Dockerfile
       args:
         CMD: netlink-aaa
     depends_on:
