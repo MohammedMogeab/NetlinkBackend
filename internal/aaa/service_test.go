@@ -187,7 +187,7 @@ func (f *fakeStore) RequestDisconnect(_ context.Context, id uuid.UUID,
 
 // ─── Setup ───────────────────────────────────────────────────────────────
 
-const testCode = "NLAHMED0000"
+const testCode = "NLAHMED7K4M"
 
 var (
 	svcNow   = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)

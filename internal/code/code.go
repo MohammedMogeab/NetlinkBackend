@@ -133,9 +133,9 @@ func randomString(n int) (string, error) {
 // It accepts the realm suffix, lower case, spaces and dashes, because all of
 // those turn up in real logins:
 //
-//	"nlahmed7k4m@free" → "NLAHMED0000"
-//	"NL-AHMED-7K4M"    → "NLAHMED0000"
-//	" nlahmed7k4m "    → "NLAHMED0000"
+//	"nlahmed7k4m@free" → "NLAHMED7K4M"
+//	"NL-AHMED-7K4M"    → "NLAHMED7K4M"
+//	" nlahmed7k4m "    → "NLAHMED7K4M"
 func Normalize(login string) string {
 	s := strings.TrimSpace(login)
 

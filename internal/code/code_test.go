@@ -181,13 +181,13 @@ func TestRandomCharactersAreSpreadOut(t *testing.T) {
 
 func TestNormalize(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{"NLAHMED0000", "NLAHMED0000"},
-		{"nlahmed7k4m", "NLAHMED0000"},
-		{"  nlahmed7k4m  ", "NLAHMED0000"},
-		{"NLAHMED0000@free", "NLAHMED0000"},
-		{"nlahmed7k4m@main", "NLAHMED0000"},
-		{"NL-AHMED-7K4M", "NLAHMED0000"},
-		{"NL AHMED 7K4M", "NLAHMED0000"},
+		{"NLAHMED7K4M", "NLAHMED7K4M"},
+		{"nlahmed7k4m", "NLAHMED7K4M"},
+		{"  nlahmed7k4m  ", "NLAHMED7K4M"},
+		{"NLAHMED7K4M@free", "NLAHMED7K4M"},
+		{"nlahmed7k4m@main", "NLAHMED7K4M"},
+		{"NL-AHMED-7K4M", "NLAHMED7K4M"},
+		{"NL AHMED 7K4M", "NLAHMED7K4M"},
 		{"", ""},
 	}
 
@@ -200,10 +200,10 @@ func TestNormalize(t *testing.T) {
 
 func TestSplitLogin(t *testing.T) {
 	cases := []struct{ in, code, realm string }{
-		{"NLAHMED0000@free", "NLAHMED0000", "free"},
-		{"nlahmed7k4m@MAIN", "NLAHMED0000", "main"},
-		{"NLAHMED0000", "NLAHMED0000", ""},
-		{"NLAHMED0000@r2", "NLAHMED0000", "r2"},
+		{"NLAHMED7K4M@free", "NLAHMED7K4M", "free"},
+		{"nlahmed7k4m@MAIN", "NLAHMED7K4M", "main"},
+		{"NLAHMED7K4M", "NLAHMED7K4M", ""},
+		{"NLAHMED7K4M@r2", "NLAHMED7K4M", "r2"},
 	}
 
 	for _, tc := range cases {
@@ -218,9 +218,9 @@ func TestSplitLogin(t *testing.T) {
 // One code works at every hotspot. The realm is an address label and must
 // never change which card is found.
 func TestRealmDoesNotChangeTheCode(t *testing.T) {
-	a, _ := SplitLogin("NLAHMED0000@free")
-	b, _ := SplitLogin("NLAHMED0000@main")
-	c, _ := SplitLogin("NLAHMED0000")
+	a, _ := SplitLogin("NLAHMED7K4M@free")
+	b, _ := SplitLogin("NLAHMED7K4M@main")
+	c, _ := SplitLogin("NLAHMED7K4M")
 
 	if a != b || b != c {
 		t.Errorf("the same code resolved differently per realm: %q %q %q", a, b, c)
@@ -294,15 +294,15 @@ func TestVerify(t *testing.T) {
 // A customer types their code in any of these ways. All of them must work.
 func TestVerifyAcceptsHowPeopleActuallyType(t *testing.T) {
 	h := newTestHasher(t)
-	const stored = "NLAHMED0000"
+	const stored = "NLAHMED7K4M"
 	mac := h.Mac(stored)
 
 	for _, typed := range []string{
-		"NLAHMED0000",
+		"NLAHMED7K4M",
 		"nlahmed7k4m",
-		"NLAHMED0000@free",
+		"NLAHMED7K4M@free",
 		"nlahmed7k4m@main",
-		" NLAHMED0000 ",
+		" NLAHMED7K4M ",
 		"NL-AHMED-7K4M",
 	} {
 		if !h.Verify(typed, mac) {
@@ -317,7 +317,7 @@ func TestADifferentKeyProducesDifferentValues(t *testing.T) {
 	h1, _ := NewHasher([]byte("first-key-that-is-long-enough-32b"))
 	h2, _ := NewHasher([]byte("second-key-that-is-long-enough-32"))
 
-	const c = "NLAHMED0000"
+	const c = "NLAHMED7K4M"
 
 	if string(h1.Mac(c)) == string(h2.Mac(c)) {
 		t.Error("two different keys produced the same mac")
@@ -331,7 +331,7 @@ func TestADifferentKeyProducesDifferentValues(t *testing.T) {
 // the value we compare a secret against.
 func TestMacAndLookupDiffer(t *testing.T) {
 	h := newTestHasher(t)
-	const c = "NLAHMED0000"
+	const c = "NLAHMED7K4M"
 
 	if string(h.Mac(c)[:16]) == string(h.Lookup(c)) {
 		t.Error("Lookup is a prefix of Mac; they must be separate")
@@ -346,7 +346,7 @@ func TestMacAndLookupDiffer(t *testing.T) {
 
 func TestHashingIsStable(t *testing.T) {
 	h := newTestHasher(t)
-	const c = "NLAHMED0000"
+	const c = "NLAHMED7K4M"
 
 	first := string(h.Mac(c))
 	for i := 0; i < 100; i++ {

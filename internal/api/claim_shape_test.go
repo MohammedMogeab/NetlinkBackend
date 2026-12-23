@@ -30,7 +30,7 @@ import (
 // be.
 func TestAClaimAnswersWithAnEnvelopeAndNotABareCard(t *testing.T) {
 	raw, err := json.Marshal(claimResponse{
-		Card:     cardResponse{ID: "c-1", LoginID: "NLAHMED0000@nl"},
+		Card:     cardResponse{ID: "c-1", LoginID: "NLAHMED7K4M@nl"},
 		AlsoHeld: 2,
 	})
 	if err != nil {
@@ -58,7 +58,7 @@ func TestAClaimAnswersWithAnEnvelopeAndNotABareCard(t *testing.T) {
 	if err := json.Unmarshal(raw, &back); err != nil {
 		t.Fatal(err)
 	}
-	if back.Card.LoginID != "NLAHMED0000@nl" {
+	if back.Card.LoginID != "NLAHMED7K4M@nl" {
 		t.Errorf("loginId = %q, want the code", back.Card.LoginID)
 	}
 	if back.AlsoHeld != 2 {

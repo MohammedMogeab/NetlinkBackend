@@ -60,8 +60,8 @@ func intAttr(t *testing.T, a map[string]attr, key string) int64 {
 }
 
 const authBody = `{
-	"User-Name":      "NLAHMED0000@free",
-	"User-Password":  "NLAHMED0000",
+	"User-Name":      "NLAHMED7K4M@free",
+	"User-Password":  "NLAHMED7K4M",
 	"NAS-Identifier": "R1"
 }`
 
@@ -162,7 +162,7 @@ func TestAuthorizeRejectsBadJSON(t *testing.T) {
 func TestAccountingReadsBothHalvesOfTheCounters(t *testing.T) {
 	body := `{
 		"Acct-Status-Type":      "Interim-Update",
-		"User-Name":             "NLAHMED0000@free",
+		"User-Name":             "NLAHMED7K4M@free",
 		"Acct-Session-Id":       "8a2f0001",
 		"NAS-Identifier":        "R1",
 		"Acct-Input-Octets":     "1073741824",
@@ -183,7 +183,7 @@ func TestAccountingHandlesMissingCounters(t *testing.T) {
 	// a 500 would make the router keep resending it forever.
 	body := `{
 		"Acct-Status-Type": "Start",
-		"User-Name":        "NLAHMED0000@free",
+		"User-Name":        "NLAHMED7K4M@free",
 		"Acct-Session-Id":  "8a2f0002",
 		"NAS-Identifier":   "R1"
 	}`
