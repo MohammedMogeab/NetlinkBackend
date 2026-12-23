@@ -27,10 +27,31 @@
 
 *.sh text eol=lf
 
-# The operator tools have no extension, so no pattern above catches them. These
-# are the two that run as root on the server.
+# The operator tools have no extension, so no pattern above catches them.
 deploy/scripts/netlink-provision text eol=lf
 deploy/scripts/netlink-admin     text eol=lf
+
+# Added after a fresh clone of the ops repository could not run its own deploy
+# script. These three were missed the first time, for the same reason the two
+# above were caught: no extension, so nothing matches them.
+#
+#     $ ./run app.yml
+#     ./run: cannot execute: required file not found
+#
+# The file is there. /bin/bash is not. The error names the script and
+# describes something else entirely, and it only appears on a clone made after
+# the rule was missing — which is to say, on somebody else's machine.
+deploy/ansible/run                      text eol=lf
+deploy/scripts/netlink-router-lastseen  text eol=lf
+deploy/scripts/netlink-textfile-metrics text eol=lf
+
+# FreeRADIUS configuration, copied to /etc/freeradius. Also extensionless.
+deploy/freeradius/mods-enabled/eap      text eol=lf
+deploy/freeradius/mods-enabled/rest     text eol=lf
+deploy/freeradius/sites-enabled/netlink text eol=lf
+
+# Pasted into a RouterOS terminal, which is likewise not Windows.
+*.rsc text eol=lf
 
 # ─── Read by Linux services ──────────────────────────────────────────────
 
