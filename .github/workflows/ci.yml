@@ -359,68 +359,11 @@ jobs:
       #
       # Rendering the template is the only way to check it, because the bug is
       # invisible in the source: each line is correct on its own.
-      - name: The dashboard vhost sends its security headers everywhere
-        run: |
-          pip install --quiet jinja2
-          python - <<'PY'
-          import re, sys
-          from jinja2 import Environment, FileSystemLoader
-
-          env = Environment(loader=FileSystemLoader('deploy/ansible/templates'))
-          # `bool` is an Ansible filter, not a Jinja one.
-          env.filters['bool'] = lambda v: str(v).lower() in ('true','1','yes','t','y')
-
-          out = env.get_template('nginx-admin.conf.j2').render(
-              admin_domain='admin.netlinks.dev',
-              admin_dir='/var/www/netlink-admin',
-              tls_ready=True)
-
-          required = [
-              'Content-Security-Policy',
-              'Strict-Transport-Security',
-              'X-Content-Type-Options',
-              'X-Frame-Options',
-              'Referrer-Policy',
-          ]
-
-          # Only blocks that actually return a body need them. A block that just
-          # returns 403 or 404 carries no content to protect.
-          serving = re.compile(r'try_files|proxy_pass|^\s*root\s')
-          blocks = re.split(r'\n(?=    location )', out)
-
-          # The TLS server block only. The port-80 one redirects and serves ACME.
-          tls = out.split('listen 443', 1)
-          if len(tls) != 2:
-              sys.exit('no 443 block rendered; the template changed shape')
-
-          checked, bad = 0, []
-          for b in re.split(r'\n(?=    location )', tls[1]):
-              head = b.strip().split('\n')[0]
-              if not head.startswith('location'):
-                  continue
-              if not serving.search(b):
-                  continue
-              checked += 1
-              missing = [h for h in required if h not in b]
-              if missing:
-                  bad.append((head, missing))
-
-          if checked < 3:
-              sys.exit(f'only {checked} serving locations found; this check is '
-                       f'looking at almost nothing and would pass on anything')
-
-          if bad:
-              for head, missing in bad:
-                  print(f'{head}\n    missing: {", ".join(missing)}')
-              sys.exit(
-                  '\nThese locations serve content without the security headers.\n'
-                  'nginx add_header does not inherit into a location that sets\n'
-                  'any add_header of its own. Use the headers() macro at the top\n'
-                  'of the template, which takes the cache value as a parameter\n'
-                  'so the two cannot be separated.')
-
-          print(f'{checked} serving locations, all carrying every header')
-          PY
+      # The vhost template test moved to the netlink-ops repository, with the
+      # templates it renders. Validating a copy here would pass while the
+      # template that is actually deployed drifted away from it.
+      #
+      # netlink-ops/.github/workflows/ci.yml
 
       # index.html must not reference a source map, and the assets must be
       # hashed. Both are load-bearing for the nginx config: /assets/ is cached
